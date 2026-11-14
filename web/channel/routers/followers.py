@@ -1,4 +1,4 @@
-"""Follower-only directory. All Twitch and local reads use the signed-in channel."""
+"""Follower and following directories scoped to the signed-in channel."""
 import asyncio
 import logging
 import math
@@ -9,7 +9,7 @@ from fastapi import APIRouter, Form, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from twitchio.http import Route
 
-from bot.shared.follower_names import ensure_follower_names, follower_names_state
+from bot.shared.follower_names import ensure_follower_names, ensure_following_names, follower_names_state, following_names_state
 from storage.followers import follower_metrics
 from bot.profiles import get_active_profile
 from web.admin.auth import get_csrf_token, validate_csrf_token
@@ -24,6 +24,27 @@ LOGGER = logging.getLogger('RatBoomBot')
 SORTS = {'name', 'roles', 'followed_at', 'points', 'label', 'messages', 'lifetime_points', 'watch_minutes', 'first_seen', 'last_seen', 'last_watched', 'first_redeems', 'check_ins', 'achievement_count', 'points_spent', 'raid_favorite', 'automatic_shoutout'}
 RANKS = {'mod', 'vip', 'subscriber', 'tier1', 'tier2', 'tier3', 'partner'}
 ROLE_PATHS = {'mod': 'moderation/moderators', 'vip': 'channels/vips', 'subscriber': 'subscriptions'}
+
+
+def is_following(request):
+    return 'following' in request.scope.get('path', '').split('/')
+
+
+def following_rows(names):
+    return [dict(user_id=row['broadcaster_id'], user_login=row.get('broadcaster_login', ''),
+        user_name=row.get('broadcaster_name', ''), followed_at=row.get('followed_at')) for row in names['users'].values()]
+
+
+async def load_following_names(bot, channel_id, *, refresh):
+    names = following_names_state(bot, channel_id)
+    refresh = refresh or (names['loaded'] and time.monotonic() - names.get('refreshed', 0) >= 86400)
+    ensure_following_names(bot, channel_id, lambda params: raid_browser_cached_request(
+        bot, channel_id, 'channels/followed', params, refresh=refresh), refresh=refresh)
+    if names['task']:
+        await asyncio.shield(names['task'])
+    if names.get('error'):
+        raise ValueError(names['error'])
+    return following_rows(names)
 
 
 async def collect(bot, channel_id, path, snapshot=None, *, publish_pages=False):
@@ -52,7 +73,7 @@ async def collect(bot, channel_id, path, snapshot=None, *, publish_pages=False):
         cursors.add(cursor)
 
 
-async def load_snapshot(bot, channel_id, snapshot, *, refresh_followers=False):
+async def load_snapshot(bot, channel_id, snapshot, *, refresh_followers=False, following=False):
     previous = (snapshot['followers'], snapshot['follower_ids'], snapshot['total'])
     async def load_role(role, path):
         try:
@@ -63,10 +84,15 @@ async def load_snapshot(bot, channel_id, snapshot, *, refresh_followers=False):
             snapshot['warnings'].append(f'{role.title()} data unavailable. Reconnect Twitch to grant access, or try refreshing later.')
         snapshot['roles'] = {**snapshot['roles'], role: members}
     role_tasks = [asyncio.create_task(load_role(role, path)) for role, path in ROLE_PATHS.items()]
-    following_task = start_following_load(bot, channel_id, snapshot)
+    following_task = None if following else start_following_load(bot, channel_id, snapshot)
     if following_task:
         role_tasks.append(following_task)
     try:
+        if following:
+            members = await load_following_names(bot, channel_id, refresh=refresh_followers)
+            snapshot.update(followers=members, follower_ids={str(row['user_id']) for row in members},
+                total=len(members), loaded=len(members), error='')
+            return
         names = follower_names_state(bot, channel_id)
         if not refresh_followers and names['task'] and not names['loaded']:
             await asyncio.shield(names['task'])
@@ -88,7 +114,7 @@ async def load_snapshot(bot, channel_id, snapshot, *, refresh_followers=False):
     except Exception as error:
         LOGGER.warning('[Followers] Directory load failed for %s (%s).', channel_id, type(error).__name__)
         snapshot['error'] = ('Reconnect Twitch to grant access to your follower list.'
-            if getattr(error, 'status', None) in {401, 403} else str(error) if isinstance(error, ValueError)
+            if not following and getattr(error, 'status', None) in {401, 403} else str(error) if isinstance(error, ValueError)
             else 'Followers could not be refreshed. Please try again shortly.')
         snapshot.update(followers=previous[0], follower_ids=previous[1], total=previous[2], metrics_at=0)
         for task in role_tasks:
@@ -115,16 +141,22 @@ async def followed_channel_ids(bot, channel_id):
         cursors.add(cursor)
 
 
-def snapshot_for(bot, channel_id):
-    cache = getattr(bot, '_followers_directory_cache', None)
+def directory_cache_key(following):
+    return '_following_directory_cache' if following else '_followers_directory_cache'
+
+
+def snapshot_for(bot, channel_id, *, following=False):
+    key = directory_cache_key(following)
+    cache = getattr(bot, key, None)
     if cache is None:
-        cache = bot._followers_directory_cache = {}
+        cache = {}
+        setattr(bot, key, cache)
     if channel_id not in cache:
         for key in list(cache):
             if not cache[key]['loading'] and time.monotonic() - cache[key]['refreshed'] > 600:
                 del cache[key]
-        names = getattr(bot, '_follower_names_cache', {}).get(channel_id, {})
-        known = list(names.get('users', {}).values())
+        known = (following_rows(following_names_state(bot, channel_id)) if following
+            else list(follower_names_state(bot, channel_id)['users'].values()))
         cache[channel_id] = dict(followers=known, follower_ids={str(row['user_id']) for row in known}, roles={}, total=len(known), loaded=len(known), refreshed=0,
             loading=False, warnings=[], error='', metrics_at=0, metrics_generation=0, metrics={}, metrics_lock=asyncio.Lock(),
             following_ids=set(), following_error='', following_expires=0, following_lock=asyncio.Lock())
@@ -156,6 +188,7 @@ def start_following_load(bot, channel_id, snapshot):
 
 
 @router.get('/channel/followers')
+@router.get('/channel/following')
 async def followers_page(request: Request):
     if not request.session.get(CHANNEL_USER_ID_KEY):
         return RedirectResponse('/connect', status_code=303)
@@ -163,8 +196,10 @@ async def followers_page(request: Request):
     if isinstance(context, JSONResponse):
         return RedirectResponse('/channel', status_code=303)
     ensure_follower_names(context.runtime_bot, str(context.broadcaster_id))
+    directory = 'following' if is_following(request) else 'followers'
     return templates.TemplateResponse(request=request, name='channel/followers.html', context={
-        'active_page': 'followers', 'broadcaster': context.broadcaster, 'channel_id': str(context.broadcaster_id), 'csrf_token': get_csrf_token(request)})
+        'active_page': directory, 'directory': directory, 'broadcaster': context.broadcaster,
+        'channel_id': str(context.broadcaster_id), 'csrf_token': get_csrf_token(request)})
 
 
 def shoutout_config(channel_id):
@@ -174,6 +209,7 @@ def shoutout_config(channel_id):
 
 
 @router.post('/channel/api/followers/automatic-shoutout')
+@router.post('/channel/api/following/automatic-shoutout')
 async def update_follower_shoutout(request: Request, user_id: str = Form(...), enabled: bool = Form(...), csrf_token: str = Form(...)):
     context = resolve_channel_api_context(request, get_bot)
     if isinstance(context, JSONResponse):
@@ -182,10 +218,12 @@ async def update_follower_shoutout(request: Request, user_id: str = Form(...), e
     channel_id = str(context.broadcaster_id)
     if not shoutout_config(channel_id):
         return JSONResponse({'detail': 'Enable automatic shoutouts in settings first.'}, status_code=409)
-    snapshot = getattr(context.runtime_bot, '_followers_directory_cache', {}).get(channel_id)
+    following = is_following(request)
+    snapshot = getattr(context.runtime_bot, directory_cache_key(following), {}).get(channel_id)
     member = next((row for row in snapshot['followers'] if str(row['user_id']) == user_id), None) if snapshot else None
     if member is None or not member.get('user_login'):
-        return JSONResponse({'detail': 'Load this follower before changing automatic shoutouts.'}, status_code=404)
+        member_label = 'followed channel' if following else 'follower'
+        return JSONResponse({'detail': f'Load this {member_label} before changing automatic shoutouts.'}, status_code=404)
     try:
         await context.services.profile_settings.set_automatic_shoutout_user(channel_id, member['user_login'], enabled, settings_actor(request))
     except ValueError as error:
@@ -194,17 +232,19 @@ async def update_follower_shoutout(request: Request, user_id: str = Form(...), e
 
 
 @router.get('/channel/api/followers/profiles')
+@router.get('/channel/api/following/profiles')
 async def follower_profiles(request: Request, ids: str = Query('', max_length=2600)):
     context = resolve_channel_api_context(request, get_bot)
     if isinstance(context, JSONResponse):
         return context
     user_ids = list(dict.fromkeys(ids.split(',')))
+    following = is_following(request)
     if not 1 <= len(user_ids) <= 100 or any(not re.fullmatch(r'[0-9]{1,25}', user_id) for user_id in user_ids):
-        return JSONResponse({'detail': 'Supply up to 100 follower IDs.'}, status_code=400)
+        return JSONResponse({'detail': 'Supply up to 100 channel IDs.'}, status_code=400)
     channel_id, bot = str(context.broadcaster_id), context.runtime_bot
-    snapshot = getattr(bot, '_followers_directory_cache', {}).get(channel_id)
+    snapshot = getattr(bot, directory_cache_key(following), {}).get(channel_id)
     if snapshot is None or not set(user_ids) <= snapshot['follower_ids']:
-        return JSONResponse({'detail': 'Load this channel’s followers before requesting their pictures.'}, status_code=403)
+        return JSONResponse({'detail': 'Load this directory before requesting profile pictures.'}, status_code=403)
     channels = [{'id': user_id} for user_id in user_ids]
     try:
         profiles = await raid_browser_profiles(bot, channel_id, channels, strict=True)
@@ -243,6 +283,7 @@ def start_partner_load(bot, channel_id, snapshot):
 
 
 @router.get('/channel/api/followers')
+@router.get('/channel/api/following')
 async def followers_api(request: Request, page: int = Query(1, ge=1), page_size: int = Query(25),
         sort: str = 'followed_at', direction: str = 'desc', search: str = Query('', max_length=100),
         rank: list[str] | None = Query(None), mutual: bool = False, refresh: bool = False,
@@ -261,17 +302,18 @@ async def followers_api(request: Request, page: int = Query(1, ge=1), page_size:
         return JSONResponse({'detail': 'Follower statistics are temporarily unavailable.'}, status_code=503)
     channel_id, bot = str(context.broadcaster_id), context.runtime_bot
     ensure_follower_names(bot, channel_id)
-    snapshot = snapshot_for(bot, channel_id)
+    following = is_following(request)
+    snapshot = snapshot_for(bot, channel_id, following=following)
+    names = follower_names_state(bot, channel_id)
     age = time.monotonic() - snapshot['refreshed']
     if not snapshot['loading'] and (not snapshot['refreshed'] or age >= 300 or (refresh and age >= 30)):
         snapshot.update(loading=True, loaded=len(snapshot['followers']), error='', warnings=[])
         if refresh:
             snapshot['metrics_at'] = 0
-        names = follower_names_state(bot, channel_id)
-        refresh_names = (refresh and age >= 30) or (names['loaded'] and time.monotonic() - names.get('refreshed', 0) >= 86400)
-        snapshot['task'] = asyncio.create_task(load_snapshot(bot, channel_id, snapshot, refresh_followers=refresh_names))
+        refresh_names = (refresh and age >= 30) or (not following and names['loaded'] and time.monotonic() - names.get('refreshed', 0) >= 86400)
+        snapshot['task'] = asyncio.create_task(load_snapshot(bot, channel_id, snapshot, refresh_followers=refresh_names, following=following))
     followers = snapshot['followers']
-    following_task = start_following_load(bot, channel_id, snapshot)
+    following_task = (None if names['loaded'] else names['task']) if following else start_following_load(bot, channel_id, snapshot)
     if following_task and (mutual or sort in {'roles', 'label'}):
         await asyncio.shield(following_task)
     async with snapshot['metrics_lock']:
@@ -289,8 +331,10 @@ async def followers_api(request: Request, page: int = Query(1, ge=1), page_size:
         return JSONResponse({'detail': snapshot['partner_error']}, status_code=503)
     if not snapshot['loading'] and any(roles.get('subscriber' if role.startswith('tier') else role) is None for role in selected_roles - {'partner'}):
         return JSONResponse({'detail': 'This roles filter is unavailable until Twitch role data can be loaded.'}, status_code=503)
-    followed_ids = snapshot['following_ids']
+    followed_ids = set(names['users']) if following else snapshot['following_ids']
     following_warning = snapshot['following_error']
+    if following and not names['loaded'] and (not following_task or following_task.done()):
+        following_warning = 'Mutual followers are unavailable until your Twitch follower list can be loaded.'
     if mutual and following_warning:
         return JSONResponse({'detail': following_warning}, status_code=503)
     profiles, _ = raid_browser_cached_profiles(bot, channel_id, [{'id': str(row['user_id'])} for row in followers])
@@ -303,14 +347,16 @@ async def followers_api(request: Request, page: int = Query(1, ge=1), page_size:
     partner_known = set(profiles) | set(snapshot.get('partner_checked', ()))
     config = shoutout_config(channel_id)
     shoutout_users = frozenset(config.users.casefold().split()) if config else frozenset()
-    generation = (id(followers), id(roles), snapshot['metrics_generation'], snapshot['following_expires'], frozenset(partner_ids), frozenset(partner_known), shoutout_users)
+    mutual_generation = frozenset(followed_ids.intersection(snapshot['follower_ids'])) if following else snapshot['following_expires']
+    generation = (id(followers), id(roles), snapshot['metrics_generation'], mutual_generation, frozenset(partner_ids), frozenset(partner_known), shoutout_users)
     if snapshot.get('table_generation') != generation:
         snapshot.update(table_generation=generation, table_results={})
     options = (sort, direction, search.casefold(), frozenset(selected_roles), mutual, raid_favorites, frozenset(favorite_ids), automatic_shoutouts)
     cached_rows = snapshot['table_results'].get(options)
     if cached_rows is None:
         cached_rows = build_table_rows(followers, snapshot['metrics'], roles, followed_ids, selected_roles,
-            favorite_ids, mutual, raid_favorites, search.casefold(), sort, direction, partner_ids, partner_known, shoutout_users, automatic_shoutouts)
+            favorite_ids, mutual, raid_favorites, search.casefold(), sort, direction, partner_ids, partner_known,
+            shoutout_users, automatic_shoutouts, default_label='Following' if following else 'Follower')
         if len(snapshot['table_results']) >= 4:
             snapshot['table_results'].pop(next(iter(snapshot['table_results'])))
         snapshot['table_results'][options] = cached_rows
@@ -324,7 +370,8 @@ async def followers_api(request: Request, page: int = Query(1, ge=1), page_size:
 
 
 def build_table_rows(followers, metrics, roles, followed_ids, selected_roles, favorite_ids,
-        mutual, raid_favorites, search_text, sort, direction, partner_ids=(), partner_known=(), shoutout_users=(), automatic_shoutouts=False):
+        mutual, raid_favorites, search_text, sort, direction, partner_ids=(), partner_known=(), shoutout_users=(), automatic_shoutouts=False,
+        *, default_label='Follower'):
     """Filter and sort once per data generation; paging only slices the result."""
     rows = []
     for follower in followers:
@@ -352,7 +399,7 @@ def build_table_rows(followers, metrics, roles, followed_ids, selected_roles, fa
             labels.append('Partner')
         row = dict(metrics.get(user_id, {}), user_id=user_id, login=follower.get('user_login', ''),
             name=follower.get('user_name') or follower.get('user_login', ''), followed_at=follower.get('followed_at'),
-            ranks=ranks, role_labels=labels, label=' · '.join(labels) or 'Follower', raid_favorite=user_id in favorite_ids,
+            ranks=ranks, role_labels=labels, label=' · '.join(labels) or default_label, raid_favorite=user_id in favorite_ids,
             is_partner=(user_id in partner_ids) if user_id in partner_ids or user_id in partner_known else None, automatic_shoutout=whitelisted)
         if selected_roles and not selected_roles.intersection(ranks):
             continue

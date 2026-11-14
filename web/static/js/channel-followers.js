@@ -1,6 +1,9 @@
 (() => {
     const root = document.querySelector('[data-followers]');
     if (!root) return;
+    const following = root.dataset.directory === 'following';
+    const endpoint = following ? '/channel/api/following' : '/channel/api/followers';
+    const members = following ? 'followed channels' : 'followers';
     const form = root.querySelector('[data-followers-controls]'), body = root.querySelector('[data-followers-rows]');
     const status = root.querySelector('[data-followers-status]'), warning = root.querySelector('[data-followers-warning]');
     const prev = root.querySelector('[data-followers-prev]'), next = root.querySelector('[data-followers-next]');
@@ -28,6 +31,7 @@
     readFavorites();
     let pendingFavorite = null, shoutoutsEnabled = false;
     const shoutoutSaving = new Set();
+    const shoutoutsSavedDuringLoad = new Map();
     function closeFavoriteConfirmation(event) {
         if (pendingFavorite === null) return;
         if (event && event.target.closest('.follower-favorite-action') === pendingFavorite) return;
@@ -50,22 +54,35 @@
     ];
     const sortableColumns = new Set([...standardColumns, ...extraColumns].map(([key]) => key));
     sortableColumns.add('automatic_shoutout');
-    function writeLocation() {
+    function writeLocation(replace = false) {
         const url = new URL(location.href);
-        url.hash = new URLSearchParams({columns: botColumns ? 'bot' : 'standard', sort: form.elements.sort.value, direction: form.elements.direction.value}).toString();
-        if (url.href !== location.href) history.pushState(history.state, '', url);
+        const params = new URLSearchParams({columns: botColumns ? 'bot' : 'standard', sort: form.elements.sort.value,
+            direction: form.elements.direction.value, page: String(page)});
+        if (form.elements.page_size.value !== '25') params.set('page_size', form.elements.page_size.value);
+        url.hash = params.toString();
+        if (url.href !== location.href) {
+            if (replace) history.replaceState(history.state, '', url);
+            else history.pushState(history.state, '', url);
+        }
     }
-    async function restoreLocation(initial = false) {
+    function restoreLocation(initial = false) {
         if (switchingColumns) { pendingHash = true; return; }
         const params = new URLSearchParams(location.hash.slice(1));
         const sort = sortableColumns.has(params.get('sort')) ? params.get('sort') : 'followed_at';
         const direction = params.get('direction') === 'asc' ? 'asc' : 'desc';
         const showBot = params.get('columns') === 'bot';
-        const changedSort = sort !== form.elements.sort.value || direction !== form.elements.direction.value;
+        const requestedPage = Number(params.get('page'));
+        const nextPage = /^[1-9]\d*$/.test(params.get('page') || '') && Number.isSafeInteger(requestedPage) ? requestedPage : 1;
+        const requestedSize = params.get('page_size');
+        const size = ['10', '25', '50', '100'].includes(requestedSize) ? requestedSize : '25';
+        const changed = sort !== form.elements.sort.value || direction !== form.elements.direction.value
+            || nextPage !== page || size !== form.elements.page_size.value;
         form.elements.sort.value = sort; form.elements.direction.value = direction;
+        form.elements.page_size.value = size;
+        page = nextPage;
         if (initial) { botColumns = showBot; return; }
-        if (showBot !== botColumns) await switchColumns(showBot, false, false);
-        if (changedSort && !stopped) { closeAllStats(); clearTimeout(debounce); page = 1; load(); }
+        if (showBot !== botColumns) switchColumns(showBot, false, false);
+        if (changed && !stopped) { closeAllStats(); clearTimeout(debounce); load(); }
     }
     function onHashChange() { restoreLocation(); }
     window.addEventListener('hashchange', onHashChange);
@@ -163,7 +180,7 @@
         const badge = document.createElement('span'); badge.className = 'follower-partner';
         badge.title = 'Twitch Partner'; badge.setAttribute('role', 'img'); badge.setAttribute('aria-label', 'Twitch Partner');
         badge.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 1 3 3 4-.2.2 4 3 3-3 3-.2 4-4-.2-3 3-3-3-4 .2-.2-4-3-3 3-3 .2-4 4 .2z"/><path d="m7.5 12 3 3 6-6" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-        name.append(badge);
+        name.querySelector('.follower-person-text').append(badge);
     }
     let rows = [], rowsSignature = '', renderDay = '', offsets = [0], page = 1, controller, timer, debounce, sequence = 0, frame = 0, windowDirty = true;
     let imageTimer, imageController, imageBusy = false, stopped = false;
@@ -186,7 +203,7 @@
         if (!ids.length) return;
         imageBusy = true; imageController = new AbortController();
         try {
-            const response = await fetch(`/channel/api/followers/profiles?${new URLSearchParams({ids: ids.join(',')})}`, {signal: imageController.signal, headers: {Accept: 'application/json'}});
+            const response = await fetch(`${endpoint}/profiles?${new URLSearchParams({ids: ids.join(',')})}`, {signal: imageController.signal, headers: {Accept: 'application/json'}});
             if (!response.ok) throw new Error('Profile pictures unavailable');
             const data = await response.json();
             const found = new Map((data.profiles || []).map(item => [item.id, item.profile_image_url]));
@@ -383,23 +400,17 @@
             const pair = rendered.get(index); desired.push(pair.row, pair.details); previous = offsets[index + 1];
         }
         if (offsets[rows.length] > previous) desired.push(spacer(offsets[rows.length] - previous));
-        if (!rows.length) { const row = document.createElement('tr'); cell(row, 'No followers to display.').colSpan = columnCount; desired.push(row); }
+        if (!rows.length) { const row = document.createElement('tr'); cell(row, `No ${members} to display.`).colSpan = columnCount; desired.push(row); }
         const keep = new Set(desired);
         for (const node of [...body.children]) if (!keep.has(node)) node.remove();
         desired.forEach((node, index) => { if (body.children[index] !== node) body.insertBefore(node, body.children[index] || null); });
         rebuildOffsets();
         windowDirty = false;
     }
-    function render(nextRows, preserveScroll = false) {
+    function render(nextRows) {
         renderDay = new Date().toDateString();
         const signature = renderDay + JSON.stringify(nextRows);
         if (signature === rowsSignature) return;
-        const scrollY = window.scrollY, scrollX = panel.scrollLeft;
-        function restoreScroll() {
-            if (!preserveScroll) return;
-            panel.scrollLeft = scrollX;
-            window.scrollTo({top: scrollY, behavior: 'instant'});
-        }
         closeFavoriteConfirmation();
         rowsSignature = signature;
         const same = rows.length === nextRows.length && rows.every((item, index) => item.user_id === nextRows[index].user_id);
@@ -409,16 +420,17 @@
                 rowObserver.unobserve(pair.row); rowObserver.unobserve(pair.details); avatarObserver.unobserve(pair.row.querySelector('img'));
                 pair.row.remove(); pair.details.remove(); rendered.delete(index);
             }
-            rows = nextRows; rebuildOffsets(); renderWindow(); restoreScroll();
+            rows = nextRows; rebuildOffsets(); renderWindow();
             return;
         }
         rowObserver.disconnect(); avatarObserver.disconnect(); rendered.clear(); body.replaceChildren();
         rows = nextRows; body.dataset.totalRows = String(rows.length); rebuildOffsets();
-        if (!preserveScroll && panel.getBoundingClientRect().top < 0) window.scrollTo({top: window.scrollY + panel.getBoundingClientRect().top, behavior: 'instant'});
-        renderWindow(); restoreScroll();
+        if (panel.getBoundingClientRect().top < 0) window.scrollTo({top: window.scrollY + panel.getBoundingClientRect().top, behavior: 'instant'});
+        renderWindow();
     }
-    async function load(force = false, preserveScroll = false) {
+    async function load(force = false) {
         clearTimeout(timer); controller?.abort(); controller = new AbortController();
+        shoutoutsSavedDuringLoad.clear();
         const request = ++sequence;
         syncSortHeaders();
         prev.disabled = next.disabled = true; refresh.disabled = true; root.setAttribute('aria-busy', 'true');
@@ -426,10 +438,10 @@
         if (favorites.size && (form.elements.raid_favorites.checked || form.elements.sort.value === 'raid_favorite')) params.set('favorites', [...favorites].join(','));
         if (force) params.set('refresh', 'true');
         try {
-            const response = await fetch(`/channel/api/followers?${params}`, {signal: controller.signal, cache: 'no-store', headers: {Accept: 'application/json'}});
+            const response = await fetch(`${endpoint}?${params}`, {signal: controller.signal, cache: 'no-store', headers: {Accept: 'application/json'}});
             const data = await response.json();
             if (request !== sequence) return;
-            if (!response.ok) throw new Error(data.detail || 'Followers could not be loaded.');
+            if (!response.ok) throw new Error(data.detail || `Could not load ${members}.`);
             const enabled = data.automatic_shoutouts_enabled === true;
             if (enabled !== shoutoutsEnabled) {
                 closeFavoriteConfirmation(); shoutoutsEnabled = enabled; sizedWidth = 0;
@@ -438,11 +450,19 @@
                 if (!enabled) form.elements.automatic_shoutouts.checked = false;
                 syncRoleCount(); buildColumns(); syncSortHeaders();
             }
-            page = data.page; render(data.rows, preserveScroll);
-            status.textContent = data.loading ? data.total > 0 && data.loaded >= data.total ? 'Loading follower details…' : `Loading followers… ${number(data.loaded)} of ${number(data.total)}` : `${number(data.count)} matching followers · ${number(data.total)} total`;
+            for (const item of data.rows) {
+                if (shoutoutsSavedDuringLoad.has(item.user_id)) item.automatic_shoutout = shoutoutsSavedDuringLoad.get(item.user_id);
+            }
+            if (!data.loading && page !== data.page) {
+                page = data.page;
+                writeLocation(true);
+            }
+            render(data.rows);
+            status.textContent = data.loading ? data.total > 0 && data.loaded >= data.total ? 'Loading channel details…' : `Loading ${members}… ${number(data.loaded)} of ${number(data.total)}` : `${number(data.count)} matching ${members} · ${number(data.total)} total`;
             warning.textContent = [data.error, ...(data.warnings || [])].filter(Boolean).join(' '); warning.hidden = !warning.textContent;
-            root.querySelector('[data-followers-page]').textContent = `Page ${page} of ${data.pages}`;
-            prev.disabled = page <= 1; next.disabled = page >= data.pages;
+            root.querySelector('[data-followers-page]').textContent = `Page ${data.page} of ${data.pages}`;
+            prev.disabled = data.page <= 1 || page !== data.page;
+            next.disabled = data.page >= data.pages || page !== data.page;
             timer = setTimeout(() => { if (!document.hidden) load(); }, data.loading ? 1500 : 30000);
         } catch (error) {
             if (error.name === 'AbortError' || request !== sequence) return;
@@ -471,12 +491,18 @@
         form.elements.direction.value = form.elements.sort.value === sort
             ? form.elements.direction.value === 'asc' ? 'desc' : 'asc'
             : sort === 'name' ? 'asc' : 'desc';
-        form.elements.sort.value = sort; writeLocation(); page = 1; load();
+        form.elements.sort.value = sort; page = 1; writeLocation(); load();
     });
-    form.addEventListener('change', event => { if (event.target === form.elements.search) return; closeAllStats(); clearTimeout(debounce); page = 1; load(); });
-    root.querySelector('[name="page_size"]').addEventListener('change', () => { closeAllStats(); clearTimeout(debounce); page = 1; load(); });
-    form.elements.search.addEventListener('input', () => { closeAllStats(); clearTimeout(debounce); clearTimeout(timer); controller?.abort(); sequence++; page = 1; debounce = setTimeout(() => load(), 250); });
-    prev.addEventListener('click', () => { page--; load(); }); next.addEventListener('click', () => { page++; load(); });
+    function resetPage() {
+        if (page === 1) return;
+        page = 1;
+        writeLocation();
+    }
+    form.addEventListener('change', event => { if (event.target === form.elements.search) return; closeAllStats(); clearTimeout(debounce); resetPage(); load(); });
+    form.elements.page_size.addEventListener('change', () => { closeAllStats(); clearTimeout(debounce); page = 1; writeLocation(); load(); });
+    form.elements.search.addEventListener('input', () => { closeAllStats(); clearTimeout(debounce); clearTimeout(timer); controller?.abort(); sequence++; resetPage(); debounce = setTimeout(() => load(), 250); });
+    prev.addEventListener('click', () => { page--; writeLocation(); load(); });
+    next.addEventListener('click', () => { page++; writeLocation(); load(); });
     refresh.addEventListener('click', () => load(true));
     function refreshVisibleFollowers() { if (!document.hidden && !stopped) load(); }
     document.addEventListener('visibilitychange', refreshVisibleFollowers);
@@ -507,11 +533,23 @@
         const control = body.querySelector(`.follower-shoutout-action[data-user-id="${item.user_id}"] .follower-shoutout`);
         if (control) control.disabled = true;
         try {
-            const response = await fetch('/channel/api/followers/automatic-shoutout', {method: 'POST', headers: {Accept: 'application/json'},
+            const response = await fetch(`${endpoint}/automatic-shoutout`, {method: 'POST', headers: {Accept: 'application/json'},
                 body: new URLSearchParams({user_id: item.user_id, enabled: String(enabled), csrf_token: root.dataset.csrfToken})});
             const data = await response.json();
             if (!response.ok) throw new Error(data.detail || 'Automatic shoutouts could not be saved.');
-            if (!stopped) await load(false, true);
+            if (stopped) return;
+            shoutoutsSavedDuringLoad.set(item.user_id, data.enabled);
+            const index = rows.findIndex(row => row.user_id === item.user_id);
+            if (index === -1) return;
+            rows[index].automatic_shoutout = data.enabled;
+            rowsSignature = renderDay + JSON.stringify(rows);
+            const pair = rendered.get(index);
+            if (pair) {
+                const toggle = pair.row.querySelector('.follower-shoutout');
+                toggle?.classList.toggle('live', data.enabled);
+                toggle?.setAttribute('aria-checked', String(data.enabled));
+                pair.signature = renderDay + JSON.stringify(rows[index]);
+            }
         } catch (error) { if (!stopped) { warning.textContent = error.message; warning.hidden = false; } }
         finally {
             shoutoutSaving.delete(item.user_id);

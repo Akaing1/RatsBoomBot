@@ -391,6 +391,61 @@ async def test_followers_page_has_navigation_and_assets(directory):
 
 
 @pytest.mark.asyncio
+async def test_following_directory_manages_channels_that_do_not_follow_back(directory, monkeypatch):
+    from bot.profiles import AutomaticShoutouts
+
+    client, _, _, bot, calls = directory
+    original = bot._http.request_json.side_effect
+    followed = [
+        dict(broadcaster_id='2', broadcaster_login='user002', broadcaster_name='User002', followed_at='2026-10-02T00:00:00Z'),
+        dict(broadcaster_id='999', broadcaster_login='creator', broadcaster_name='Creator', followed_at='2026-10-03T00:00:00Z'),
+    ]
+
+    async def twitch(route):
+        if route.path == 'channels/followed':
+            calls.append(route)
+            assert route.token_for == route.params['user_id'] == '1'
+            return {'data': followed, 'total': len(followed)}
+        return await original(route)
+
+    bot._http.request_json.side_effect = twitch
+    config = AutomaticShoutouts(users='creator')
+    monkeypatch.setattr(followers, 'get_active_profile', lambda channel_id: SimpleNamespace(automatic_shoutouts=config))
+    bot.services.profile_settings = SimpleNamespace(set_automatic_shoutout_user=AsyncMock())
+
+    response = await client.get('/channel/following')
+    assert response.status_code == 200
+    assert '<h2>Following</h2>' in response.text
+    assert 'data-directory="following"' in response.text
+    assert 'href="/channel/following"' in response.text
+    endpoint = '/channel/api/following'
+    assert (await client.get(endpoint)).status_code == 200
+    snapshot = bot._following_directory_cache['1']
+    await snapshot['task']
+    await bot._follower_names_cache['1']['task']
+    rows = (await client.get(endpoint)).json()['rows']
+    assert [row['user_id'] for row in rows] == ['999', '2']
+    assert rows[0]['points'] == 999999 and rows[0]['automatic_shoutout'] is True
+    assert rows[0]['followed_at'] == '2026-10-03T00:00:00Z'
+    assert 'mutual' not in rows[0]['ranks'] and 'mutual' in rows[1]['ranks']
+    assert (await client.get(endpoint, params={'mutual': True})).json()['count'] == 1
+    assert (await client.get(endpoint, params={'raid_favorites': True, 'favorites': '999'})).json()['rows'][0]['login'] == 'creator'
+    assert (await client.get(endpoint, params={'automatic_shoutouts': True})).json()['count'] == 1
+    assert sum(route.path == 'channels/followed' for route in calls) == 1
+    assert (await client.get(f'{endpoint}/profiles?ids=3')).status_code == 403
+    update = {'user_id': '999', 'enabled': 'false', 'csrf_token': 'secret'}
+    assert (await client.post(f'{endpoint}/automatic-shoutout', data=update)).status_code == 200
+    assert bot.services.profile_settings.set_automatic_shoutout_user.await_args.args[:3] == ('1', 'creator', False)
+
+    followed.pop()
+    snapshot['refreshed'] -= 31
+    await client.get(endpoint, params={'refresh': True})
+    await snapshot['task']
+    assert (await client.get(endpoint)).json()['total'] == 1
+    assert (await client.post(f'{endpoint}/automatic-shoutout', data=update)).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_client_cannot_override_signed_in_channel(directory):
     client, session, _, bot, calls = directory
     await ready(client, bot)
