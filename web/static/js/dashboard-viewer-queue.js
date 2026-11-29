@@ -119,17 +119,18 @@
         statusFadeTimer = window.setTimeout(() => status.classList.add("is-fading"), 3000);
     }
 
-    function actionButton(symbol, label, action, position, dangerous = false, iconClass = "") {
+    function actionButton(symbol, label, action, position, username = "") {
         const button = document.createElement("button");
         button.type = "button";
+        const dangerous = action === "remove";
         button.className = `queue-item-action${dangerous ? " danger" : ""}`;
         button.dataset.queueItemAction = action;
-        if (iconClass) button.classList.add(iconClass);
+        if (dangerous) button.dataset.userRowRemove = "";
         if (typeof symbol === "string") button.textContent = symbol;
         else button.appendChild(symbol);
         button.title = label;
         button.setAttribute("aria-label", label);
-        button.addEventListener("click", () => runAction(action, position));
+        button.addEventListener("click", () => runAction(action, position, 0, username));
         return button;
     }
 
@@ -252,7 +253,7 @@
             actions.className = "queue-item-actions";
             if (index > 0) actions.appendChild(actionButton(moveIcon("top"), `Move ${username} to top`, "top", position));
             if (index < users.length - 1) actions.appendChild(actionButton(moveIcon("bottom"), `Move ${username} to bottom`, "bottom", position));
-            actions.appendChild(actionButton("🗑", `Remove ${username}`, "remove", position, true));
+            actions.appendChild(actionButton("🗑", `Remove ${username}`, "remove", position, username));
             item.append(positionLabel, usernameLabel, grabIndicator(), actions);
             nextList.appendChild(item);
             if (!previousNames.has(username)) addedRows.push(item);
@@ -292,7 +293,7 @@
         }
     }
 
-    async function runAction(action, position = 0, newPosition = 0) {
+    async function runAction(action, position = 0, newPosition = 0, username = "") {
         if (requestInProgress || queueAnimating) return;
         if (action === "clear" && !window.confirm(simulationActive ? "Clear the test viewer queue?" : "Clear the entire viewer queue?")) return;
         const expectedUsers = action === "next"
@@ -327,6 +328,7 @@
             data.set("count", String(nextCount));
             data.set("expected_users", expectedUsers.join(","));
         }
+        if (action === "remove") data.set("expected_users", username);
         let stalePreview = false;
         let failedReorder = false;
         try {

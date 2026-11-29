@@ -274,14 +274,14 @@
             {% if can_moderate %}<div class="queue-toolbar" aria-label="Viewer queue actions">
                 <div class="queue-next-control">
                     <button type="button" data-queue-action="next">Next <span data-queue-next-count>4</span></button>
-                    <label class="queue-next-picker" title="Choose how many viewers to take next">
+                    <span class="queue-next-picker" title="Choose how many viewers to take next">
                         <select data-queue-next-select aria-label="Number of viewers to take next">
                             {% for next_count in range(1, 11) %}
                                 <option value="{{ next_count }}" {% if next_count == 4 %}selected{% endif %}>{{ next_count }}</option>
                             {% endfor %}
                         </select>
                         <span aria-hidden="true">▾</span>
-                    </label>
+                    </span>
                 </div>
                 <button type="button" data-queue-action="clear" class="danger">Clear queue</button>
                 {% if can_customize %}<a href="{{ channel_root }}/settings?section=queue#queue-blacklist">Blacklist</a>{% endif %}
@@ -313,14 +313,15 @@
                                 <form
                                     method="post"
                                     action="{{ channel_root }}/viewer-queue/remove"
-                                    onsubmit="return confirm('Remove {{ member.username }} from the viewer queue?');"
                                 >
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <input type="hidden" name="position" value="{{ loop.index }}">
+                                    <input type="hidden" name="expected_username" value="{{ member.username }}">
 
                                     <button
                                         class="queue-remove-button"
                                         type="submit"
+                                        data-user-row-remove
                                         aria-label="Remove {{ member.username }} from the queue"
                                         title="Remove {{ member.username }}"
                                     >
@@ -413,11 +414,6 @@
             const form = document.createElement("form");
             form.method = "post";
             form.action = "{{ channel_root }}/viewer-queue/remove";
-            form.addEventListener("submit", event => {
-                if (!window.confirm(`Remove ${username} from the viewer queue?`)) {
-                    event.preventDefault();
-                }
-            });
 
             const csrfInput = document.createElement("input");
             csrfInput.type = "hidden";
@@ -431,9 +427,16 @@
             positionInput.value = String(position);
             form.appendChild(positionInput);
 
+            const expectedUsername = document.createElement("input");
+            expectedUsername.type = "hidden";
+            expectedUsername.name = "expected_username";
+            expectedUsername.value = username;
+            form.appendChild(expectedUsername);
+
             const button = document.createElement("button");
             button.className = "queue-remove-button";
             button.type = "submit";
+            button.dataset.userRowRemove = "";
             button.setAttribute("aria-label", `Remove ${username} from the queue`);
             button.title = `Remove ${username}`;
             button.textContent = "×";
@@ -1131,7 +1134,6 @@
     <script src="{{ url_for('static', path='/js/raid-preview-chat.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/raid-preview-player.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/raid-browser-search-fields.js') }}?v={{ deployment_stamp() }}" defer></script>
-    <script src="{{ url_for('static', path='/js/raid-browser-selects.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/category-artwork.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/dashboard-raid-browser.js') }}?v={{ deployment_stamp() }}-alphabetical-saved-users" defer></script>
     <script src="{{ url_for('static', path='/js/dashboard-raid-status.js') }}?v={{ deployment_stamp() }}" defer></script>
@@ -1144,6 +1146,7 @@
     <script src="{{ url_for('static', path='/js/dashboard-channel-metadata.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/dashboard-test-names.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/dashboard-viewer-queue.js') }}?v={{ deployment_stamp() }}" defer></script>
+    <script src="{{ url_for('static', path='/js/dashboard-selects.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/dashboard-chat-test-mode.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/chat-message-merge.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/dashboard-chat-filters.js') }}?v={{ deployment_stamp() }}" defer></script>

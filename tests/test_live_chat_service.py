@@ -1934,7 +1934,7 @@ def test_queue_names_truncate_before_centered_drag_indicator():
     assert 'grid-template-columns: 30px minmax(0, calc(50% - 59px)) minmax(0, 1fr);' in styles
     base_row = styles.split('\n.queue-list-item {', 1)[1].split('}', 1)[0]
     assert 'grid-template-columns: 30px minmax(0, 1fr) auto;' in base_row
-    assert '.queue-list-item:hover, .queue-list-item:focus-within, .queue-list-item.queue-drag-ghost { grid-template-columns: 30px minmax(0, calc(50% - 59px)) minmax(0, 1fr); }' in styles
+    assert '.queue-list-item:is(:hover, :focus-within, .queue-drag-ghost, :has(.user-row-remove-action.is-confirming)) { grid-template-columns: 30px minmax(0, calc(50% - 59px)) minmax(0, 1fr); }' in styles
     assert '@media (hover: none) { .queue-list-item { grid-template-columns: 30px minmax(0, calc(50% - 59px)) minmax(0, 1fr); } }' in styles
     assert 'justify-self: end;' in styles.split('\n.queue-item-actions {', 1)[1].split('}', 1)[0]
     assert 'text-overflow: ellipsis;' in styles.split('\n.queue-username {\n', 1)[1].split('}', 1)[0]
@@ -2299,7 +2299,7 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert ".live-chat-feed::-webkit-scrollbar" in dashboard_styles
     assert "#viewer-queue-content::-webkit-scrollbar" in dashboard_styles
     assert "padding-right: 8px; overflow-y: auto; scrollbar-gutter: stable;" in dashboard_styles
-    assert '.queue-list .queue-list-item, .queue-list .queue-drop-placeholder { padding-left: 8px; }' in dashboard_styles
+    assert '.queue-list .queue-list-item, .queue-list .queue-drop-placeholder { padding-inline: 8px; }' in dashboard_styles
     assert '.queue-list-item.is-next-preview { border-top-color: transparent; background: rgba(139,92,246,.16); }' in dashboard_styles
     assert '.channel-page-overview .dashboard-activity-panel .activity-scroll,' in dashboard_styles
     assert '.channel-page-overview .dashboard-activity-panel .dashboard-command-feed,' in dashboard_styles

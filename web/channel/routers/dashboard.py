@@ -653,7 +653,10 @@ async def channel_viewer_queue_action(
     elif action == "clear":
         message = await queue.clear(broadcaster_id)
     elif action == "remove":
-        _, _, message = await queue.remove_position(broadcaster_id, position)
+        expected_username = expected_users if isinstance(expected_users, str) else None
+        removed, _, message = await queue.remove_position(broadcaster_id, position, expected_username=expected_username)
+        if expected_username and not removed:
+            return JSONResponse({"detail": message}, status_code=409)
     elif action == "top":
         _, message = await queue.requeue(broadcaster_id, position, 1)
     elif action == "bottom":
@@ -2952,7 +2955,9 @@ async def update_channel_feature(request: Request, toggle_type: str = Form(...),
 
 
 @router.post("/channel/viewer-queue/remove")
-async def remove_viewer_from_channel_queue(request: Request, position: int = Form(...), csrf_token: str = Form(...)):
+async def remove_viewer_from_channel_queue(
+    request: Request, position: int = Form(...), csrf_token: str = Form(...), expected_username: str | None = Form(None)
+):
     broadcaster_id = current_channel_id(request)
 
     if not broadcaster_id:
@@ -2973,7 +2978,9 @@ async def remove_viewer_from_channel_queue(request: Request, position: int = For
         logout_channel_user(request)
         return RedirectResponse(url="/connect", status_code=303)
 
-    removed, _, message = await services.viewer_queue.remove_position(broadcaster_id, position)
+    removed, _, message = await services.viewer_queue.remove_position(
+        broadcaster_id, position, expected_username=expected_username if isinstance(expected_username, str) else None
+    )
 
     result = "removed" if removed else "remove_failed"
 
