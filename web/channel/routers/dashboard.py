@@ -300,7 +300,7 @@ async def get_dashboard_header_stats(runtime_bot, broadcaster, *, refresh_viewer
         ("viewers", "Viewers", viewers),
         ("followers", "Followers", followers),
         ("subscribers", "Subs", subscribers, subscriber_display),
-        ("points_lost", "Lost to RatsBoomBot", int(points_lost or 0))
+        ("points_lost", "Points Lost", int(points_lost or 0))
     )
     return [
         {

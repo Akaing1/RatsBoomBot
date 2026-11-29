@@ -226,9 +226,16 @@ button, input { font: inherit; }
 .dashboard-header-stat strong { color: var(--text); font-size: 11px; }
 .dashboard-header-stat:hover, .dashboard-header-stat:focus-visible { border-color: rgba(139,92,246,.72); background: var(--surface-raised); color: var(--text); }
 .dashboard-header-stat.number-hidden { border-style: dashed; opacity: .72; }
-.dashboard-points-stat { display: inline-flex; max-width: 65%; min-width: 0; min-height: 30px; align-items: center; gap: 6px; margin-left: auto; padding: 5px 9px; border: 0; border-radius: 7px; background: var(--surface-raised); color: var(--text); font-size: 13px; font-weight: 800; line-height: 1.3; cursor: default; }
+.dashboard-points-stat { --points-stat-height: 34px; display: flex; flex: 0 0 auto; min-width: 0; height: var(--points-stat-height); align-items: center; justify-content: space-between; gap: 6px; margin: 12px 0 8px; padding: 5px 9px; border-radius: 7px; background: var(--surface-raised); color: var(--text); font-size: 13px; font-weight: 800; line-height: 1.3; cursor: default; }
 .dashboard-points-stat span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dashboard-points-stat strong { flex: 0 0 auto; color: var(--text); font-size: inherit; }
+.dashboard-points-stat [data-points-lost-compact] { display: none; }
+@media (min-width: 769px) {
+    .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat { width: var(--points-stat-height); align-self: center; justify-content: center; padding-inline: 2px; }
+    .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat :is([data-points-lost-label], [data-dashboard-stat-value]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat [data-points-lost-compact] { display: block; }
+    .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat [data-points-lost-compact]::before { content: attr(data-points-lost-compact); }
+}
 .dashboard-ad-stat.ad-idle { border-color: rgba(34,197,94,.38); background: rgba(34,197,94,.11); }
 .dashboard-ad-stat.ad-scheduled { border-color: rgba(139,92,246,.3); background: rgba(139,92,246,.1); }
 .dashboard-ad-stat.ad-running { border-color: rgba(139,92,246,.48); background: rgba(139,92,246,.16); }
@@ -1399,6 +1406,7 @@ body.login-page {
 .login-card .button { width: 100%; }
 
 .sidebar-logout { margin-top: 30px; }
+.dashboard-points-stat + .sidebar-logout { margin-top: 0; }
 .sidebar-logout .button {
     width: 100%;
     border-color: rgba(239,83,80,.55);
@@ -1599,8 +1607,10 @@ body.landing-page {
     .navigation { width: 100%; min-height: 0; flex-direction: column; justify-content: flex-start; gap: 7px; overflow-x: hidden; overflow-y: auto; }
     .navigation .nav-link { width: 100%; flex: 0 0 auto; justify-content: flex-start; }
     .dashboard-page .sidebar .navigation,
+    .dashboard-page .sidebar .dashboard-points-stat,
     .dashboard-page .sidebar .sidebar-logout { visibility: visible; opacity: 1; transform: translateY(0); transition: opacity .2s ease .08s, transform .24s ease .08s, visibility 0s linear 0s; }
     .dashboard-page .app-shell.sidebar-collapsed .sidebar .navigation,
+    .dashboard-page .app-shell.sidebar-collapsed .sidebar .dashboard-points-stat,
     .dashboard-page .app-shell.sidebar-collapsed .sidebar .sidebar-logout { visibility: hidden; opacity: 0; transform: translateY(-10px); pointer-events: none; transition-delay: 0s; }
     .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(:hover) .nav-link { gap: 11px; justify-content: flex-start; padding: 11px 12px; }
     .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(:hover) .sidebar-logout .button { gap: 10px; padding-right: 11px; padding-left: 11px; }

@@ -1875,8 +1875,8 @@ def test_mobile_dashboard_reclaims_card_space_and_places_stats_in_navbar():
     assert 'z-index: 51;' in stats_rule
     assert '.sidebar .brand { pointer-events: none; }' in mobile
     assert '.sidebar .brand .sidebar-logo-toggle { pointer-events: auto; }' in mobile
-    assert 'container.querySelectorAll("[data-dashboard-stat]").forEach' in stats
-    assert ': container.querySelector(`[data-dashboard-stat=' in stats
+    assert 'container.querySelectorAll("[data-dashboard-stat]")' in stats
+    assert 'const target = stats.get(stat.key);' in stats
 
 
 def test_mobile_dashboard_feeds_do_not_reserve_empty_scrollbar_gutters():
@@ -2069,13 +2069,13 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert "data-dashboard-header-stats" in dashboard
     assert "data-dashboard-stat-value" in dashboard
     assert '{% if stat.key != "points_lost" %}' in dashboard
-    assert '{% if stat.key == "points_lost" %}' in dashboard
-    assert 'class="dashboard-points-stat" data-dashboard-points-lost' in dashboard
+    assert 'data-dashboard-points-lost' not in dashboard
+    assert sidebar.index('class="dashboard-points-stat" data-dashboard-points-lost') < sidebar.index('class="sidebar-logout"')
     assert 'class="dashboard-header-stat dashboard-points-stat"' not in dashboard
     assert '.dashboard-header-stats > .dashboard-header-stat { flex: 1 0 auto; justify-content: center; }' in dashboard_styles
-    assert '.dashboard-points-stat { display: inline-flex; max-width: 65%; min-width: 0; min-height: 30px; align-items: center; gap: 6px; margin-left: auto; padding: 5px 9px; border: 0;' in dashboard_styles
+    assert '.dashboard-points-stat [data-points-lost-compact] { display: none; }' in dashboard_styles
     assert 'container.querySelectorAll("[data-dashboard-stat]")' in header_stats_script
-    assert 'dashboard.querySelector("[data-dashboard-points-lost]")' in header_stats_script
+    assert 'document.querySelector("[data-dashboard-points-lost]")' in header_stats_script
     assert "data-stream-status" in dashboard
     assert 'class="dashboard-ad-stat state-{{ ad_status.state }}"' in dashboard
     assert 'class="dashboard-header-stat dashboard-ad-stat' not in dashboard
@@ -2458,7 +2458,7 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert "window.setInterval(refreshStats, refreshInterval)" in header_stats_script
     assert 'fetch(refreshUrl, {headers: {Accept: "application/json"}, cache: "no-store"})' in header_stats_script
     assert 'actualStreamStatus = {isLive: payload.is_live, startedAt: payload.started_at || ""};' in header_stats_script
-    assert "window.setInterval(renderStreamStatus, 1000)" in header_stats_script
+    assert 'if (!document.hidden && streamStatus.classList.contains("state-live")) renderStreamStatus();' in header_stats_script
     assert 'label.textContent = `Ends in ${formatDuration(remaining)}`' in ad_status_script
     assert 'label.textContent = remaining > 0 ? `Starts in ${formatDuration(remaining)}`' in ad_status_script
     assert 'remaining < 60' in ad_status_script
@@ -2517,8 +2517,8 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert "(max-height: 780px)" not in dashboard_styles
     assert "grid-template-columns: minmax(0,1.35fr) minmax(0,.65fr) minmax(0,.8fr)" in dashboard_styles
     assert "width: min(100%, calc(100cqh * 16 / 9))" in dashboard_styles
-    assert 'showTimer && streamStatus.dataset.startedAt ? ` · ${formatUptime(streamStatus.dataset.startedAt)}`' in header_stats_script
-    assert 'container.querySelector("[data-stream-status]")?.addEventListener("click", () => {' in header_stats_script
+    assert 'const display = hiddenStats.has("stream_timer") ? status : title;' in header_stats_script
+    assert 'streamStatus?.addEventListener("click", () => {' in header_stats_script
     assert 'hiddenStats.has("stream_timer")' in header_stats_script
     assert 'window.dashboardLiveTest = {' in header_stats_script
     assert 'start(channelOrMinutes = 0, minutes = 0) {' in header_stats_script
@@ -2530,8 +2530,8 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'applyStreamStatus(true, new Date(Date.now() - elapsedMinutes * 60000).toISOString());' in header_stats_script
     assert 'viewerValue.textContent = (Math.floor(Math.random() * 500) + 1).toLocaleString();' in header_stats_script
     assert 'viewerValue.textContent = actualViewerCount;' in header_stats_script
-    assert 'if (value && !(previewActive && stat.key === "viewers")) {' in header_stats_script
-    assert 'applyVisibility(statContainer, hiddenStats.has(stat.key));' in header_stats_script
+    assert 'if (value && value.textContent !== displayValue && !(previewActive && stat.key === "viewers")) {' in header_stats_script
+    assert 'updateStatTitle(target);' in header_stats_script
     assert 'if (!previewActive) applyStreamStatus(actualStreamStatus.isLive, actualStreamStatus.startedAt);' in header_stats_script
     assert 'applyStreamStatus(actualStreamStatus.isLive, actualStreamStatus.startedAt);' in header_stats_script
     assert ".dashboard-stream-stat.state-live .status-indicator { animation: dashboard-live-pulse" in dashboard_styles
