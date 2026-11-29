@@ -5,14 +5,16 @@ let chromium;
 try { ({chromium} = require('playwright')); } catch (_) {}
 const executablePath = process.env.CHAT_TEST_BROWSER_PATH || chromium?.executablePath();
 const skip = !chromium || !fs.existsSync(executablePath || '');
-async function setup(browser, width = 1100, hash = '', shoutouts = false, directory = 'followers') {
+async function setup(browser, width = 1100, hash = '', shoutouts = false, directory = 'followers', savedFavorites = null) {
     const page = await browser.newPage({viewport: {width, height: 850}});
     await page.route('https://test.local/**', route => route.fulfill({contentType: 'text/html', body: '<html></html>'}));
     await page.route('https://static-cdn.jtvnw.net/**', route => route.fulfill({contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/f1sAAAAASUVORK5CYII=', 'base64')}));
     await page.goto(`https://test.local/${hash}`);
     const template = fs.readFileSync('web/templates/channel/followers.html', 'utf8');
-    const content = '<section class="followers-page"' + template.split('<section class="followers-page"')[1].split('</section>')[0] + '</section>';
-    await page.setContent(`<style>${fs.readFileSync('web/static/css/style.css', 'utf8')}\n${fs.readFileSync('web/static/css/channel-followers.css', 'utf8')}body{margin:0;padding:16px;box-sizing:border-box}</style>${content.replace('data-channel-id="{{ channel_id }}"', 'data-channel-id="1"').replace('{{ directory }}', directory)}`);
+    const content = ('<section class="followers-page"' + template.split('<section class="followers-page"')[1].split('</section>')[0] + '</section>')
+        .replace(/{% if directory == 'following' %}([\s\S]*?){% else %}([\s\S]*?){% endif %}/g,
+            (_, following, followers) => directory === 'following' ? following : followers);
+    await page.setContent(`<style>${fs.readFileSync('web/static/css/style.css', 'utf8')}\n${fs.readFileSync('web/static/css/channel-followers.css', 'utf8')}body{margin:0;padding:16px;box-sizing:border-box}</style>${content.replace('data-channel-id="{{ channel_id }}"', 'data-channel-id="1"').replaceAll('{{ directory }}', directory)}`);
     await page.evaluate(({shoutouts, directory}) => {
         const endpoint = `/channel/api/${directory}`;
         window.shoutoutsEnabled = shoutouts; window.shoutoutUsers = [];
@@ -32,7 +34,7 @@ async function setup(browser, width = 1100, hash = '', shoutouts = false, direct
             }
             calls.push(url);
             if (params.get('search') === 'error') return {ok: false, json: async () => ({detail: 'Reconnect Twitch.'})};
-            let rows = Array.from({length: 128}, (_, i) => ({user_id: String(i + 1), name: i === 8 ? 'USER9' : i === 9 ? 'Friendly Cat' : `User${String(i + 1).padStart(3, '0')}`, login: `user${i + 1}`,
+            let rows = Array.from({length: 128}, (_, i) => ({user_id: String(i + 1), name: i === 0 && directory === 'following' ? 'Followed Creator' : i === 8 ? 'USER9' : i === 9 ? 'Friendly Cat' : `User${String(i + 1).padStart(3, '0')}`, login: `user${i + 1}`,
                 followed_at: '2026-10-01T00:00:00Z', label: i === 1 ? 'VIP · Sub tier 2' : 'Follower', role_labels: i === 1 ? ['VIP', 'Sub tier 2'] : [], points: i * 10, messages: i,
                 lifetime_points: i * 20, first_redeems: 3, check_ins: 12, achievement_count: 2, points_spent: null, watch_minutes: 125, first_seen: null, last_watched: i === 0 ? null : '2026-10-25 22:00:00', last_seen: i === 0 ? null : '2026-10-26 01:00:00', ...(window.rowUpdates?.[String(i + 1)] || {})}));
             rows.forEach(row => { row.automatic_shoutout = window.shoutoutUsers.includes(row.user_id); });
@@ -47,23 +49,67 @@ async function setup(browser, width = 1100, hash = '', shoutouts = false, direct
             return {ok: true, json: async () => ({rows, page, pages, count, total: 128, loaded: 128, loading: false, warnings: [], error: '', automatic_shoutouts_enabled: window.shoutoutsEnabled})};
         };
     }, {shoutouts, directory});
+    if (savedFavorites) {
+        await page.exposeFunction('requestRaidFavorites', payload => {
+            if (payload?.saved === true) savedFavorites.add(payload.userId);
+            if (payload?.saved === false) savedFavorites.delete(payload.userId);
+            return [...savedFavorites];
+        });
+        await page.evaluate(() => {
+            const fetchDirectory = window.fetch;
+            window.fetch = async (url, options) => url === '/channel/api/raid-favorites'
+                ? {ok: true, json: async () => ({favorites: await window.requestRaidFavorites(options.body && JSON.parse(options.body))})}
+                : fetchDirectory(url, options);
+        });
+        await page.addScriptTag({path: 'web/static/js/raid-favorites.js'});
+    }
     await page.addScriptTag({content: fs.readFileSync('web/static/js/channel-followers.js', 'utf8')});
     await page.waitForFunction(() => document.querySelector('[data-followers-rows]').hasAttribute('data-total-rows'));
     return page;
 }
 
+async function assertDirectoryActionsLayout(page, destination) {
+    const filters = await page.locator('.followers-roles-menu summary').boundingBox();
+    const refresh = await page.locator('[data-followers-refresh]').boundingBox();
+    const status = await page.locator('[data-followers-status]').boundingBox();
+    const directoryLink = await page.locator(`.followers-directory-link[href="/channel/${destination}"]`).boundingBox();
+    assert.ok(refresh.x >= filters.x + filters.width);
+    assert.ok(Math.abs(refresh.y + refresh.height / 2 - filters.y - filters.height / 2) < 1);
+    assert.ok(directoryLink.y >= refresh.y + refresh.height);
+    assert.ok(Math.abs(directoryLink.y + directoryLink.height - status.y - status.height) < 1);
+    assert.ok(Math.abs(directoryLink.x + directoryLink.width - refresh.x - refresh.width) < 1);
+}
+
 test('Following loads its own rows and shares raid favorites and shoutout controls', {skip}, async () => {
     const browser = await chromium.launch({executablePath, headless: true});
     try {
-        const page = await setup(browser, 1100, '', true, 'following');
+        const savedFavorites = new Set();
+        const page = await setup(browser, 1100, '', true, 'following', savedFavorites);
+        await assertDirectoryActionsLayout(page, 'followers');
         assert.match(await page.locator('[data-followers-status]').innerText(), /128 matching followed channels/);
+        assert.match(await page.locator('[data-followers-rows] tr').first().innerText(), /Followed Creator/);
         await page.waitForFunction(() => profileCalls.some(url => url.startsWith('/channel/api/following/profiles?')));
         await page.locator('.follower-favorite').first().click();
-        assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('ratsboombot:raid-favorites:1'))), ['1']);
+        await page.locator('.follower-favorite[aria-pressed="true"]').first().waitFor();
+        assert.deepEqual([...savedFavorites], ['1']);
         await page.locator('.follower-shoutout').first().click();
         await page.waitForFunction(() => shoutoutUsers.includes('1'));
         await page.locator('.follower-expand').first().click();
         assert.match(await page.locator('.follower-detail-content').first().innerText(), /Watch time/i);
+    } finally { await browser.close(); }
+});
+
+test('raid favorites appear in another browser session and refresh when it regains focus', {skip}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        const savedFavorites = new Set();
+        const first = await setup(browser, 1100, '', false, 'followers', savedFavorites);
+        const second = await setup(browser, 1100, '', false, 'following', savedFavorites);
+        await first.locator('.follower-favorite').first().click();
+        await first.locator('.follower-favorite[aria-pressed="true"]').first().waitFor();
+        await second.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await second.locator('.follower-favorite[aria-pressed="true"]').first().waitFor();
+        assert.equal(await second.evaluate(() => localStorage.getItem('ratsboombot:raid-favorites:1')), null);
     } finally { await browser.close(); }
 });
 
@@ -105,14 +151,14 @@ test('automatic shoutout edits update in place without reloading or sorting resu
         await page.selectOption('[name=page_size]', '50');
         await page.waitForFunction(() => document.querySelector('[data-followers-rows]').dataset.totalRows === '50');
         await page.evaluate(() => window.scrollTo(0, 1000));
-        await page.waitForTimeout(100);
-        const id = await page.locator('.follower-shoutout-action').evaluateAll(nodes => {
-            const visible = nodes.filter(node => {
+        const visibleUser = await page.waitForFunction(() => {
+            const visible = [...document.querySelectorAll('.follower-shoutout-action')].filter(node => {
                 const rect = node.closest('tr').getBoundingClientRect();
                 return rect.top > 50 && rect.bottom < innerHeight - 50;
             });
-            return visible.at(-1).dataset.userId;
+            return visible.at(-1)?.dataset.userId;
         });
+        const id = await visibleUser.jsonValue();
         const toggle = page.locator(`.follower-shoutout-action[data-user-id="${id}"] .follower-shoutout`);
         const before = await toggle.evaluate(node => {
             window.editedRow = node.closest('tr');
@@ -492,6 +538,7 @@ test('followers table retains horizontal scrolling on mobile and keeps controls 
     const browser = await chromium.launch({executablePath, headless: true});
     try {
         const page = await setup(browser, 375);
+        await assertDirectoryActionsLayout(page, 'following');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         const panel = page.locator('.followers-table-wrap');
         assert.ok(await panel.evaluate(node => node.scrollWidth > node.clientWidth));
@@ -637,7 +684,7 @@ test('details build on demand and horizontal slides do not rebuild rows', {skip}
             window.rowMutationObserver = new MutationObserver(changes => { rowMutations += changes.length; });
             rowMutationObserver.observe(document.querySelector('[data-followers-rows]'), {childList: true});
         });
-        await page.locator('[data-followers-columns]').click();
+        await page.locator('[data-followers-columns]').evaluate(button => button.click());
         await page.waitForFunction(() => !document.querySelector('[data-followers-columns]').disabled);
         assert.equal(await page.evaluate(() => rowMutations), 0);
         await page.evaluate(() => { rowMutationObserver.disconnect(); document.querySelector('.followers-table-wrap').scrollLeft = 200; });

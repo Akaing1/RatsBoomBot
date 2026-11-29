@@ -1,10 +1,12 @@
 .followers-page { display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
 :root:has(.followers-page) { scrollbar-gutter: stable; }
-.followers-page .page-header { align-items: center; gap: 16px; margin: 0; }
+.followers-page .page-header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 16px; margin: 0; }
 .followers-page h2 { color: #c7b7ff; font-size: 21px; }
-.followers-page .page-header > h2, .followers-page .page-header > .button { flex: 0 0 auto; }
+.followers-status-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; margin-block-start: -8px; }
+.followers-directory-link { flex: 0 0 auto; min-height: 32px; padding-inline: 10px; font-size: 12px; }
 .followers-page .page-description { font-size: 13px; }
 .followers-controls { display: flex; flex: 1; min-width: 0; align-items: center; gap: 12px; }
+.followers-controls > [data-followers-refresh] { flex: 0 0 auto; }
 .followers-search { display: flex; min-width: 0; flex: 1 1 0; }
 .followers-search input, .followers-roles-menu summary, .followers-row-count select { border: 1px solid var(--border); border-radius: 8px; background: var(--background); color: var(--text); font: inherit; }
 .followers-search input { min-width: 0; width: 100%; padding: 10px 12px; font-size: 13px; }
@@ -97,4 +99,5 @@
 .followers-row-count { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--muted); }
 .followers-row-count select { min-width: 65px; padding: 8px; }
 .followers-notes { max-width: 1000px; font-size: 12px; }
-@media(max-width:600px) { .followers-page .page-header { gap: 8px; } .followers-page h2 { font-size: 18px; } .followers-page .page-header > .button { padding: 0 10px; } .followers-roles-menu summary { min-width: 0; padding-left: 8px; padding-right: 26px; } .followers-controls { gap: 8px; } .followers-pagination { justify-content: space-between; } }
+@media(max-width:768px) { .followers-page .page-header { grid-template-columns: minmax(0, 1fr); } }
+@media(max-width:600px) { .followers-page h2 { font-size: 18px; } .followers-controls > [data-followers-refresh] { padding-inline: 10px; } .followers-roles-menu summary { min-width: 0; padding-left: 8px; padding-right: 26px; } .followers-controls { gap: 8px; } .followers-pagination { justify-content: space-between; } }

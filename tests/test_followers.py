@@ -33,7 +33,7 @@ async def directory(tmp_path, monkeypatch):
             return {'data': entries[route.path], 'pagination': {}}
         history = [dict(platform='twitch', user_id='1', badges=[{'name': 'lead_moderator'}])]
         bot = SimpleNamespace(_http=SimpleNamespace(request_json=AsyncMock(side_effect=twitch)),
-            services=SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': SimpleNamespace(name='Alice'), 'other': SimpleNamespace(name='Other')}),
+            services=SimpleNamespace(db=db, broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': SimpleNamespace(name='Alice'), 'other': SimpleNamespace(name='Other')}),
                 live_chat=SimpleNamespace(history=lambda channel: history if channel == '1' else [])))
         monkeypatch.setattr(followers, 'get_bot', lambda: bot)
         monkeypatch.setattr(user_lists, 'get_bot', lambda: bot)
@@ -79,7 +79,7 @@ async def test_console_user_list_exports_and_imports_are_channel_scoped_and_vali
     exported = await client.get('/channel/api/user-lists')
     assert exported.headers['cache-control'] == 'no-store'
     assert exported.json() == {'version': 1, 'channelId': '1', 'lists': {
-        'automaticShoutouts': ['alice'], 'incomingRaidBlacklist': ['blocked'], 'queueBlacklist': ['queued']}}
+        'automaticShoutouts': ['alice'], 'incomingRaidBlacklist': ['blocked'], 'queueBlacklist': ['queued'], 'raidFavorites': []}}
     payload = {'version': 1, 'channelId': '1', 'lists': {'automaticShoutouts': ['Bob'], 'queueBlacklist': ['newuser']}}
     headers = {'X-CSRF-Token': 'secret'}
     assert (await client.post('/channel/api/user-lists', json=payload)).status_code == 403
@@ -92,6 +92,23 @@ async def test_console_user_list_exports_and_imports_are_channel_scoped_and_vali
     bot.services.viewer_queue.remove_from_blacklist.assert_not_awaited()
     assert (await client.post('/channel/api/user-lists', json={**payload, 'replace': True}, headers=headers)).status_code == 200
     bot.services.viewer_queue.remove_from_blacklist.assert_awaited_once_with('1', 'queued')
+
+
+@pytest.mark.asyncio
+async def test_raid_favorites_are_shared_and_legacy_import_does_not_restore_removals(directory):
+    client, session, _, _, _ = directory
+    endpoint = '/channel/api/raid-favorites'
+    headers = {'X-CSRF-Token': 'secret'}
+    change = {'channelId': '1', 'userId': '42', 'saved': True}
+    assert (await client.post(endpoint, json=change)).status_code == 403
+    assert (await client.post(endpoint, json=change, headers=headers)).json() == {'favorites': ['42']}
+    assert (await client.get(endpoint)).json() == {'favorites': ['42']}
+    assert (await client.post(endpoint, json={**change, 'saved': False}, headers=headers)).json() == {'favorites': []}
+    legacy = {'channelId': '1', 'legacy': ['42', '43']}
+    assert (await client.post(endpoint, json=legacy, headers=headers)).json() == {'favorites': ['43']}
+    session['channel_user_id'] = 'other'
+    assert (await client.get(endpoint)).json() == {'favorites': []}
+    assert (await client.post(endpoint, json=change, headers=headers)).status_code == 400
 
 
 @pytest.mark.asyncio
@@ -417,7 +434,17 @@ async def test_following_directory_manages_channels_that_do_not_follow_back(dire
     assert response.status_code == 200
     assert '<h2>Following</h2>' in response.text
     assert 'data-directory="following"' in response.text
-    assert 'href="/channel/following"' in response.text
+    assert 'data-directory-url="/channel/api/following"' in response.text
+    assert 'data-directory-url="/channel/api/followers"' not in response.text
+    back_link = '<a class="button secondary followers-directory-link" href="/channel/followers">Go to Followers</a>'
+    assert response.text.index('data-followers-refresh') < response.text.index(back_link)
+    assert 'href="/channel/following"' not in response.text
+    followers_page = await client.get('/channel/followers')
+    assert followers_page.status_code == 200
+    assert 'data-directory-url="/channel/api/followers"' in followers_page.text
+    forward_link = '<a class="button secondary followers-directory-link" href="/channel/following">Go to Following</a>'
+    assert followers_page.text.index('data-followers-refresh') < followers_page.text.index(forward_link)
+    assert followers_page.text.count('href="/channel/following"') == 1
     endpoint = '/channel/api/following'
     assert (await client.get(endpoint)).status_code == 200
     snapshot = bot._following_directory_cache['1']

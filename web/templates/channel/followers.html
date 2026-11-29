@@ -3,9 +3,9 @@
 {% set page_name = directory | capitalize %}
 {% set search_label = 'Search followed channels' if directory == 'following' else 'Search followers' %}
 {% block title %}{{ page_name }} | RatsBoomBot{% endblock %}
-{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', path='/css/channel-followers.css') }}?v={{ deployment_stamp() }}">{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', path='/css/channel-followers.css') }}?v={{ deployment_stamp() }}-compact-directory-link">{% endblock %}
 {% block content %}
-<section class="followers-page" data-followers data-directory="{{ directory }}" data-channel-id="{{ channel_id }}" data-csrf-token="{{ csrf_token }}">
+<section class="followers-page" data-followers data-directory="{{ directory }}" data-directory-url="/channel/api/{{ directory }}" data-channel-id="{{ channel_id }}" data-csrf-token="{{ csrf_token }}">
     <template data-followers-shoutout-toggle><button type="button" class="follower-shoutout" role="switch"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="shoutout-horn" d="M3 11v4h4l11 5V4L7 11H3ZM7 15l2 6M21 9v6"/></svg></button></template>
     <header class="page-header"><h2>{{ page_name }}</h2>
     <form id="followers-controls" class="followers-controls" data-followers-controls>
@@ -27,9 +27,17 @@
         </details>
         <input type="hidden" name="sort" value="followed_at">
         <input type="hidden" name="direction" value="desc">
+        <button class="button secondary" type="button" data-followers-refresh>Refresh</button>
     </form>
-    <button class="button secondary" type="button" data-followers-refresh>Refresh</button></header>
-    <p class="followers-status" data-followers-status role="status" aria-live="polite">{{ 'Loading followed channels…' if directory == 'following' else 'Loading followers…' }}</p>
+    </header>
+    <div class="followers-status-row">
+        <p class="followers-status" data-followers-status role="status" aria-live="polite">{{ 'Loading followed channels…' if directory == 'following' else 'Loading followers…' }}</p>
+        {% if directory == 'following' %}
+        <a class="button secondary followers-directory-link" href="/channel/followers">Go to Followers</a>
+        {% else %}
+        <a class="button secondary followers-directory-link" href="/channel/following">Go to Following</a>
+        {% endif %}
+    </div>
     <p class="followers-warning" data-followers-warning role="alert" hidden></p>
     <div class="followers-table-wrap" tabindex="0" role="region" aria-label="{{ page_name }} table">
         <table class="followers-table"><caption class="sr-only">{{ page_name }} and channel statistics. Expand a row for more details.</caption>
@@ -42,4 +50,4 @@
     <p class="page-description followers-notes">Points are this channel’s RatsBoomBot currency, not Twitch Channel Points. Labels show Twitch roles. Watch time uses live-presence samples, not exact video viewing. Missing dates mean no corresponding observation has been recorded in this channel.</p>
 </section>
 {% endblock %}
-{% block page_scripts %}<script src="{{ url_for('static', path='/js/channel-followers.js') }}?v={{ deployment_stamp() }}" defer></script>{% endblock %}
+{% block page_scripts %}<script src="{{ url_for('static', path='/js/channel-followers.js') }}?v={{ deployment_stamp() }}-following-directory" defer></script>{% endblock %}

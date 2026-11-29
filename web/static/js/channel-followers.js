@@ -2,7 +2,7 @@
     const root = document.querySelector('[data-followers]');
     if (!root) return;
     const following = root.dataset.directory === 'following';
-    const endpoint = following ? '/channel/api/following' : '/channel/api/followers';
+    const endpoint = root.dataset.directoryUrl;
     const members = following ? 'followed channels' : 'followers';
     const form = root.querySelector('[data-followers-controls]'), body = root.querySelector('[data-followers-rows]');
     const status = root.querySelector('[data-followers-status]'), warning = root.querySelector('[data-followers-warning]');
@@ -24,11 +24,14 @@
     const panel = root.querySelector('.followers-table-wrap'), table = panel.querySelector('table');
     let columnCount, botColumns = false, switchingColumns = false, slideFrame = 0, sizedWidth = 0, snapTimer, draggingColumns = false, pendingHash = false;
     const favoriteKey = `ratsboombot:raid-favorites:${root.dataset.channelId}`;
-    let favorites = new Set();
+    const favoriteSync = window.createRaidFavorites?.(root.dataset.channelId, root.dataset.csrfToken);
+    let favorites = readFavorites();
     function readFavorites() {
-        try { const saved = JSON.parse(localStorage.getItem(favoriteKey) || '[]'); favorites = new Set(Array.isArray(saved) ? saved.filter(id => typeof id === 'string' && /^\d{1,25}$/.test(id)).slice(0, 100) : []); } catch (_) { favorites = new Set(); }
+        try {
+            const saved = JSON.parse(localStorage.getItem(favoriteKey) || '[]');
+            return new Set(Array.isArray(saved) ? saved.filter(id => typeof id === 'string' && /^\d{1,25}$/.test(id)).slice(0, 100) : []);
+        } catch (_) { return new Set(); }
     }
-    readFavorites();
     let pendingFavorite = null, shoutoutsEnabled = false;
     const shoutoutSaving = new Set();
     const shoutoutsSavedDuringLoad = new Map();
@@ -374,7 +377,7 @@
             if (!details.hidden) ensureDetails(item, details);
             if (images.has(item.user_id)) applyImage(img, images.get(item.user_id)); else avatarObserver.observe(img);
             rowObserver.observe(row); rowObserver.observe(details);
-            return {row, details, signature: renderDay + JSON.stringify(item)};
+            return {row, details, favorite, userId: item.user_id, signature: renderDay + JSON.stringify(item)};
     }
     function spacer(height) {
         const row = document.createElement('tr'); row.className = 'follower-spacer'; row.setAttribute('aria-hidden', 'true'); row.setAttribute('role', 'presentation');
@@ -503,29 +506,61 @@
     form.elements.search.addEventListener('input', () => { closeAllStats(); clearTimeout(debounce); clearTimeout(timer); controller?.abort(); sequence++; resetPage(); debounce = setTimeout(() => load(), 250); });
     prev.addEventListener('click', () => { page--; writeLocation(); load(); });
     next.addEventListener('click', () => { page++; writeLocation(); load(); });
-    refresh.addEventListener('click', () => load(true));
-    function refreshVisibleFollowers() { if (!document.hidden && !stopped) load(); }
+    function loadWithFavorites(force = false) {
+        const favoritesRequired = form.elements.raid_favorites.checked || form.elements.sort.value === 'raid_favorite';
+        if (favoritesRequired) refreshFavorites(false).then(() => { if (!stopped) load(force); });
+        else {
+            load(force);
+            refreshFavorites();
+        }
+    }
+    refresh.addEventListener('click', () => loadWithFavorites(true));
+    function refreshVisibleFollowers() {
+        if (!document.hidden && !stopped) loadWithFavorites();
+    }
     document.addEventListener('visibilitychange', refreshVisibleFollowers);
     window.addEventListener('scroll', scheduleRender, {passive: true});
     window.addEventListener('resize', scheduleRender);
     const panelObserver = new ResizeObserver(() => { sizeColumns(); scheduleRender(); }); panelObserver.observe(panel);
-    function updateFavoriteState() {
+    function updateFavorites(next, reload = true) {
+        if (next.size === favorites.size && [...next].every(id => favorites.has(id))) return;
+        const previous = favorites;
+        favorites = next;
         closeFavoriteConfirmation();
-        if (form.elements.raid_favorites.checked || form.elements.sort.value === 'raid_favorite') { load(); return; }
-        for (const {row} of rendered.values()) {
-            const action = row.querySelector('.follower-favorite-cell .follower-favorite-action'), button = action.querySelector('.follower-favorite');
-            const selected = favorites.has(action.dataset.userId);
-            button.textContent = selected ? '★' : '☆'; button.setAttribute('aria-pressed', String(selected));
+        if (form.elements.raid_favorites.checked || form.elements.sort.value === 'raid_favorite') { if (reload) load(); return; }
+        for (const {favorite, userId} of rendered.values()) {
+            const selected = favorites.has(userId);
+            if (selected === previous.has(userId)) continue;
+            favorite.textContent = selected ? '★' : '☆';
+            favorite.setAttribute('aria-pressed', String(selected));
         }
     }
-    function saveFavorite(userId, removing) {
+    function showFavoriteError(error) {
+        warning.textContent = error.message;
+        warning.hidden = false;
+    }
+    async function refreshFavorites(reload = true) {
+        if (!favoriteSync) return;
+        try {
+            const saved = await favoriteSync.refresh(error => { if (!stopped) showFavoriteError(error); });
+            if (!stopped) updateFavorites(new Set(saved), reload);
+        } catch (error) { if (!stopped) showFavoriteError(error); }
+    }
+    async function saveFavorite(userId, removing) {
+        if (favoriteSync) {
+            try {
+                const saved = await favoriteSync.set(userId, !removing);
+                if (!stopped) updateFavorites(new Set(saved));
+            } catch (error) { if (!stopped) showFavoriteError(error); }
+            return;
+        }
         const updated = new Set(favorites);
         if (removing) updated.delete(userId);
         else if (updated.size < 100) updated.add(userId);
         else { warning.textContent = 'You can save up to 100 raid favorites.'; warning.hidden = false; return; }
         try { localStorage.setItem(favoriteKey, JSON.stringify([...updated])); }
         catch (_) { warning.textContent = 'Raid favorites could not be saved in this browser.'; warning.hidden = false; return; }
-        favorites = updated; updateFavoriteState();
+        updateFavorites(updated);
     }
     async function saveShoutout(item, enabled) {
         if (shoutoutSaving.has(item.user_id)) return;
@@ -608,8 +643,11 @@
     body.addEventListener('error', event => {
         if (event.target.matches('[data-follower-avatar]')) { event.target.parentElement.classList.remove('is-loaded'); event.target.removeAttribute('src'); }
     }, true);
-    function syncFavoriteStorage(event) { if (event.key === favoriteKey || event.key === null) { readFavorites(); updateFavoriteState(); } }
-    window.addEventListener('storage', syncFavoriteStorage);
+    function syncFavoriteStorage(event) { if (event.key === favoriteKey || event.key === null) updateFavorites(readFavorites()); }
+    if (!favoriteSync) window.addEventListener('storage', syncFavoriteStorage);
+    const onFavoritesChanged = () => refreshFavorites();
+    const unsubscribeFavorites = favoriteSync?.subscribe(onFavoritesChanged);
+    window.addEventListener('focus', onFavoritesChanged);
     body.addEventListener('keydown', event => {
         if (event.key === 'Escape' && event.target.closest('.follower-favorite-action')) {
             event.preventDefault(); closeFavoriteConfirmation(); event.target.closest('.follower-favorite-action').querySelector('.follower-favorite,.follower-shoutout').focus(); return;
@@ -632,9 +670,11 @@
         document.removeEventListener('pointerdown', closeFavoriteConfirmation);
         document.removeEventListener('pointerup', endColumnDrag); document.removeEventListener('pointercancel', endColumnDrag);
         window.removeEventListener('storage', syncFavoriteStorage);
+        unsubscribeFavorites?.();
+        window.removeEventListener('focus', onFavoritesChanged);
         document.removeEventListener('visibilitychange', refreshVisibleFollowers);
         window.removeEventListener('hashchange', onHashChange);
         window.removeEventListener('scroll', scheduleRender); window.removeEventListener('resize', scheduleRender);
     });
-    restoreLocation(true); buildColumns(); load();
+    restoreLocation(true); buildColumns(); loadWithFavorites();
 })();
