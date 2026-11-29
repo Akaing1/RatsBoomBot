@@ -107,7 +107,9 @@ def test_reward_related_chat_messages_expose_redemption_metadata():
     custom.channel_points_id = "reward-1"
     highlighted = twitch_payload("highlighted message", "highlighted")
     highlighted.type = "channel_points_highlighted"
-    assert service.publish_twitch(custom).as_dict()["is_redeem"] is True
+    reward_chat = service.publish_twitch(custom).as_dict()
+    assert reward_chat["is_redeem"] is True
+    assert reward_chat["reward_id"] == "reward-1"
     assert service.publish_twitch(highlighted).is_redeem is True
     assert service.publish_twitch(twitch_payload("normal", "normal")).is_redeem is False
 
@@ -127,7 +129,7 @@ def test_chat_filters_replace_command_toggle_and_only_apply_to_combined_chat():
     assert 'row.hidden = !message.local_preview && feed.filters ? !feed.filters.allows(category) : false;' in script
     assert 'const rows = [...element.querySelectorAll(".live-chat-message")];' in script
     assert 'rows.forEach(row => {' in script
-    assert 'if (!row.hidden) feed.hasUnseenMessages = true;' in script
+    assert 'if (!row.hidden && (!redemption?.row || redemption.row.hidden)) feed.hasUnseenMessages = true;' in script
 
 
 def test_twitch_first_time_and_role_accents_follow_display_priority():
@@ -2322,7 +2324,7 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'classList.toggle("has-unseen", feed.hasUnseenMessages && !atPresent)' in chat_script
     assert "display: flex; flex: 0 0 auto;" in dashboard_styles
     assert "display: flex; min-width: 0; flex: 1; flex-wrap: wrap;" in dashboard_styles
-    assert ".live-chat-time { position: absolute; top: 1px; right: 0;" in dashboard_styles
+    assert ".live-chat-time { position: absolute; top: 1px; inset-inline-end: 6px;" in dashboard_styles
     assert "Message appearance comes from the same stylesheet as the dashboard" in widget_styles
     assert "if (timestamp) content.appendChild(timestamp);" in chat_script
     assert ".live-chat-text { max-width: 100%; flex: 0 0 auto; margin: 0;" in dashboard_styles

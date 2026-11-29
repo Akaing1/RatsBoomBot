@@ -211,6 +211,23 @@ test('messages have independent user and type classifications', () => {
     assert.equal(category({platform: 'youtube', is_bot: true}).user, 'youtube_bots');
 });
 
+test('a reward with a chat message appears under Messages and Redeems with the sender role', () => {
+    const ui = setup();
+    const message = {platform: 'twitch', reward_id: 'reward', message: 'hello', is_redeem: true, badges: ['subscriber']};
+    const native = ui.api.category(message);
+    const merged = ui.api.category({...message, notice_type: 'redemption', redeemNoticeId: 'twitch:redeem:1'});
+    assert.deepEqual(native, merged);
+    assert.equal(merged.user, 'subs');
+    ui.change('redeems', false);
+    assert.equal(ui.filter.allows(merged), true);
+    ui.change('messages', false);
+    assert.equal(ui.filter.allows(merged), false);
+    ui.change('redeems', true);
+    assert.equal(ui.filter.allows(merged), true);
+    ui.change('subs', false);
+    assert.equal(ui.filter.allows(merged), false);
+});
+
 test('bot and notice classification skips badge scanning', () => {
     const {category} = setup().api;
     const badges = {map() { throw new Error('Bot and notice roles do not need badges'); }};

@@ -1107,14 +1107,15 @@ html.raid-browser-open { overflow: hidden; }
 .live-chat-bits svg { display: block; width: 16px; height: 20px; }
 .live-chat-avatar { display: none; }
 .live-chat-message-content { position: relative; z-index: 1; display: flex; min-width: 0; flex: 1; flex-wrap: wrap; align-items: center; gap: 3px 6px; }
-.live-chat-message-content:has(> .live-chat-time) { padding-right: 48px; }
+.live-chat-message-content:has(> .live-chat-time) { padding-inline-end: 54px; }
 .live-chat-message-heading { display: flex; max-width: 100%; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 11px; }
 .live-chat-platform, .live-chat-badge { padding: 2px 5px; border-radius: 4px; background: #6034a5; color: #fff; font-size: 8px; font-weight: 900; letter-spacing: .04em; }
 .live-chat-platform.youtube { background: #c51f2d; }
 .live-chat-badge { background: #3a4355; }
 .live-chat-badge-image { width: auto; height: 16px; object-fit: contain; }
-.live-chat-time { position: absolute; top: 1px; right: 0; color: var(--muted); font-size: 9px; }
+.live-chat-time { position: absolute; top: 1px; inset-inline-end: 6px; color: var(--muted); font-size: 9px; }
 .live-chat-text { max-width: 100%; flex: 0 0 auto; margin: 0; overflow-wrap: anywhere; font-size: 13px; line-height: 1.4; }
+.live-chat-message[data-redeem-notice-id] .live-chat-message-content > .live-chat-text { flex-basis: 100%; }
 .live-chat-link { color: #c4b5fd; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .live-chat-link:is(:hover, :focus-visible) { color: #ddd6fe; }
 .live-chat-emote { width: auto; height: 1.75em; max-width: 8em; margin: -.2em .08em; vertical-align: middle; object-fit: contain; }
