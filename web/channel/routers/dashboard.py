@@ -8,10 +8,11 @@ import unicodedata
 import httpx
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
+from hashlib import blake2s
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from twitchio import HTTPException
 from twitchio.http import Route
 
@@ -476,19 +477,61 @@ def dashboard_activity_time(value: object) -> datetime:
     return timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp.astimezone(UTC)
 
 
-async def get_redemption_dashboard_data(services, broadcaster_id: str) -> dict[str, object]:
+def stream_event_text(entry: dict[str, object]) -> str:
+    name = entry.get("user_label") or entry.get("username") or "A viewer"
+    kind = str(entry.get("kind") or "")
+    label = entry.get("label")
+    detail = entry.get("detail")
+    if kind == "follow":
+        return f"{name} followed."
+    if kind == "raid":
+        viewers = entry.get("viewer_count")
+        if viewers is None:
+            return f"{name} raided."
+        return f"{name} raided with {viewers} {'viewer' if viewers == 1 else 'viewers'}."
+    if kind == "bits":
+        return f"{name} cheered {label or 'Bits'}."
+    if detail and detail != label:
+        return str(detail)
+    action = {
+        "sub": "subscribed", "resub": "resubscribed", "sub_gift": "gifted a sub", "community_sub_gift": "gifted subs",
+    }.get(kind, "triggered a stream event")
+    return f"{name} {action}."
+
+
+async def get_redemption_dashboard_data(services, broadcaster_id: str, *, combined_only: bool = False) -> dict[str, object]:
     activity = await services.redeems.get_dashboard_activity(broadcaster_id=broadcaster_id)
+    user_labels = {}
     for collection in (activity.get("checkins", []), activity.get("redemptions", [])):
         for entry in collection:
-            entry["user_label"] = format_dashboard_username(services, broadcaster_id, entry.get("username", ""))
-    activity["feed"] = sorted(
-        [{**entry, "kind": kind} for kind, entries in (
+            username = entry.get("username", "")
+            if username not in user_labels:
+                user_labels[username] = format_dashboard_username(services, broadcaster_id, username)
+            entry["user_label"] = user_labels[username]
+    get_community_activity = getattr(services.live_chat, "get_community_activity", None)
+    community_events = [{**entry, "event_text": stream_event_text(entry)}
+                        for entry in (get_community_activity(broadcaster_id) if get_community_activity else [])]
+    feed = [{**entry, "kind": kind} for kind, entries in (
             ("checkin", activity.get("checkins", [])),
             ("redemption", activity.get("redemptions", []))
-        ) for entry in entries],
-        key=lambda entry: dashboard_activity_time(entry.get("redeemed_at")),
-        reverse=True
+        ) for entry in entries]
+    history = getattr(services.live_chat, "history", None)
+    commands = [
+        {"id": message["id"], "kind": "command", "label": "Command",
+         "user_label": message.get("display_name") or message.get("username"),
+         "occurred_at": message["timestamp"], "detail": message.get("message", ""), "chat_message": message}
+        for message in (history(broadcaster_id, "commands") if history else [])
+    ]
+    all_events = sorted(
+        [*community_events, *feed, *commands],
+        key=lambda entry: dashboard_activity_time(entry.get("occurred_at") or entry.get("redeemed_at")),
+        reverse=True,
     )
+    if combined_only:
+        return {"all_events": all_events, **services.live_chat.get_moderation_activity(broadcaster_id)}
+    activity["all_events"] = all_events
+    activity["community_events"] = [entry for entry in all_events if entry.get("event_text")]
+    activity["feed"] = [entry for entry in all_events if entry["kind"] in {"checkin", "redemption"}]
     activity.update(services.live_chat.get_moderation_activity(broadcaster_id))
 
     return activity
@@ -583,7 +626,15 @@ async def channel_redemption_activity(request: Request):
     broadcaster_id = context.broadcaster_id
     services = context.services
 
-    return JSONResponse(await get_redemption_dashboard_data(services, broadcaster_id))
+    combined_only = request.query_params.get("view") == "activity"
+    response = JSONResponse(await get_redemption_dashboard_data(services, broadcaster_id, combined_only=combined_only))
+    if combined_only:
+        etag = f'"{blake2s(response.body, digest_size=16).hexdigest()}"'
+        headers = {"ETag": etag, "Cache-Control": "private, no-store"}
+        if request.headers.get("If-None-Match") == etag:
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+    return response
 
 
 @router.get("/channel/api/viewer-queue", response_class=JSONResponse)

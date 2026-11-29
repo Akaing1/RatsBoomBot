@@ -4,7 +4,7 @@
     const tabs = new WeakMap();
     const follows = new WeakMap();
     const rows = container => [...container.querySelectorAll("[data-activity-key], [data-message-id]")]
-        .filter(row => !row.classList.contains("is-activity-removing"));
+        .filter(row => !row.hidden && !row.classList.contains("is-activity-removing"));
     const key = row => row.dataset.activityKey || row.dataset.messageId;
     const visible = container => !container.closest("[hidden]");
 
@@ -15,20 +15,36 @@
         window.setTimeout(() => row.classList.remove("is-new-entry"), delay + 950);
     }
 
-    function preserveScroll(container, following, duration) {
+    function cancelScroll(container) {
         window.cancelAnimationFrame(follows.get(container));
-        const top = container.getBoundingClientRect().top;
-        const anchor = following ? null : rows(container).find(row => row.getBoundingClientRect().bottom > top);
-        const anchorTop = anchor?.getBoundingClientRect().top;
+    }
+
+    function preserveScroll(container, following, duration) {
+        cancelScroll(container);
+        let anchor, anchorTop;
+        if (!following) {
+            const top = container.getBoundingClientRect().top;
+            for (const row of rows(container)) {
+                const rect = row.getBoundingClientRect();
+                if (rect.bottom <= top) continue;
+                anchor = row;
+                anchorTop = rect.top;
+                break;
+            }
+        }
         const until = performance.now() + duration;
         const follow = now => {
             if (!container.isConnected) return;
-            if (following) container.scrollTop = 0;
-            else if (anchor?.isConnected) container.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+            if (following) {
+                if (container.scrollTop) container.scrollTop = 0;
+            } else if (anchor?.isConnected) {
+                const offset = anchor.getBoundingClientRect().top - anchorTop;
+                if (offset) container.scrollTop += offset;
+            }
             if (now < until) follows.set(container, window.requestAnimationFrame(follow));
         };
         // A user's scroll gesture takes precedence over animation anchoring.
-        const cancel = () => window.cancelAnimationFrame(follows.get(container));
+        const cancel = () => cancelScroll(container);
         container.addEventListener("wheel", cancel, {once: true, passive: true});
         container.addEventListener("touchstart", cancel, {once: true, passive: true});
         follows.set(container, window.requestAnimationFrame(follow));
@@ -75,28 +91,26 @@
         render();
         if (!shouldAnimate) return;
         const current = rows(container);
-        const currentKeys = new Set(current.map(key));
+        const currentByKey = new Map(current.map(row => [key(row), row]));
         const added = current.filter(row => !oldKeys.has(key(row)));
-        const removed = previous.filter(row => !currentKeys.has(key(row)));
+        const removed = [];
+        let next = null;
+        for (let index = previous.length - 1; index >= 0; index--) {
+            const row = previous[index];
+            const survivor = currentByKey.get(key(row));
+            if (survivor) next = survivor;
+            else removed.push({row, next});
+        }
         const list = container.querySelector(".activity-list") || container;
         const empty = removed.length ? container.querySelector(".compact-empty-state") : null;
         if (empty) empty.hidden = true;
-        removed.forEach((row, index) => {
-            // Retain the removed row near its previous neighbors while it slides out.
-            const next = previous.slice(previous.indexOf(row) + 1)
-                .map(old => current.find(candidate => key(candidate) === key(old))).find(Boolean);
+        removed.reverse().forEach(({row, next}, index) => {
             list.insertBefore(row, next?.parentElement === list ? next : null);
             animateRow(row, true, Math.min(index * 45, 450));
         });
         added.forEach((row, index) => animateRow(row, false, Math.min(index * 45, 450)));
         if (empty) window.setTimeout(() => { if (empty.isConnected) empty.hidden = false; }, 870);
         return added.length || removed.length ? 870 : 0;
-    }
-
-    function enter(container, row, following) {
-        if (reduced.matches || !visible(container)) return;
-        animateRow(row, false);
-        preserveScroll(container, following, 420);
     }
 
     function remove(container, row) {
@@ -116,5 +130,5 @@
         ], {duration: 220, easing: "cubic-bezier(.2,.8,.2,1)"}));
     }
 
-    window.dashboardActivityMotion = {reconcile, enter, remove, switchTab, preserveScroll, highlight};
+    window.dashboardActivityMotion = {reconcile, remove, switchTab, preserveScroll, cancelScroll, highlight};
 })();

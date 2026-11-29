@@ -110,7 +110,7 @@ function setup(debug = false, combined = false, storage = new Map(), channelId =
             addEventListener: (type, handler) => { documentHandlers[type] = handler; },
             removeEventListener: type => { delete documentHandlers[type]; }}});
     const feed = combined ? null : window.createTwitchPreviewFeed(element);
-    return {feed, element, shell, frames, observers, documentHandlers, stream,
+    return {feed, element, shell, frames, observers, documentHandlers, stream, renderCommandRow: window.renderDashboardCommandRow,
         receiveCombined(message) { stream.onmessage({data: JSON.stringify(message)}); },
         receive(id) { feed.receive({type: 'message', message: {id: String(id), user_id: 'user',
             platform: 'twitch', kind: 'message', username: 'chatter', message: 'hello'}}); },
@@ -166,6 +166,17 @@ test('Combined Chat merges a custom reward and its Twitch chat message in either
     app.receiveCombined({...chat, id: 'twitch:older', timestamp: '2026-01-02T11:59:00Z'});
     app.receiveCombined(notice);
     assert.equal(app.element.querySelectorAll('.live-chat-message').length, 3);
+});
+
+test('All activity uses the chat renderer for command rows', () => {
+    const {renderCommandRow} = setup();
+    const row = renderCommandRow({id: 'command', platform: 'twitch', kind: 'command', username: 'viewer',
+        display_name: 'Viewer', message: '!points', color: '#aabbcc', timestamp: '2026-01-02T12:00:00Z'});
+    assert.equal(row.classList.contains('kind-command'), true);
+    assert.equal(row.querySelector('.live-chat-platform').textContent, 'TW');
+    assert.equal(row.querySelector('.live-chat-name').dataset.chatNameColor, '#aabbcc');
+    assert.equal(row.querySelector('.live-chat-text').textContent, '!points');
+    assert.ok(row.querySelector('.live-chat-time'));
 });
 
 test('chat links open safely and preserve surrounding punctuation and balanced URL parentheses', () => {

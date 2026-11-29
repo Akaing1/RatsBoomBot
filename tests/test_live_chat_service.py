@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -1956,13 +1957,11 @@ def test_dashboard_scrollbars_appear_on_panel_hover_or_keyboard_focus():
 def test_activity_motion_covers_feeds_automod_commands_and_tabs_without_chat_changes():
     dashboard = open("web/templates/channel/dashboard.html", encoding="utf-8").read()
     motion = open("web/static/js/dashboard-activity-motion.js", encoding="utf-8").read()
-    chat = open("web/static/js/live-chat-feed.js", encoding="utf-8").read()
     styles = open("web/static/css/style.css", encoding="utf-8").read()
 
     assert 'dashboardActivityMotion.reconcile(element, render)' in dashboard
     assert 'dashboardActivityMotion.remove(automodContent, row)' in dashboard
     assert 'if (wasHidden && !panel.hidden) window.dashboardActivityMotion?.switchTab(panel)' in dashboard
-    assert 'if (feed.newestFirst) window.dashboardActivityMotion?.enter(feed.element, row, shouldFollowNewest)' in chat
     assert 'initialized.has(container) && visible(container) && !reduced.matches' in motion
     assert 'new Set(previous.map(key))' in motion
     assert '@keyframes activity-fold-in' in styles
@@ -2007,19 +2006,18 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     queue_script = open("web/static/js/dashboard-viewer-queue.js", encoding="utf-8").read()
 
     assert 'data-stream-url="{{ channel_root }}/api/chat/stream?view=both"' in dashboard
-    assert 'data-stream-url="{{ channel_root }}/api/chat/stream?view=commands"' in dashboard
+    assert '/api/chat/stream?view=commands' not in dashboard
     assert dashboard.count("data-connection-status-target") == 1
     assert "Waiting for chat messages" not in dashboard
     assert "Waiting for commands" not in dashboard
-    assert 'data-activity-tab="redeems">Redeems</button>' in dashboard
+    assert 'popovertarget="activity-filter-options"' in dashboard
+    assert "[('stream-events', 'Stream Events'), ('redeems', 'Redeems'), ('commands', 'Commands')]" in dashboard
     assert 'data-activity-tab="checkins"' not in dashboard
     assert 'data-activity-panel="checkins"' not in dashboard
-    assert 'id="community-activity-content"' in dashboard
-    assert '{% for entry in redemption_activity.feed %}' in dashboard
-    assert 'renderFeed(feed)' in dashboard
-    assert 'activity: "redeems"' in dashboard
-    assert '<h4>No commands yet</h4>' in dashboard
-    assert '<p>Chat commands will appear here.</p>' in dashboard
+    assert 'id="all-activity-content"' in dashboard
+    assert 'activity_rows(redemption_activity.all_events)' in dashboard
+    assert 'filterActivityRows()' in dashboard
+    assert 'commands: ["No commands yet", "Chat commands will appear here."]' in dashboard
     assert '{% include "channel/for_you.html" %}' in dashboard
     for_you = open("web/templates/channel/for_you.html", encoding="utf-8").read()
     assert 'data-activity-tab="mod-actions"' in for_you
@@ -2028,23 +2026,22 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'id="automod-activity-content"' in for_you
     assert 'data-fy-tab="notes"' in for_you
     assert 'data-fy-tab="timer"' in for_you
-    assert 'data-newest-first="true"' in dashboard
-    assert dashboard.count('data-newest-first="true"') == 1
-    assert 'const feedScroller = createTopScroller(feedContent);' in dashboard
+    assert 'const allActivityScroller = createTopScroller(allActivityContent);' in dashboard
     assert 'const modActionScroller = createTopScroller(modActionContent);' in dashboard
     assert 'const automodScroller = createTopScroller(automodContent);' in dashboard
-    assert 'const activityEndpoint = "{{ channel_root }}/api/redemptions";' in dashboard
+    assert 'const activityEndpoint = "{{ channel_root }}/api/redemptions?view=activity";' in dashboard
     assert 'window.setInterval(refreshActivity, 2000);' in dashboard
     assert 'renderModeration(data);' in dashboard
-    assert 'const anchor = atTop ? null : [...element.querySelectorAll("[data-activity-key]")]' in dashboard
+    assert 'if (!atTop) {\n                previousHeight = element.scrollHeight;' in dashboard
     assert 'element.scrollTop += replacement' in dashboard
-    assert 'renderTopScroller(feedScroller, () => renderFeed(feed), lastFeedSignature !== null);' in dashboard
+    assert 'renderTopScroller(allActivityScroller, () => renderFeed(feed), false);' in dashboard
     assert '.activity-feed-shell { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }' in dashboard_styles
     assert '.dashboard-tabs.activity-tabs { flex-wrap: nowrap;' in dashboard_styles
     assert '.dashboard-tabs.activity-tabs .dashboard-tab { min-width: max-content; min-height: 34px; flex: 1 0 auto;' in dashboard_styles
     assert '.queue-toolbar button, .queue-toolbar a { display: inline-flex; width: 100%;' in dashboard_styles
     assert '@container (max-width: 500px)' not in dashboard_styles
-    assert dashboard.count(' data-activity-group') == 2
+    assert dashboard.count(' data-activity-feed') == 1
+    assert dashboard.count(' data-activity-group') == 1
     assert 'selectActivity(group, selected)' in dashboard
     assert 'tab.closest("[data-activity-group]")' in dashboard
     assert '.queue-toolbar { display: grid; grid-template-columns: repeat(3,minmax(0,1fr));' in dashboard_styles
@@ -2268,7 +2265,6 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert "Bitrate" not in dashboard
     assert 'window.setTimeout(() => status.classList.add("is-fading"), 3000)' in metadata_script
     assert 'window.setTimeout(() => status.classList.add("is-fading"), 3000)' in queue_script
-    assert 'data-activity-notify="commands"' in dashboard
     assert 'data-moderation-url="{{ channel_root }}/api/chat/moderate"' in dashboard
     assert 'data-pinned-url="{{ channel_root }}/api/chat/pinned"' in dashboard
     assert "live-chat-message-actions" in chat_script
@@ -2288,7 +2284,6 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'Array.from(titleField.textContent).slice(0, 140).join("")' in metadata_script
     assert 'window.setInterval(() => refreshPinned(feed), 2000)' in chat_script
     assert 'dashboard-activity-unread' in dashboard
-    assert 'dashboard-activity-unread' in chat_script
     assert '.dashboard-tab.has-unseen:not(.active)' in dashboard_styles
     assert '{% include "shared/youtube_settings.html" %}' in customization
     assert '{% include "shared/widget_settings.html" %}' in youtube_settings

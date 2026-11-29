@@ -886,8 +886,8 @@ html.raid-browser-open { overflow: hidden; }
 .chat-filter-row:has([data-chat-filter-option="vips"]) { --filter-chat-color: 236 72 153; }
 .chat-filter-row:has([data-chat-filter-option="subs"]) { --filter-chat-color: 234 179 8; }
 .chat-filter-row:has([data-chat-filter-option="bots"]) { --filter-chat-color: 156 163 175; }
-.chat-filter-options .chat-filter-row:has([data-chat-filter-option="commands"]) > span { color: #d8bcff; }
-.chat-filter-options .chat-filter-row:has([data-chat-filter-option="redeems"]) > span { color: #38bdf8; }
+.chat-filter-options .chat-filter-row:has([data-chat-filter-option="commands"], [data-activity-filter-option="commands"]) > span { color: #d8bcff; }
+.chat-filter-options .chat-filter-row:has([data-chat-filter-option="redeems"], [data-activity-filter-option="redeems"]) > span { color: #38bdf8; }
 .chat-filter-options .chat-filter-row:has([data-chat-filter-option="mods"], [data-chat-filter-option="vips"], [data-chat-filter-option="subs"], [data-chat-filter-option="bots"]) > span { color: rgb(var(--filter-chat-color)); }
 .dashboard-chat-control { display: none; }
 .dashboard-activity-grid > .dashboard-activity-panel { min-width: 0; }
@@ -1247,8 +1247,14 @@ html.raid-browser-open { overflow: hidden; }
 .activity-scroll { max-height: 430px; overflow-y: auto; scrollbar-gutter: stable; }
 #viewer-queue-content { width: calc(100% + 8px); max-height: 430px; margin-right: -8px; padding-right: 8px; overflow-y: auto; scrollbar-gutter: stable; }
 .activity-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.activity-list > .kind-command:nth-child(n+2 of :not([hidden])) { margin-top: 4px; }
+[data-activity-filter] .has-unseen::after { content: ""; flex: 0 0 6px; width: 6px; height: 6px; margin-inline-start: auto; border-radius: 50%; background: var(--danger); }
+[data-activity-source][hidden] { display: none; }
 .activity-list-item { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 13px 0; border-top: 1px solid var(--border); }
 .activity-list-item:first-child { border-top: 0; }
+.activity-stream-event { align-items: center; }
+.activity-stream-event-icon { fill: none; stroke: var(--accent); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.activity-row-time { flex: 0 0 auto; align-self: center; margin-inline-end: 6px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 .is-new-entry { position: relative; }
 .is-new-entry::after { position: absolute; inset: 0; border-radius: inherit; background: rgba(139,92,246,.16); opacity: 0; content: ""; pointer-events: none; animation: entry-added-highlight .9s ease-out var(--entry-highlight-delay, 0ms) both; }
 @keyframes entry-added-highlight {
@@ -1278,7 +1284,8 @@ html.raid-browser-open { overflow: hidden; }
 .activity-badge.first { border-color: rgba(245,196,81,.4); background: rgba(245,196,81,.1); color: #f5c451; }
 .activity-badge.second { border-color: rgba(126,185,255,.4); background: rgba(126,185,255,.1); color: #7eb9ff; }
 .redemption-activity-item { display: flex; }
-.activity-reward-icon { display: block; flex: 0 0 24px; width: 24px; height: 24px; object-fit: contain; align-self: center; }
+.activity-reward-icon, .activity-stream-event-icon { display: block; flex: 0 0 24px; width: 24px; height: 24px; align-self: center; }
+.activity-reward-icon { object-fit: contain; }
 .activity-reward-icon[hidden] { display: none; }
 .activity-moderation-icon { flex: 0 0 22px; width: 22px; height: 22px; align-self: center; fill: none; stroke: var(--accent); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .activity-moderation-icon.is-destructive { stroke: #f87171; }

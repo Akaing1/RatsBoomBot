@@ -135,71 +135,88 @@
         {% include "channel/for_you.html" %}
     </section>
 
-    <section class="panel activity-panel dashboard-activity-panel dashboard-community-panel" data-activity-group>
+    <section class="panel activity-panel dashboard-activity-panel dashboard-community-panel" data-activity-feed>
         <div class="panel-header">
             <div>
                 <h3>Activity</h3>
             </div>
-        </div>
-
-        <div class="dashboard-tabs activity-tabs" role="tablist" aria-label="Activity feed">
-            <button class="dashboard-tab active" type="button" role="tab" aria-selected="true" data-activity-tab="redeems">Redeems</button>
-            <button class="dashboard-tab" type="button" role="tab" aria-selected="false" data-activity-tab="commands">Commands</button>
-        </div>
-
-        <div data-activity-panel="redeems">
-            <div id="community-activity-content" class="activity-scroll">
-                {% if redemption_activity.feed %}
-                    <ul class="activity-list">
-                        {% for entry in redemption_activity.feed %}
-                            {% if entry.kind == "checkin" %}
-                            <li class="activity-list-item">
-                                {% if entry.reward_icon_url %}<img class="activity-reward-icon" src="{{ entry.reward_icon_url }}" alt="" width="24" height="24" loading="lazy" onerror="this.hidden=true">{% endif %}
-                                <div class="activity-main">
-                                    <strong>{{ entry.user_label }}</strong>
-                                    <span>{{ entry.redeemed_at }}</span>
-                                </div>
-                                <span class="activity-badge {% if entry.type in ('first', 'second') %}{{ entry.type }}{% endif %}">
-                                    {% if entry.type == "first" %}FIRST{% elif entry.type == "second" %}SECOND{% else %}Check-in{% endif %}
-                                </span>
-                            </li>
-                            {% else %}
-                            <li class="activity-list-item redemption-activity-item">
-                                {% if entry.reward_icon_url %}<img class="activity-reward-icon" src="{{ entry.reward_icon_url }}" alt="" width="24" height="24" loading="lazy" onerror="this.hidden=true">{% endif %}
-                                <div class="activity-main">
-                                    <strong>{{ entry.reward_title }}</strong>
-                                    <span>{{ entry.user_label }} &middot; {{ entry.redeemed_at }}</span>
-
-                                    {% if entry.user_input %}
-                                        <p>{{ entry.user_input }}</p>
-                                    {% endif %}
-                                </div>
-                            </li>
-                            {% endif %}
+            <div class="chat-filter activity-filter" data-activity-filter data-channel-id="{{ broadcaster.id }}">
+                <button type="button" class="chat-filter-toggle" data-activity-filter-toggle popovertarget="activity-filter-options" aria-label="Filter activity" aria-expanded="false" aria-controls="activity-filter-options" title="Filter activity">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg><span class="chat-filter-button-label">Filter</span><span data-chat-filter-count aria-hidden="true"></span>
+                </button>
+                <div id="activity-filter-options" class="chat-filter-options" popover role="group" aria-label="Activity filters">
+                    <div class="chat-filter-group" role="group" aria-label="Activity types">
+                        <div class="chat-filter-options-header chat-filter-section-header">
+                            <span class="chat-filter-group-title">Activity types</span>
+                            <button type="button" class="chat-filter-clear" data-activity-filter-clear aria-label="Show all activity types" hidden>Clear</button>
+                        </div>
+                        {% for source, label in [('stream-events', 'Stream Events'), ('redeems', 'Redeems'), ('commands', 'Commands')] %}
+                        <label class="chat-filter-row chat-filter-suboption"><input type="checkbox" data-activity-filter-option="{{ source }}" checked> <span>{{ label }}</span></label>
                         {% endfor %}
-                    </ul>
-                {% else %}
-                    <div class="compact-empty-state">
-                        <h4>No activity yet</h4>
-                        <p>Check-ins and channel point rewards will appear here.</p>
                     </div>
-                {% endif %}
+                    <p class="chat-filter-hint">Left-click to toggle. Right-click to solo.</p>
+                </div>
             </div>
         </div>
 
-        <div id="dashboard-commands" data-activity-panel="commands" hidden>
-            <div
-                class="live-chat-feed dashboard-command-feed"
-                data-live-chat-feed
-                data-stream-url="{{ channel_root }}/api/chat/stream?view=commands"
-                data-activity-notify="commands"
-                data-newest-first="true"
-                data-max-messages="100"
-            >
-                <div class="compact-empty-state">
-                    <h4>No commands yet</h4>
-                    <p>Chat commands will appear here.</p>
+        {% set stream_event_icons = {
+            'follow': 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8Z',
+            'raid': 'M12 2c0 3-4.5 4.5-4.5 7.5a4.5 4.5 0 0 0 9 0c0-2-1.1-3.4-2.5-4.5 0 1.5-.5 2-1 2.5C13.5 5 13 3 12 2ZM7 14h10l-2 3H9l-2-3Zm2 3 1.5 5h3l1.5-5',
+            'sub': 'm12 2 3 6 7 1-5 5 1 8-6-4-6 4 1-8-5-5 7-1 3-6Z',
+            'resub': 'M20 9a8 8 0 1 0 .2 5M20 3v6h-6M12 8v4l3 2',
+            'sub_gift': 'M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8H8a3 3 0 1 1 3-3l1 3Zm0 0h4a3 3 0 1 0-3-3l-1 3Z',
+            'community_sub_gift': 'M2 13h14v3H2zM4 16v6h10v-6M9 13v9M9 13H6a2 2 0 1 1 2-2l1 2Zm0 0h3a2 2 0 1 0-2-2l-1 2ZM8 5h14v3H8zM20 8v8h-2M15 5v3M15 5h-2a1.5 1.5 0 1 1 1.4-2.1L15 5Zm0 0h2a1.5 1.5 0 1 0-1.4-2.1L15 5Z',
+            'bits': 'M12 2 22 14l-10 9L2 14 12 2Zm0 0v12m0 9v-9m-10 0h20'
+        } %}
+        {% macro activity_rows(entries) %}
+        <ul class="activity-list">
+            {% for entry in entries %}
+            {% if entry.kind == "command" %}
+            <li class="live-chat-message platform-{{ entry.chat_message.platform }} kind-command" data-activity-key="{{ entry.id }}" data-activity-source="commands">
+                <div class="live-chat-message-content">
+                    <div class="live-chat-message-heading">
+                        <span class="live-chat-platform {{ entry.chat_message.platform }}">{{ "YT" if entry.chat_message.platform == "youtube" else "TW" }}</span>
+                        <strong class="live-chat-name">{{ entry.user_label }}</strong>
+                    </div>
+                    <p class="live-chat-text">{{ entry.detail }}</p>
                 </div>
+            </li>
+            {% elif entry.event_text %}
+            <li class="activity-list-item activity-stream-event" data-activity-key="{{ entry.id }}" data-activity-source="stream-events">
+                <svg class="activity-stream-event-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ stream_event_icons.get(entry.kind, '') }}"{% if entry.kind == 'raid' %} transform="rotate(35 12 12)"{% endif %}/></svg>
+                <div class="activity-main"><strong>{{ entry.event_text }}</strong></div>
+                <time class="activity-row-time" datetime="{{ entry.occurred_at }}"></time>
+            </li>
+            {% else %}
+            <li class="activity-list-item{% if entry.kind == 'redemption' %} redemption-activity-item{% endif %}" data-activity-source="redeems">
+                {% if entry.reward_icon_url %}<img class="activity-reward-icon" src="{{ entry.reward_icon_url }}" alt="" width="24" height="24" loading="lazy" onerror="this.hidden=true">{% endif %}
+                <div class="activity-main">
+                    <strong>{{ entry.reward_title if entry.kind == "redemption" else entry.user_label }}</strong>
+                    {% if entry.kind == "redemption" %}<span>{{ entry.user_label }}</span>{% endif %}
+                    {% if entry.detail and entry.detail != entry.label %}<p>{{ entry.detail }}</p>{% elif entry.user_input %}<p>{{ entry.user_input }}</p>{% endif %}
+                </div>
+                {% if entry.kind == "checkin" %}
+                <span class="activity-badge {% if entry.type in ('first', 'second') %}{{ entry.type }}{% endif %}">
+                    {% if entry.type == "first" %}FIRST{% elif entry.type == "second" %}SECOND{% else %}Check-in{% endif %}
+                </span>
+                {% endif %}
+                {% if entry.redeemed_at %}<time class="activity-row-time" datetime="{{ entry.redeemed_at }}"></time>{% endif %}
+            </li>
+            {% endif %}
+            {% endfor %}
+        </ul>
+        {% endmacro %}
+
+        <div id="shared-activity-panel" data-activity-panel>
+            <div id="all-activity-content" class="activity-scroll">
+                {% if redemption_activity.all_events %}
+                    {{ activity_rows(redemption_activity.all_events) }}
+                {% else %}
+                    <div class="compact-empty-state">
+                        <h4>No activity yet</h4>
+                        <p>Stream events, redeems, and chat commands will appear here.</p>
+                    </div>
+                {% endif %}
             </div>
         </div>
 
@@ -363,7 +380,7 @@
 <script src="{{ url_for('static', path='/js/dashboard-activity-motion.js') }}?v={{ deployment_stamp() }}"></script>
 <script>
     (() => {
-        const tabs = Array.from(document.querySelectorAll("[data-activity-tab]"));
+        const tabs = Array.from(document.querySelectorAll("[data-activity-group] [data-activity-tab]"));
 
         function selectActivity(group, selected) {
             group.querySelectorAll("[data-activity-tab]").forEach(candidate => {
@@ -379,16 +396,12 @@
             });
         }
 
-        function markActivityUnread(activity) {
-            const tab = tabs.find(candidate => candidate.dataset.activityTab === activity);
-            if (tab && !tab.classList.contains("active")) tab.classList.add("has-unseen");
-        }
-
         tabs.forEach(tab => {
             tab.addEventListener("click", () => selectActivity(tab.closest("[data-activity-group]"), tab.dataset.activityTab));
         });
         document.addEventListener("dashboard-activity-unread", event => {
-            markActivityUnread(event.detail?.activity);
+            const tab = tabs.find(candidate => candidate.dataset.activityTab === event.detail.activity);
+            if (tab && !tab.classList.contains("active")) tab.classList.add("has-unseen");
         });
     })();
 
@@ -540,18 +553,29 @@
     })();
 
     (() => {
-        const activityEndpoint = "{{ channel_root }}/api/redemptions";
+        const activityEndpoint = "{{ channel_root }}/api/redemptions?view=activity";
         const dashboard = document.querySelector("[data-dashboard-carousel]");
-        const feedContent = document.getElementById("community-activity-content");
+        const allActivityContent = document.getElementById("all-activity-content");
+        const activityFilter = document.querySelector("[data-activity-filter]");
+        const activityFilterToggle = activityFilter.querySelector("[data-activity-filter-toggle]");
+        const activityFilterOptions = activityFilter.querySelector("#activity-filter-options");
+        const activityFilterInputs = [...activityFilter.querySelectorAll("[data-activity-filter-option]")];
+        const activityFilterCount = activityFilter.querySelector("[data-chat-filter-count]");
+        const activityFilterClear = activityFilter.querySelector("[data-activity-filter-clear]");
+        const streamEventIcons = {{ stream_event_icons | tojson }};
         const modActionContent = document.getElementById("mod-action-activity-content");
         const automodContent = document.getElementById("automod-activity-content");
         const canModerate = {{ 'true' if can_moderate else 'false' }};
         const automodActionUrl = "{{ channel_root }}/api/automod/action";
         const csrfToken = {{ csrf_token | tojson }};
         let activityRequestInProgress = false;
-        let lastFeedSignature = null;
+        let activityEtag = null;
+        let lastAllActivitySignature = null;
         let lastModActionSignature = null;
         let lastAutomodSignature = null;
+        let latestActivity = [];
+        const testStreamEvents = [];
+        let testEventSequence = 0;
 
         function createTopScroller(element) {
             const shell = document.createElement("div");
@@ -585,22 +609,28 @@
 
         function renderTopScroller(scroller, render, hasNewActivity) {
             const {element} = scroller;
-            const atTop = element.scrollTop <= 24;
             const previousTop = element.scrollTop;
-            const previousHeight = element.scrollHeight;
-            const viewportTop = element.getBoundingClientRect().top;
-            const anchor = atTop ? null : [...element.querySelectorAll("[data-activity-key]")]
-                .find(item => item.getBoundingClientRect().bottom > viewportTop);
-            const anchorKey = anchor?.dataset.activityKey;
-            const anchorTop = anchor?.getBoundingClientRect().top;
+            const atTop = previousTop <= 24;
+            let previousHeight, anchor, anchorTop;
+            if (!atTop) {
+                previousHeight = element.scrollHeight;
+                const viewportTop = element.getBoundingClientRect().top;
+                for (const item of element.querySelectorAll("[data-activity-key]:not([hidden])")) {
+                    const rect = item.getBoundingClientRect();
+                    if (rect.bottom <= viewportTop) continue;
+                    anchor = item;
+                    anchorTop = rect.top;
+                    break;
+                }
+            }
             const motionDuration = window.dashboardActivityMotion
                 ? window.dashboardActivityMotion.reconcile(element, render) : (render(), 0);
             if (atTop) {
-                element.scrollTop = 0;
+                if (element.scrollTop) element.scrollTop = 0;
             } else {
                 element.scrollTop = previousTop;
-                const replacement = [...element.querySelectorAll("[data-activity-key]")]
-                    .find(item => item.dataset.activityKey === anchorKey);
+                const replacement = anchor && (!anchor.hidden && element.contains(anchor) ? anchor
+                    : element.querySelector(`[data-activity-key="${CSS.escape(anchor.dataset.activityKey)}"]:not([hidden])`));
                 element.scrollTop += replacement
                     ? replacement.getBoundingClientRect().top - anchorTop
                     : element.scrollHeight - previousHeight;
@@ -610,11 +640,14 @@
             if (motionDuration) window.dashboardActivityMotion.preserveScroll(element, atTop, motionDuration);
         }
 
-        const feedScroller = createTopScroller(feedContent);
+        const allActivityScroller = createTopScroller(allActivityContent);
         const modActionScroller = createTopScroller(modActionContent);
         const automodScroller = createTopScroller(automodContent);
 
-        function formatActivityTime(value) {
+        const activityTime = new Intl.DateTimeFormat([], {hour: "numeric", minute: "2-digit"});
+        const preciseActivityTime = new Intl.DateTimeFormat([], {hour: "numeric", minute: "2-digit", second: "2-digit"});
+
+        function formatActivityTime(value, includeSeconds = false) {
             if (!value) {
                 return "";
             }
@@ -629,7 +662,42 @@
                 return String(value);
             }
 
-            return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+            return (includeSeconds ? preciseActivityTime : activityTime).format(date);
+        }
+
+        function setActivityTimeLabel(time) {
+            time.textContent = formatActivityTime(time.dateTime);
+            time.title = formatActivityTime(time.dateTime, true);
+        }
+
+        allActivityContent.querySelectorAll(".activity-row-time").forEach(setActivityTimeLabel);
+
+        function appendActivityTime(row, timestamp) {
+            if (!timestamp) return;
+            const time = document.createElement("time");
+            time.className = "activity-row-time";
+            time.dateTime = timestamp;
+            setActivityTimeLabel(time);
+            row.appendChild(time);
+        }
+
+        function renderStreamEventRow(item, entry) {
+            item.classList.add("activity-stream-event");
+            const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+            icon.setAttribute("class", "activity-stream-event-icon");
+            icon.setAttribute("viewBox", "0 0 24 24");
+            icon.setAttribute("aria-hidden", "true");
+            const path = document.createElementNS(icon.namespaceURI, "path");
+            path.setAttribute("d", streamEventIcons[entry.kind] || "");
+            if (entry.kind === "raid") path.setAttribute("transform", "rotate(35 12 12)");
+            icon.appendChild(path);
+            const main = document.createElement("div");
+            main.className = "activity-main";
+            const text = document.createElement("strong");
+            text.textContent = entry.event_text;
+            main.appendChild(text);
+            item.append(icon, main);
+            appendActivityTime(item, entry.occurred_at);
         }
 
         function renderEmptyState(container, headingText, detailText) {
@@ -646,64 +714,100 @@
             container.appendChild(emptyState);
         }
 
+        let activityRowCache = new Map();
+        let activityList = null;
+
         function renderFeed(feed) {
-            feedContent.replaceChildren();
-
-            if (feed.length === 0) {
-                renderEmptyState(feedContent, "No activity yet", "Check-ins and channel point rewards will appear here.");
-                return;
+            if (!activityList) {
+                activityList = document.createElement("ul");
+                activityList.className = "activity-list";
+                allActivityContent.replaceChildren(activityList);
             }
-
-            const list = document.createElement("ul");
-            list.className = "activity-list";
-
-            feed.forEach(entry => {
-                const item = document.createElement("li");
-                item.className = `activity-list-item${entry.kind === "checkin" ? "" : " redemption-activity-item"}`;
-                item.dataset.activityKey = entry.kind === "checkin"
+            const nextRows = new Map();
+            for (const entry of feed) {
+                const command = entry.kind === "command";
+                const communityEvent = !command && entry.kind !== "checkin" && entry.kind !== "redemption";
+                const key = command ? entry.id : communityEvent
+                    ? JSON.stringify([entry.kind, entry.id]) : entry.kind === "checkin"
                     ? JSON.stringify(["checkin", entry.username, entry.redeemed_at, entry.type])
                     : JSON.stringify(["redemption", entry.id || entry.username, entry.redeemed_at, entry.reward_title]);
-
-                if (entry.reward_icon_url) {
-                    const icon = document.createElement("img");
-                    icon.className = "activity-reward-icon";
-                    icon.src = entry.reward_icon_url;
-                    icon.alt = "";
-                    icon.width = icon.height = 24;
-                    icon.loading = "lazy";
-                    icon.addEventListener("error", () => { icon.hidden = true; });
-                    item.appendChild(icon);
+                const signature = JSON.stringify(entry);
+                const cached = activityRowCache.get(key);
+                if (cached?.signature === signature) {
+                    nextRows.set(key, cached);
+                    continue;
                 }
-
-                const main = document.createElement("div");
-                main.className = "activity-main";
-
-                const heading = document.createElement("strong");
-                heading.textContent = entry.kind === "checkin" ? entry.user_label || entry.username : entry.reward_title;
-                main.appendChild(heading);
-                const metadata = document.createElement("span");
-                const time = formatActivityTime(entry.redeemed_at);
-                metadata.textContent = entry.kind === "checkin"
-                    ? time
-                    : `${entry.user_label || entry.username}${time ? ` · ${time}` : ""}`;
-                main.appendChild(metadata);
-
-                if (entry.kind === "checkin") {
-                    const badge = document.createElement("span");
-                    badge.className = `activity-badge${["first", "second"].includes(entry.type) ? ` ${entry.type}` : ""}`;
-                    badge.textContent = entry.type === "first" ? "FIRST" : entry.type === "second" ? "SECOND" : "Check-in";
-                    item.append(main, badge);
-                } else if (entry.user_input) {
-                    const userInput = document.createElement("p");
-                    userInput.textContent = entry.user_input;
-                    main.appendChild(userInput);
+                const row = buildActivityRow(entry);
+                row.dataset.activityKey = key;
+                row.dataset.activitySource = command ? "commands" : communityEvent ? "stream-events" : "redeems";
+                row.hidden = !activityMatches(row.dataset.activitySource);
+                nextRows.set(key, {row, signature});
+            }
+            for (const row of [...activityList.children]) {
+                if (nextRows.get(row.dataset.activityKey)?.row !== row) row.remove();
+            }
+            let cursor = activityList.firstElementChild;
+            for (const [key, entry] of nextRows) {
+                if (entry.row === cursor) cursor = cursor.nextElementSibling;
+                else activityList.insertBefore(entry.row, cursor);
+                if (entry !== activityRowCache.get(key)) {
+                    const name = entry.row.querySelector(".live-chat-name[data-chat-name-color]");
+                    if (name) window.dashboardNameColors?.apply(name);
                 }
+            }
+            activityRowCache = nextRows;
+        }
 
-                if (entry.kind !== "checkin") item.appendChild(main);
-                list.appendChild(item);
-            });
+        function buildActivityRow(entry) {
+            if (entry.kind === "command" && window.renderDashboardCommandRow) {
+                return window.renderDashboardCommandRow(entry.chat_message);
+            }
+            const item = document.createElement("li");
+            item.className = `activity-list-item${entry.kind === "redemption" ? " redemption-activity-item" : ""}`;
+            if (entry.event_text) {
+                renderStreamEventRow(item, entry);
+                return item;
+            }
 
-            feedContent.appendChild(list);
+            if (entry.reward_icon_url) {
+                const icon = document.createElement("img");
+                icon.className = "activity-reward-icon";
+                icon.src = entry.reward_icon_url;
+                icon.alt = "";
+                icon.width = icon.height = 24;
+                icon.loading = "lazy";
+                icon.addEventListener("error", () => { icon.hidden = true; });
+                item.appendChild(icon);
+            }
+
+            const main = document.createElement("div");
+            main.className = "activity-main";
+
+            const heading = document.createElement("strong");
+            heading.textContent = entry.kind === "redemption" ? entry.reward_title : entry.user_label || entry.username;
+            main.appendChild(heading);
+            if (entry.kind === "redemption") {
+                const redeemer = document.createElement("span");
+                redeemer.textContent = entry.user_label || entry.username;
+                main.appendChild(redeemer);
+            }
+            item.appendChild(main);
+
+            if (entry.kind === "checkin") {
+                const badge = document.createElement("span");
+                badge.className = `activity-badge${["first", "second"].includes(entry.type) ? ` ${entry.type}` : ""}`;
+                badge.textContent = entry.type === "first" ? "FIRST" : entry.type === "second" ? "SECOND" : "Check-in";
+                item.appendChild(badge);
+            }
+            const detail = entry.kind === "command" ? entry.detail : entry.user_input;
+            if (detail) {
+                const userInput = document.createElement("p");
+                userInput.textContent = detail;
+                main.appendChild(userInput);
+            }
+
+            appendActivityTime(item, entry.redeemed_at || entry.occurred_at);
+            return item;
         }
 
         const moderationIconPaths = {
@@ -760,7 +864,7 @@
                 const heading = document.createElement("strong");
                 heading.textContent = `${action.action}${action.target ? ` · ${action.target}` : ""}`;
                 const detail = document.createElement("span");
-                detail.textContent = `Performed by ${action.moderator}${action.timestamp ? ` · ${formatActivityTime(action.timestamp)}` : ""}`;
+                detail.textContent = `Performed by ${action.moderator}`;
                 main.appendChild(heading);
 
                 const addDetail = (label, value) => {
@@ -781,6 +885,7 @@
                 addDetail("Source channel", action.source_channel);
                 main.appendChild(detail);
                 item.appendChild(main);
+                appendActivityTime(item, action.timestamp);
                 list.appendChild(item);
             });
             modActionContent.appendChild(list);
@@ -843,16 +948,201 @@
             automodContent.appendChild(list);
         }
 
-        function renderRedemptions(data) {
-            const feed = Array.isArray(data.feed) ? data.feed : [];
-            const feedSignature = JSON.stringify(feed);
-            if (feedSignature === lastFeedSignature) return;
-            if (lastFeedSignature !== null) {
-                document.dispatchEvent(new CustomEvent("dashboard-activity-unread", {detail: {activity: "redeems"}}));
+        const allActivitySources = activityFilterInputs.map(input => input.dataset.activityFilterOption);
+        const activityFilterStorageKey = `ratsboombot:activity-filters:${activityFilter.dataset.channelId}`;
+        let selectedActivity = new Set(allActivitySources);
+        const activityScrollPositions = new Map();
+        const unreadActivity = new Map();
+        const activityRows = () => [...allActivityContent.querySelectorAll("[data-activity-source]:not(.is-activity-removing)")];
+        const activityMatches = source => selectedActivity.has(source);
+        const activityEmptyStates = {
+            all: ["No activity yet", "Stream events, redeems, and chat commands will appear here."],
+            filtered: ["No matching activity", "Choose more activity types to see other events."],
+            "stream-events": ["No stream events yet", "Follows, raids, subscriptions, gift subs, and Bits will appear here."],
+            redeems: ["No activity yet", "Check-ins and channel point rewards will appear here."],
+            commands: ["No commands yet", "Chat commands will appear here."]
+        };
+
+        function filterActivityRows() {
+            for (const row of allActivityContent.querySelectorAll("[data-activity-source]")) {
+                row.hidden = !activityMatches(row.dataset.activitySource);
             }
-            renderTopScroller(feedScroller, () => renderFeed(feed), lastFeedSignature !== null);
-            lastFeedSignature = feedSignature;
         }
+
+        function updateActivityEmptyState() {
+            allActivityContent.querySelector(".compact-empty-state")?.remove();
+            if (!activityRows().some(row => !row.hidden)) {
+                const key = selectedActivity.size === allActivitySources.length ? "all"
+                    : selectedActivity.size === 1 ? selectedActivity.values().next().value : "filtered";
+                renderEmptyState(allActivityContent, ...activityEmptyStates[key]);
+            }
+        }
+
+        function updateActivityIndicators() {
+            const unreadSources = new Set(unreadActivity.values());
+            let unreadFiltered = false;
+            for (const input of activityFilterInputs) {
+                const source = input.dataset.activityFilterOption;
+                const unseen = !activityMatches(source) && unreadSources.has(source);
+                input.closest("label").classList.toggle("has-unseen", unseen);
+                unreadFiltered ||= unseen;
+            }
+            activityFilterToggle.classList.toggle("has-unseen", unreadFiltered);
+            allActivityScroller.hasUnseen = [...unreadSources].some(activityMatches);
+            allActivityScroller.update();
+        }
+
+        const observedActivityRows = new Set();
+        const activityObserver = new IntersectionObserver(entries => {
+            if (document.hidden || allActivityContent.closest("[hidden]")) return;
+            let changed = false;
+            for (const {target, intersectionRatio} of entries) {
+                if (intersectionRatio < 0.01 || target.hidden || !allActivityContent.contains(target)) continue;
+                if (unreadActivity.delete(target.dataset.activityKey)) changed = true;
+                activityObserver.unobserve(target);
+                observedActivityRows.delete(target);
+            }
+            if (changed) updateActivityIndicators();
+        }, {threshold: 0.01});
+
+        function observeUnreadActivity(rows = activityRows()) {
+            const visibleUnread = new Set(rows.filter(row => !row.hidden && unreadActivity.has(row.dataset.activityKey)));
+            for (const row of observedActivityRows) {
+                if (visibleUnread.has(row)) continue;
+                activityObserver.unobserve(row);
+                observedActivityRows.delete(row);
+            }
+            for (const row of visibleUnread) {
+                if (observedActivityRows.has(row)) continue;
+                activityObserver.observe(row);
+                observedActivityRows.add(row);
+            }
+        }
+
+        function applyActivityFilters(sources = allActivitySources) {
+            const next = sources.length ? sources : allActivitySources;
+            const previousKey = [...selectedActivity].join(",");
+            const nextKey = next.join(",");
+            if (previousKey !== nextKey) {
+                activityScrollPositions.set(previousKey, allActivityContent.scrollTop);
+                window.dashboardActivityMotion?.cancelScroll(allActivityContent);
+                selectedActivity = new Set(next);
+                filterActivityRows();
+                updateActivityEmptyState();
+                allActivityContent.scrollTop = activityScrollPositions.get(nextKey) || 0;
+                observeUnreadActivity();
+                updateActivityIndicators();
+            }
+            const filtered = next.length < allActivitySources.length;
+            for (const input of activityFilterInputs) input.checked = activityMatches(input.dataset.activityFilterOption);
+            activityFilterClear.hidden = !filtered;
+            activityFilterCount.textContent = `| ${next.length}`;
+            activityFilterToggle.classList.toggle("has-filter-count", filtered);
+            activityFilterToggle.setAttribute("aria-label", `Filter activity, ${next.length} types enabled`);
+            activityFilterToggle.title = filtered ? "Filter activity (filters active)" : "Filter activity (all activity shown)";
+            try { window.localStorage.setItem(activityFilterStorageKey, JSON.stringify(next)); } catch (_) {}
+        }
+
+        activityFilterOptions.addEventListener("change", () => {
+            applyActivityFilters(activityFilterInputs.filter(input => input.checked).map(input => input.dataset.activityFilterOption));
+        });
+        activityFilterOptions.addEventListener("contextmenu", event => {
+            const input = event.target.closest("label")?.querySelector("[data-activity-filter-option]");
+            if (!input) return;
+            event.preventDefault();
+            const source = input.dataset.activityFilterOption;
+            applyActivityFilters(selectedActivity.size === 1 && activityMatches(source) ? allActivitySources : [source]);
+        });
+        activityFilterClear.addEventListener("click", () => applyActivityFilters());
+        let savedActivitySources;
+        try { savedActivitySources = JSON.parse(window.localStorage.getItem(activityFilterStorageKey)); } catch (_) {}
+        applyActivityFilters(Array.isArray(savedActivitySources)
+            ? allActivitySources.filter(source => savedActivitySources.includes(source)) : allActivitySources);
+
+        function positionActivityFilters() {
+            if (!activityFilterOptions.matches(":popover-open")) return;
+            const viewport = window.visualViewport;
+            const bounds = {top: viewport?.offsetTop || 0, left: viewport?.offsetLeft || 0,
+                width: viewport?.width || window.innerWidth, height: viewport?.height || window.innerHeight};
+            const anchor = activityFilterToggle.getBoundingClientRect();
+            const size = activityFilterOptions.getBoundingClientRect();
+            const position = window.dashboardChatFilters?.dropdownPosition(anchor, size, bounds);
+            if (!position) return;
+            activityFilterOptions.style.top = `${position.top}px`;
+            activityFilterOptions.style.left = `${position.left}px`;
+        }
+
+        activityFilterOptions.addEventListener("toggle", event => {
+            activityFilterToggle.setAttribute("aria-expanded", String(event.newState === "open"));
+            positionActivityFilters();
+        });
+        window.addEventListener("resize", positionActivityFilters);
+        document.addEventListener("scroll", positionActivityFilters, {capture: true, passive: true});
+
+        function renderAllActivity(feed) {
+            const signature = JSON.stringify(feed);
+            if (signature === lastAllActivitySignature) return;
+            const previousKeys = new Set(activityRows().map(row => row.dataset.activityKey));
+            renderTopScroller(allActivityScroller, () => renderFeed(feed), false);
+            const rows = activityRows();
+            const currentKeys = new Set(rows.map(row => row.dataset.activityKey));
+            for (const key of unreadActivity.keys()) if (!currentKeys.has(key)) unreadActivity.delete(key);
+            if (lastAllActivitySignature !== null) {
+                for (const {dataset} of rows) {
+                    if (!previousKeys.has(dataset.activityKey)) unreadActivity.set(dataset.activityKey, dataset.activitySource);
+                }
+            }
+            lastAllActivitySignature = signature;
+            updateActivityEmptyState();
+            updateActivityIndicators();
+            observeUnreadActivity(rows);
+        }
+
+        function renderActivityWithSamples() {
+            const eventTime = entry => {
+                const timestamp = entry.occurred_at || entry.redeemed_at || "";
+                return Date.parse(timestamp.includes("T") ? timestamp : `${timestamp.replace(" ", "T")}Z`) || 0;
+            };
+            const entries = Array.isArray(latestActivity) ? latestActivity : [];
+            renderAllActivity(testStreamEvents.length
+                ? [...testStreamEvents, ...entries].sort((left, right) => eventTime(right) - eventTime(left))
+                : entries);
+        }
+
+        window.dashboardActivityDebug = {
+            streamEvent(type = "all") {
+                const names = window.dashboardTestNames;
+                const remaining = [...names];
+                const samples = {
+                    follow: viewer => ({kind: "follow", event_text: `${viewer} followed.`}),
+                    raid: viewer => ({kind: "raid", viewer_count: 25, event_text: `${viewer} raided with 25 viewers.`}),
+                    sub: viewer => ({kind: "sub", event_text: `${viewer} subscribed at Tier 1.`}),
+                    resub: viewer => ({kind: "resub", event_text: `${viewer} subscribed for 12 months.`}),
+                    giftsub: viewer => {
+                        const recipients = names.filter(name => name !== viewer);
+                        const recipient = recipients[Math.floor(Math.random() * recipients.length)];
+                        return {kind: "sub_gift", event_text: `${viewer} gifted a Tier 1 sub to ${recipient}.`};
+                    },
+                    giftsubs: viewer => ({kind: "community_sub_gift", event_text: `${viewer} gifted 5 Tier 1 subs to the community.`}),
+                    bits: viewer => ({kind: "bits", event_text: `${viewer} cheered 100 Bits.`})
+                };
+                if (type !== "all" && !Object.hasOwn(samples, type)) {
+                    throw new Error(`Use all or: ${Object.keys(samples).join(", ")}.`);
+                }
+                const now = new Date();
+                const added = (type === "all" ? Object.values(samples) : [samples[type]]).map(sample => {
+                    if (!remaining.length) remaining.push(...names);
+                    const [viewer] = remaining.splice(Math.floor(Math.random() * remaining.length), 1);
+                    return {...sample(viewer), username: viewer, user_label: viewer, occurred_at: now.toISOString(),
+                        id: `test-stream-event:${now.getTime()}:${++testEventSequence}`};
+                });
+                testStreamEvents.unshift(...added);
+                testStreamEvents.length = Math.min(testStreamEvents.length, 100);
+                renderActivityWithSamples();
+                console.info(`[Activity preview] Added ${added.length} local stream event sample${added.length === 1 ? "" : "s"}.`);
+                return added.map(entry => entry.id);
+            }
+        };
 
         function renderModeration(data) {
             const modActions = Array.isArray(data.mod_actions) ? data.mod_actions : [];
@@ -876,8 +1166,10 @@
         }
 
         async function fetchActivity() {
+            const headers = {Accept: "application/json"};
+            if (activityEtag) headers["If-None-Match"] = activityEtag;
             const response = await fetch(activityEndpoint, {
-                headers: {Accept: "application/json"},
+                headers,
                 cache: "no-store"
             });
             if (response.status === 401) {
@@ -885,8 +1177,10 @@
             } else if (response.ok) {
                 const data = await response.json();
                 if (dashboard.hidden) return;
-                renderRedemptions(data);
+                latestActivity = data.all_events;
+                renderActivityWithSamples();
                 renderModeration(data);
+                activityEtag = response.headers.get("ETag");
             }
         }
 
@@ -902,11 +1196,14 @@
             }
         }
 
-        refreshActivity();
+        document.addEventListener("DOMContentLoaded", refreshActivity, {once: true});
         window.setInterval(refreshActivity, 2000);
         document.addEventListener("dashboard-view-changed", refreshActivity);
         document.addEventListener("visibilitychange", () => {
             if (!document.hidden) {
+                activityObserver.disconnect();
+                observedActivityRows.clear();
+                observeUnreadActivity();
                 refreshActivity();
             }
         });
