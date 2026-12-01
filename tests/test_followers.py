@@ -33,7 +33,7 @@ async def directory(tmp_path, monkeypatch):
             return {'data': entries[route.path], 'pagination': {}}
         history = [dict(platform='twitch', user_id='1', badges=[{'name': 'lead_moderator'}])]
         bot = SimpleNamespace(_http=SimpleNamespace(request_json=AsyncMock(side_effect=twitch)),
-            services=SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': SimpleNamespace(name='Alice'), 'other': SimpleNamespace(name='Other')}),
+            services=SimpleNamespace(db=db, broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': SimpleNamespace(name='Alice'), 'other': SimpleNamespace(name='Other')}),
                 live_chat=SimpleNamespace(history=lambda channel: history if channel == '1' else [])))
         monkeypatch.setattr(followers, 'get_bot', lambda: bot)
         monkeypatch.setattr(user_lists, 'get_bot', lambda: bot)
@@ -79,7 +79,7 @@ async def test_console_user_list_exports_and_imports_are_channel_scoped_and_vali
     exported = await client.get('/channel/api/user-lists')
     assert exported.headers['cache-control'] == 'no-store'
     assert exported.json() == {'version': 1, 'channelId': '1', 'lists': {
-        'automaticShoutouts': ['alice'], 'incomingRaidBlacklist': ['blocked'], 'queueBlacklist': ['queued']}}
+        'automaticShoutouts': ['alice'], 'incomingRaidBlacklist': ['blocked'], 'queueBlacklist': ['queued'], 'raidFavorites': []}}
     payload = {'version': 1, 'channelId': '1', 'lists': {'automaticShoutouts': ['Bob'], 'queueBlacklist': ['newuser']}}
     headers = {'X-CSRF-Token': 'secret'}
     assert (await client.post('/channel/api/user-lists', json=payload)).status_code == 403
@@ -92,6 +92,23 @@ async def test_console_user_list_exports_and_imports_are_channel_scoped_and_vali
     bot.services.viewer_queue.remove_from_blacklist.assert_not_awaited()
     assert (await client.post('/channel/api/user-lists', json={**payload, 'replace': True}, headers=headers)).status_code == 200
     bot.services.viewer_queue.remove_from_blacklist.assert_awaited_once_with('1', 'queued')
+
+
+@pytest.mark.asyncio
+async def test_raid_favorites_are_shared_and_legacy_import_does_not_restore_removals(directory):
+    client, session, _, _, _ = directory
+    endpoint = '/channel/api/raid-favorites'
+    headers = {'X-CSRF-Token': 'secret'}
+    change = {'channelId': '1', 'userId': '42', 'saved': True}
+    assert (await client.post(endpoint, json=change)).status_code == 403
+    assert (await client.post(endpoint, json=change, headers=headers)).json() == {'favorites': ['42']}
+    assert (await client.get(endpoint)).json() == {'favorites': ['42']}
+    assert (await client.post(endpoint, json={**change, 'saved': False}, headers=headers)).json() == {'favorites': []}
+    legacy = {'channelId': '1', 'legacy': ['42', '43']}
+    assert (await client.post(endpoint, json=legacy, headers=headers)).json() == {'favorites': ['43']}
+    session['channel_user_id'] = 'other'
+    assert (await client.get(endpoint)).json() == {'favorites': []}
+    assert (await client.post(endpoint, json=change, headers=headers)).status_code == 400
 
 
 @pytest.mark.asyncio
@@ -388,6 +405,71 @@ async def test_followers_page_has_navigation_and_assets(directory):
     assert '<h2>Followers</h2>' in response.text
     assert 'href="/channel/followers"' in response.text
     assert 'channel-followers.css' in response.text and 'channel-followers.js' in response.text
+
+
+@pytest.mark.asyncio
+async def test_following_directory_manages_channels_that_do_not_follow_back(directory, monkeypatch):
+    from bot.profiles import AutomaticShoutouts
+
+    client, _, _, bot, calls = directory
+    original = bot._http.request_json.side_effect
+    followed = [
+        dict(broadcaster_id='2', broadcaster_login='user002', broadcaster_name='User002', followed_at='2026-10-02T00:00:00Z'),
+        dict(broadcaster_id='999', broadcaster_login='creator', broadcaster_name='Creator', followed_at='2026-10-03T00:00:00Z'),
+    ]
+
+    async def twitch(route):
+        if route.path == 'channels/followed':
+            calls.append(route)
+            assert route.token_for == route.params['user_id'] == '1'
+            return {'data': followed, 'total': len(followed)}
+        return await original(route)
+
+    bot._http.request_json.side_effect = twitch
+    config = AutomaticShoutouts(users='creator')
+    monkeypatch.setattr(followers, 'get_active_profile', lambda channel_id: SimpleNamespace(automatic_shoutouts=config))
+    bot.services.profile_settings = SimpleNamespace(set_automatic_shoutout_user=AsyncMock())
+
+    response = await client.get('/channel/following')
+    assert response.status_code == 200
+    assert '<h2>Following</h2>' in response.text
+    assert 'data-directory="following"' in response.text
+    assert 'data-directory-url="/channel/api/following"' in response.text
+    assert 'data-directory-url="/channel/api/followers"' not in response.text
+    back_link = '<a class="button secondary followers-directory-link" href="/channel/followers">Go to Followers</a>'
+    assert response.text.index('data-followers-refresh') < response.text.index(back_link)
+    assert 'href="/channel/following"' not in response.text
+    followers_page = await client.get('/channel/followers')
+    assert followers_page.status_code == 200
+    assert 'data-directory-url="/channel/api/followers"' in followers_page.text
+    forward_link = '<a class="button secondary followers-directory-link" href="/channel/following">Go to Following</a>'
+    assert followers_page.text.index('data-followers-refresh') < followers_page.text.index(forward_link)
+    assert followers_page.text.count('href="/channel/following"') == 1
+    endpoint = '/channel/api/following'
+    assert (await client.get(endpoint)).status_code == 200
+    snapshot = bot._following_directory_cache['1']
+    await snapshot['task']
+    await bot._follower_names_cache['1']['task']
+    rows = (await client.get(endpoint)).json()['rows']
+    assert [row['user_id'] for row in rows] == ['999', '2']
+    assert rows[0]['points'] == 999999 and rows[0]['automatic_shoutout'] is True
+    assert rows[0]['followed_at'] == '2026-10-03T00:00:00Z'
+    assert 'mutual' not in rows[0]['ranks'] and 'mutual' in rows[1]['ranks']
+    assert (await client.get(endpoint, params={'mutual': True})).json()['count'] == 1
+    assert (await client.get(endpoint, params={'raid_favorites': True, 'favorites': '999'})).json()['rows'][0]['login'] == 'creator'
+    assert (await client.get(endpoint, params={'automatic_shoutouts': True})).json()['count'] == 1
+    assert sum(route.path == 'channels/followed' for route in calls) == 1
+    assert (await client.get(f'{endpoint}/profiles?ids=3')).status_code == 403
+    update = {'user_id': '999', 'enabled': 'false', 'csrf_token': 'secret'}
+    assert (await client.post(f'{endpoint}/automatic-shoutout', data=update)).status_code == 200
+    assert bot.services.profile_settings.set_automatic_shoutout_user.await_args.args[:3] == ('1', 'creator', False)
+
+    followed.pop()
+    snapshot['refreshed'] -= 31
+    await client.get(endpoint, params={'refresh': True})
+    await snapshot['task']
+    assert (await client.get(endpoint)).json()['total'] == 1
+    assert (await client.post(f'{endpoint}/automatic-shoutout', data=update)).status_code == 404
 
 
 @pytest.mark.asyncio

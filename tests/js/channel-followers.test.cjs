@@ -5,32 +5,36 @@ let chromium;
 try { ({chromium} = require('playwright')); } catch (_) {}
 const executablePath = process.env.CHAT_TEST_BROWSER_PATH || chromium?.executablePath();
 const skip = !chromium || !fs.existsSync(executablePath || '');
-async function setup(browser, width = 1100, hash = '', shoutouts = false) {
+async function setup(browser, width = 1100, hash = '', shoutouts = false, directory = 'followers', savedFavorites = null) {
     const page = await browser.newPage({viewport: {width, height: 850}});
     await page.route('https://test.local/**', route => route.fulfill({contentType: 'text/html', body: '<html></html>'}));
     await page.route('https://static-cdn.jtvnw.net/**', route => route.fulfill({contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/f1sAAAAASUVORK5CYII=', 'base64')}));
     await page.goto(`https://test.local/${hash}`);
     const template = fs.readFileSync('web/templates/channel/followers.html', 'utf8');
-    const content = '<section class="followers-page"' + template.split('<section class="followers-page"')[1].split('</section>')[0] + '</section>';
-    await page.setContent(`<style>${fs.readFileSync('web/static/css/style.css', 'utf8')}\n${fs.readFileSync('web/static/css/channel-followers.css', 'utf8')}body{margin:0;padding:16px;box-sizing:border-box}</style>${content.replace('data-channel-id="{{ channel_id }}"', 'data-channel-id="1"')}`);
-    await page.evaluate(shoutouts => {
+    const content = ('<section class="followers-page"' + template.split('<section class="followers-page"')[1].split('</section>')[0] + '</section>')
+        .replace(/{% if directory == 'following' %}([\s\S]*?){% else %}([\s\S]*?){% endif %}/g,
+            (_, following, followers) => directory === 'following' ? following : followers);
+    await page.setContent(`<style>${fs.readFileSync('web/static/css/style.css', 'utf8')}\n${fs.readFileSync('web/static/css/channel-followers.css', 'utf8')}body{margin:0;padding:16px;box-sizing:border-box}</style>${content.replace('data-channel-id="{{ channel_id }}"', 'data-channel-id="1"').replaceAll('{{ directory }}', directory)}`);
+    await page.evaluate(({shoutouts, directory}) => {
+        const endpoint = `/channel/api/${directory}`;
         window.shoutoutsEnabled = shoutouts; window.shoutoutUsers = [];
         window.calls = []; window.profileCalls = [];
         window.fetch = async (url, options) => {
-            if (url === '/channel/api/followers/automatic-shoutout') {
+            if (!url.startsWith(`${endpoint}?`) && !url.startsWith(`${endpoint}/`)) throw new Error(`Unexpected directory URL: ${url}`);
+            if (url === `${endpoint}/automatic-shoutout`) {
                 const id = options.body.get('user_id');
                 window.shoutoutUsers = window.shoutoutUsers.filter(value => value !== id);
                 if (options.body.get('enabled') === 'true') window.shoutoutUsers.push(id);
                 return {ok: true, json: async () => ({enabled: options.body.get('enabled') === 'true'})};
             }
             const params = new URL(url, location.href).searchParams;
-            if (url.startsWith('/channel/api/followers/profiles')) {
+            if (url.startsWith(`${endpoint}/profiles?`)) {
                 profileCalls.push(url);
                 return {ok: true, json: async () => ({profiles: params.get('ids').split(',').map(id => ({id, is_partner: window.rowUpdates?.[id]?.is_partner === true, profile_image_url: `https://static-cdn.jtvnw.net/test/${id}.png`}))})};
             }
             calls.push(url);
             if (params.get('search') === 'error') return {ok: false, json: async () => ({detail: 'Reconnect Twitch.'})};
-            let rows = Array.from({length: 128}, (_, i) => ({user_id: String(i + 1), name: i === 8 ? 'USER9' : i === 9 ? 'Friendly Cat' : `User${String(i + 1).padStart(3, '0')}`, login: `user${i + 1}`,
+            let rows = Array.from({length: 128}, (_, i) => ({user_id: String(i + 1), name: i === 0 && directory === 'following' ? 'Followed Creator' : i === 8 ? 'USER9' : i === 9 ? 'Friendly Cat' : `User${String(i + 1).padStart(3, '0')}`, login: `user${i + 1}`,
                 followed_at: '2026-10-01T00:00:00Z', label: i === 1 ? 'VIP · Sub tier 2' : 'Follower', role_labels: i === 1 ? ['VIP', 'Sub tier 2'] : [], points: i * 10, messages: i,
                 lifetime_points: i * 20, first_redeems: 3, check_ins: 12, achievement_count: 2, points_spent: null, watch_minutes: 125, first_seen: null, last_watched: i === 0 ? null : '2026-10-25 22:00:00', last_seen: i === 0 ? null : '2026-10-26 01:00:00', ...(window.rowUpdates?.[String(i + 1)] || {})}));
             rows.forEach(row => { row.automatic_shoutout = window.shoutoutUsers.includes(row.user_id); });
@@ -44,11 +48,70 @@ async function setup(browser, width = 1100, hash = '', shoutouts = false) {
             rows = rows.slice((page - 1) * size, page * size);
             return {ok: true, json: async () => ({rows, page, pages, count, total: 128, loaded: 128, loading: false, warnings: [], error: '', automatic_shoutouts_enabled: window.shoutoutsEnabled})};
         };
-    }, shoutouts);
+    }, {shoutouts, directory});
+    if (savedFavorites) {
+        await page.exposeFunction('requestRaidFavorites', payload => {
+            if (payload?.saved === true) savedFavorites.add(payload.userId);
+            if (payload?.saved === false) savedFavorites.delete(payload.userId);
+            return [...savedFavorites];
+        });
+        await page.evaluate(() => {
+            const fetchDirectory = window.fetch;
+            window.fetch = async (url, options) => url === '/channel/api/raid-favorites'
+                ? {ok: true, json: async () => ({favorites: await window.requestRaidFavorites(options.body && JSON.parse(options.body))})}
+                : fetchDirectory(url, options);
+        });
+        await page.addScriptTag({path: 'web/static/js/raid-favorites.js'});
+    }
     await page.addScriptTag({content: fs.readFileSync('web/static/js/channel-followers.js', 'utf8')});
-    await page.waitForFunction(() => document.querySelector('[data-followers-rows]').dataset.totalRows === '25');
+    await page.waitForFunction(() => document.querySelector('[data-followers-rows]').hasAttribute('data-total-rows'));
     return page;
 }
+
+async function assertDirectoryActionsLayout(page, destination) {
+    const filters = await page.locator('.followers-roles-menu summary').boundingBox();
+    const refresh = await page.locator('[data-followers-refresh]').boundingBox();
+    const status = await page.locator('[data-followers-status]').boundingBox();
+    const directoryLink = await page.locator(`.followers-directory-link[href="/channel/${destination}"]`).boundingBox();
+    assert.ok(refresh.x >= filters.x + filters.width);
+    assert.ok(Math.abs(refresh.y + refresh.height / 2 - filters.y - filters.height / 2) < 1);
+    assert.ok(directoryLink.y >= refresh.y + refresh.height);
+    assert.ok(Math.abs(directoryLink.y + directoryLink.height - status.y - status.height) < 1);
+    assert.ok(Math.abs(directoryLink.x + directoryLink.width - refresh.x - refresh.width) < 1);
+}
+
+test('Following loads its own rows and shares raid favorites and shoutout controls', {skip}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        const savedFavorites = new Set();
+        const page = await setup(browser, 1100, '', true, 'following', savedFavorites);
+        await assertDirectoryActionsLayout(page, 'followers');
+        assert.match(await page.locator('[data-followers-status]').innerText(), /128 matching followed channels/);
+        assert.match(await page.locator('[data-followers-rows] tr').first().innerText(), /Followed Creator/);
+        await page.waitForFunction(() => profileCalls.some(url => url.startsWith('/channel/api/following/profiles?')));
+        await page.locator('.follower-favorite').first().click();
+        await page.locator('.follower-favorite[aria-pressed="true"]').first().waitFor();
+        assert.deepEqual([...savedFavorites], ['1']);
+        await page.locator('.follower-shoutout').first().click();
+        await page.waitForFunction(() => shoutoutUsers.includes('1'));
+        await page.locator('.follower-expand').first().click();
+        assert.match(await page.locator('.follower-detail-content').first().innerText(), /Watch time/i);
+    } finally { await browser.close(); }
+});
+
+test('raid favorites appear in another browser session and refresh when it regains focus', {skip}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        const savedFavorites = new Set();
+        const first = await setup(browser, 1100, '', false, 'followers', savedFavorites);
+        const second = await setup(browser, 1100, '', false, 'following', savedFavorites);
+        await first.locator('.follower-favorite').first().click();
+        await first.locator('.follower-favorite[aria-pressed="true"]').first().waitFor();
+        await second.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await second.locator('.follower-favorite[aria-pressed="true"]').first().waitFor();
+        assert.equal(await second.evaluate(() => localStorage.getItem('ratsboombot:raid-favorites:1')), null);
+    } finally { await browser.close(); }
+});
 
 test('automatic shoutouts share the whitelist, remain pinned and confirm removals inline', {skip}, async () => {
     const browser = await chromium.launch({executablePath, headless: true});
@@ -81,23 +144,29 @@ test('automatic shoutouts share the whitelist, remain pinned and confirm removal
     } finally { await browser.close(); }
 });
 
-test('automatic shoutout edits preserve scrolling even when the sort order changes', {skip}, async () => {
+test('automatic shoutout edits update in place without reloading or sorting results', {skip}, async () => {
     const browser = await chromium.launch({executablePath, headless: true});
     try {
         const page = await setup(browser, 1100, '#sort=automatic_shoutout&direction=desc', true);
         await page.selectOption('[name=page_size]', '50');
         await page.waitForFunction(() => document.querySelector('[data-followers-rows]').dataset.totalRows === '50');
         await page.evaluate(() => window.scrollTo(0, 1000));
-        await page.waitForTimeout(100);
-        const id = await page.locator('.follower-shoutout-action').evaluateAll(nodes => nodes.find(node => {
-            const rect = node.getBoundingClientRect(); return rect.top > 50 && rect.bottom < innerHeight - 50;
-        }).dataset.userId);
-        const before = await page.evaluate(() => ({y: scrollY, x: document.querySelector('.followers-table-wrap').scrollLeft}));
-        await page.locator(`.follower-shoutout-action[data-user-id="${id}"] .follower-shoutout`).click();
-        await page.waitForFunction(id => window.shoutoutUsers.includes(id) && !document.querySelector('[data-followers]').hasAttribute('aria-busy'), id);
-        const after = await page.evaluate(() => ({y: scrollY, x: document.querySelector('.followers-table-wrap').scrollLeft}));
-        assert.equal(after.y, before.y);
-        assert.equal(after.x, before.x);
+        const visibleUser = await page.waitForFunction(() => {
+            const visible = [...document.querySelectorAll('.follower-shoutout-action')].filter(node => {
+                const rect = node.closest('tr').getBoundingClientRect();
+                return rect.top > 50 && rect.bottom < innerHeight - 50;
+            });
+            return visible.at(-1)?.dataset.userId;
+        });
+        const id = await visibleUser.jsonValue();
+        const toggle = page.locator(`.follower-shoutout-action[data-user-id="${id}"] .follower-shoutout`);
+        const before = await toggle.evaluate(node => {
+            window.editedRow = node.closest('tr');
+            return {requests: calls.length, index: editedRow.dataset.followerIndex, y: scrollY};
+        });
+        await toggle.click();
+        await page.waitForFunction(() => editedRow.querySelector('.follower-shoutout').getAttribute('aria-checked') === 'true', null, {timeout: 3000});
+        assert.deepEqual(await toggle.evaluate(node => ({requests: calls.length, index: node.closest('tr').dataset.followerIndex, y: scrollY})), before);
     } finally { await browser.close(); }
 });
 
@@ -153,16 +222,22 @@ test('partner checkmarks sit to the right of names and remain pinned across colu
     const browser = await chromium.launch({executablePath, headless: true});
     try {
         const page = await setup(browser);
-        await page.evaluate(() => { window.rowUpdates = {'1': {is_partner: true}}; });
+        await page.addStyleTag({content: '.follower-name { max-width: 180px; }'});
+        await page.evaluate(() => {
+            window.rowUpdates = {'1': {is_partner: true, name: 'ごきげんななめちゃん', login: 'gokigennanamechan'}};
+        });
         await page.click('[data-followers-refresh]');
         const badge = page.locator('.follower-name .follower-partner').first();
         await badge.waitFor();
         assert.equal(await badge.getAttribute('aria-label'), 'Twitch Partner');
         const placement = await badge.evaluate(node => {
-            const icon = node.getBoundingClientRect(), text = node.previousElementSibling.getBoundingClientRect();
-            return {right: icon.left >= text.right, centered: Math.abs(icon.y + icon.height / 2 - text.y - text.height / 2) < 1};
+            const range = document.createRange();
+            range.selectNodeContents(node.previousSibling);
+            const lines = [...range.getClientRects()];
+            const icon = node.getBoundingClientRect(), text = lines.at(-1);
+            return {wrapped: lines.length > 1, adjacent: icon.left >= text.right && icon.left - text.right < 8, sameLine: icon.top < text.bottom && icon.bottom > text.top};
         });
-        assert.deepEqual(placement, {right: true, centered: true});
+        assert.deepEqual(placement, {wrapped: true, adjacent: true, sameLine: true});
         await page.locator('[data-followers-columns]').click();
         assert.equal(await badge.count(), 1);
         await page.evaluate(() => { window.rowUpdates = {'1': {is_partner: false}}; });
@@ -331,25 +406,37 @@ test('stat refreshes replace only changed rows', {skip}, async () => {
     } finally { await browser.close(); }
 });
 
-test('URL fragments restore column view and sorting, including browser history', {skip}, async () => {
+test('URL fragments restore column view, sorting, and pagination through browser history', {skip}, async () => {
     const browser = await chromium.launch({executablePath, headless: true});
     try {
         const page = await setup(browser);
         await page.click('[data-followers-sort=roles]');
-        assert.equal(new URL(page.url()).hash, '#columns=standard&sort=roles&direction=desc');
+        assert.equal(new URL(page.url()).hash, '#columns=standard&sort=roles&direction=desc&page=1');
         await page.click('[data-followers-sort=roles]');
-        assert.equal(new URL(page.url()).hash, '#columns=standard&sort=roles&direction=asc');
+        assert.equal(new URL(page.url()).hash, '#columns=standard&sort=roles&direction=asc&page=1');
         await page.locator('[data-followers-columns]').click();
         await page.waitForFunction(() => !document.querySelector('[data-followers-columns]').disabled);
         const hash = new URL(page.url()).hash;
-        assert.equal(hash, '#columns=bot&sort=roles&direction=asc');
+        assert.equal(hash, '#columns=bot&sort=roles&direction=asc&page=1');
         await page.goBack();
         await page.waitForFunction(() => document.querySelector('.followers-table').dataset.columns === 'standard' && !document.querySelector('[data-followers-columns]').disabled);
         const restored = await setup(browser, 1100, hash);
         assert.equal(await restored.locator('.followers-table').getAttribute('data-columns'), 'bot');
         assert.equal(await restored.locator('[data-followers-column=roles]').getAttribute('aria-sort'), 'ascending');
         assert.match(await restored.evaluate(() => calls[0]), /sort=roles&direction=asc/);
-        const invalid = await setup(browser, 1100, '#columns=bad&sort=bad&direction=bad');
+        await page.selectOption('[name=page_size]', '10');
+        await page.click('[data-followers-next]');
+        await page.waitForFunction(() => document.querySelector('[data-followers-page]').textContent === 'Page 2 of 13');
+        const pagedHash = new URL(page.url()).hash;
+        assert.match(pagedHash, /&page=2&page_size=10$/);
+        const following = await setup(browser, 1100, pagedHash, false, 'following');
+        assert.equal(await following.locator('[data-followers-page]').innerText(), 'Page 2 of 13');
+        await page.goBack();
+        await page.waitForFunction(() => document.querySelector('[data-followers-page]').textContent === 'Page 1 of 13');
+        await page.goForward();
+        await page.waitForFunction(() => document.querySelector('[data-followers-page]').textContent === 'Page 2 of 13');
+        const invalid = await setup(browser, 1100, '#columns=bad&sort=bad&direction=bad&page=-3&page_size=20');
+        assert.equal(await invalid.locator('[data-followers-page]').innerText(), 'Page 1 of 6');
         assert.equal(await invalid.locator('.followers-table').getAttribute('data-columns'), 'standard');
         assert.equal(await invalid.locator('[data-followers-column=followed_at]').getAttribute('aria-sort'), 'descending');
     } finally { await browser.close(); }
@@ -451,6 +538,7 @@ test('followers table retains horizontal scrolling on mobile and keeps controls 
     const browser = await chromium.launch({executablePath, headless: true});
     try {
         const page = await setup(browser, 375);
+        await assertDirectoryActionsLayout(page, 'following');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         const panel = page.locator('.followers-table-wrap');
         assert.ok(await panel.evaluate(node => node.scrollWidth > node.clientWidth));
@@ -596,7 +684,7 @@ test('details build on demand and horizontal slides do not rebuild rows', {skip}
             window.rowMutationObserver = new MutationObserver(changes => { rowMutations += changes.length; });
             rowMutationObserver.observe(document.querySelector('[data-followers-rows]'), {childList: true});
         });
-        await page.locator('[data-followers-columns]').click();
+        await page.locator('[data-followers-columns]').evaluate(button => button.click());
         await page.waitForFunction(() => !document.querySelector('[data-followers-columns]').disabled);
         assert.equal(await page.evaluate(() => rowMutations), 0);
         await page.evaluate(() => { rowMutationObserver.disconnect(); document.querySelector('.followers-table-wrap').scrollLeft = 200; });

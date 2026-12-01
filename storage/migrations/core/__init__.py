@@ -54,6 +54,7 @@ from .v078_eight_ball_history import migrate as migrate_078
 from .v079_dashboard_activity import migrate as migrate_079
 from .v082_custom_counters import migrate as migrate_082
 from .v085_last_streamed_together import migrate as migrate_085
+from .v091_raid_favorites import migrate as migrate_091
 from .v081_custom_commands import migrate as migrate_081
 
 MIGRATIONS = (
@@ -103,4 +104,5 @@ MIGRATIONS = (
     Migration(84, "streamer_setup", migrate_084),
     Migration(85, "last_streamed_together", migrate_085),
     Migration(90, "recap_daily", migrate_090),
+    Migration(91, "raid_favorites", migrate_091),
 )
