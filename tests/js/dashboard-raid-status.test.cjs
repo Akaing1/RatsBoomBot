@@ -98,10 +98,12 @@ test('follow raid adds one immediately without accumulating or changing confirme
     assert.equal(app.description.textContent, 'Raiding with 5 viewers');
 });
 
-test('restored confirmations preserve zero and never guess missing or invalid counts', async () => {
+test('completed raids preserve zero and never guess missing or invalid counts before dismissal', async () => {
     for (const count of [0, 5, undefined, null, -1, true, '42']) {
         const app = setup();
-        app.requests[0].respond({raid: {...raid, completed: true, viewer_count: count}}); await flush();
+        app.requests[0].respond({raid}); await flush();
+        app.advance(3);
+        app.requests[1].respond({raid: {...raid, completed: true, viewer_count: count}}); await flush();
         assert.equal(app.description.textContent, Number.isSafeInteger(count) && count >= 0
             ? `Raiding with ${count} viewers` : 'Raiding');
     }
@@ -133,8 +135,8 @@ test('restoring a raid resumes progress and cancellation removes its animations'
     const app = setup();
     app.requests[0].respond({raid: {...raid, created_at: new Date(10000).toISOString(), expires_at: 100}});
     await flush();
-    assert.equal(app.secondsLabel.textContent, '0');
-    assert.equal(app.progress.style.transform, 'scaleX(0)');
+    assert.equal(app.banner.hidden, true);
+    assert.deepEqual(app.visits, []);
     const active = setup();
     active.requests[0].respond({raid: {...raid, created_at: new Date(55000).toISOString(), expires_at: 145}});
     await flush();
@@ -238,6 +240,32 @@ test('discovery ignores completed old raids and follows a newly discovered raid 
     app.requests[2].respond({raid}); await flush();
     app.advance(90);
     assert.deepEqual(app.visits, ['https://www.twitch.tv/target']);
+});
+
+test('an externally started raid dismisses after Twitch confirms it was sent', async () => {
+    for (const followDefault of [false, true]) {
+        const app = setup(false, followDefault);
+        app.requests[0].respond({raid: null}); await flush();
+        app.advance(3);
+        app.requests[1].respond({raid}); await flush();
+        assert.equal(app.banner.hidden, false);
+        app.advance(3);
+        const completed = {raid: {...raid, completed: true, viewer_count: 11}};
+        app.requests[2].respond(completed); await flush();
+        app.banner.finish(); await flush();
+        assert.equal(app.banner.hidden, true);
+        app.advance(3);
+        app.requests[3].respond(completed); await flush();
+        assert.equal(app.banner.hidden, true);
+        assert.deepEqual(app.visits, followDefault ? ['https://www.twitch.tv/target'] : []);
+    }
+});
+
+test('opening a dashboard after a raid was sent does not restore the banner', async () => {
+    const app = setup();
+    app.requests[0].respond({raid: {...raid, completed: true}}); await flush();
+    assert.equal(app.banner.hidden, true);
+    assert.deepEqual(app.visits, []);
 });
 
 test('new raid interrupts an old cancellation slide without hiding the new banner', async () => {

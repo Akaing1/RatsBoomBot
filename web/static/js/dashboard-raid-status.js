@@ -123,6 +123,9 @@
         };
         animation.finished.then(finish, finish);
     }
+    function isActiveRaid(raid) {
+        return raid && !raid.completed && Number(raid.expires_at) > Date.now() / 1000;
+    }
     async function checkRaid() {
         if (polling) return;
         const snapshot = pending, currentRevision = revision;
@@ -134,10 +137,16 @@
             if (currentRevision !== revision || pending !== snapshot) return;
             if (!payload.raid) { if (pending) dismissRaid(); return; }
             if (!snapshot || payload.raid.created_at !== snapshot.created_at || payload.raid.target_id !== snapshot.target_id) {
-                if (payload.raid.completed || Number(payload.raid.expires_at) <= Date.now() / 1000) return;
+                if (!isActiveRaid(payload.raid)) return;
                 revision++; followed = false; navigationArmed = true;
                 if (follow) follow.checked = followDefault;
                 showRaid(payload.raid);
+                return;
+            }
+            if (payload.raid.completed) {
+                pending = payload.raid;
+                updateTime();
+                dismissRaid();
                 return;
             }
             if (Object.hasOwn(payload.raid, "viewer_count")) {
@@ -147,9 +156,6 @@
             if (Object.hasOwn(payload.raid, "profile_image_url")) {
                 pending.profile_image_url = payload.raid.profile_image_url;
                 updateAvatar(pending);
-            }
-            if (payload.raid.completed) {
-                pending = payload.raid; updateTime();
             }
         } catch (_) { /* A transient status failure never means the raid completed. */ }
         finally { polling = false; }
@@ -250,13 +256,11 @@
         }
     });
     const initialRevision = revision;
-    fetch(banner.dataset.pendingUrl, {headers: {Accept: "application/json"}}).then(async response => {
+    fetch(banner.dataset.pendingUrl, {headers: {Accept: "application/json"}, cache: "no-store"}).then(async response => {
         if (!response.ok) return;
         const payload = await response.json();
-        if (revision === initialRevision && payload.raid) {
-            // Restore an active countdown, but don't redirect on a stale pin
-            // when the user deliberately returns to their dashboard later.
-            navigationArmed = !payload.raid.completed && Number(payload.raid.expires_at) > Date.now() / 1000;
+        if (revision === initialRevision && isActiveRaid(payload.raid)) {
+            navigationArmed = true;
             showRaid(payload.raid);
         }
     }).catch(() => {});
