@@ -10,6 +10,7 @@
     --accent-hover: #7c3aed;
     --success: #35c46a;
     --danger: #ef5350;
+    --chat-message-gap: 2px;
     --sidebar-width: 250px;
 }
 
@@ -944,7 +945,7 @@ html.raid-browser-open { overflow: hidden; }
 .dashboard-ad-action-status.success { color: var(--success); }
 .dashboard-ad-action-status.error { color: var(--danger); }
 .chat-platform-states { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.live-chat-feed { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 4px; overflow-y: auto; scrollbar-gutter: stable; }
+.live-chat-feed { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: var(--chat-message-gap); overflow-y: auto; scrollbar-gutter: stable; }
 .live-chat-feed-shell { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
 .activity-feed-shell { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
 .live-chat-feed-shell > .live-chat-feed { width: 100%; min-height: 0; flex: 1; }
@@ -1247,7 +1248,7 @@ html.raid-browser-open { overflow: hidden; }
 .activity-scroll { max-height: 430px; overflow-y: auto; scrollbar-gutter: stable; }
 #viewer-queue-content { width: calc(100% + 8px); max-height: 430px; margin-right: -8px; padding-right: 8px; overflow-y: auto; scrollbar-gutter: stable; }
 .activity-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.activity-list > .kind-command:nth-child(n+2 of :not([hidden])) { margin-top: 4px; }
+.activity-list > .kind-command:nth-child(n+2 of :not([hidden])) { margin-top: var(--chat-message-gap); }
 [data-activity-filter] .has-unseen::after { content: ""; flex: 0 0 6px; width: 6px; height: 6px; margin-inline-start: auto; border-radius: 50%; background: var(--danger); }
 [data-activity-source][hidden] { display: none; }
 .activity-list-item { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 13px 0; border-top: 1px solid var(--border); }
@@ -1500,6 +1501,7 @@ body.landing-page {
 .preview-chat-card header, .preview-queue-card header { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
 .preview-chat-card header div { display: flex; gap: 3px; }
 .preview-chat-card header span, .preview-queue-card header > span { padding: 2px 4px; border: 1px solid rgba(53,196,106,.38); border-radius: 999px; color: var(--success); font-size: 5px; font-weight: 800; }
+.preview-chat-messages { display: grid; gap: var(--chat-message-gap); }
 .preview-chat-message { padding: 7px; border-left: 2px solid #9147ff; border-radius: 6px; background: rgba(15,17,21,.72); }
 .preview-chat-message.youtube { border-left-color: #ff3b3b; }
 .preview-chat-message strong { display: block; font-size: 6px; }
