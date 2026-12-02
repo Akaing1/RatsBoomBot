@@ -2079,7 +2079,7 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'data-ad-progress-ring' in dashboard
     assert 'data-ad-progress-mirror-ring' in dashboard
     assert dashboard.index('data-ad-status-mirror') < dashboard.index('<h3>Ads</h3>') < dashboard.index('data-ad-status data-state=') < dashboard.index('data-ad-action="run-90"')
-    assert 'stickyMirror.querySelector("[data-ad-status-mirror-text]").textContent = label.textContent;' in ad_status_script
+    assert 'stickyLabel.textContent !== label.textContent' in ad_status_script
     assert 'stickyProgressRing.style.setProperty("--ad-ring-duration", `${remainingMs}ms`);' in ad_status_script
     assert 'stickyProgressRing.style.strokeDashoffset = progressRing.style.strokeDashoffset;' in ad_status_script
     assert '...["ad-ring-intro", "ad-ring-countdown"].filter(name => container.classList.contains(name))' in ad_status_script
@@ -2201,7 +2201,8 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'if (!list) queueContent.replaceChildren(nextList)' in queue_script
     assert '.queue-list-item.is-next-preview' in dashboard_styles
     assert '#viewer-queue-content > .queue-list::before { position: absolute; z-index: 1; top: var(--queue-line-top, 0px); left: 22px; width: 3px; height: var(--queue-line-height, 0px);' in dashboard_styles
-    assert 'list.style.setProperty("--queue-line-height", `${Math.max(0, center(last) - top)}px`)' in queue_script
+    assert 'const height = last === order[0] ? 0 : Math.max(0, center(last) - top);' in queue_script
+    assert 'list.style.setProperty("--queue-line-height", `${height}px`)' in queue_script
     assert 'function updateDragPreviewOrder()' in queue_script
     assert 'const order = previewOrder(list, source, placeholder)' in queue_script
     assert 'item.classList.toggle("is-next-preview", index <= lastHighlighted)' in queue_script

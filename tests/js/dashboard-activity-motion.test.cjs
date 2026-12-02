@@ -78,8 +78,13 @@ test('activity filters reuse rows, mix categories, retain scroll, and share read
     const rows = [['stream-events', 'follow'], ['stream-events', 'raid'], ['commands', 'command']]
         .map(([activitySource, activityKey]) => ({dataset: {activitySource, activityKey}, classList: {contains: () => false}}));
     let rendered = [];
+    let rowQueries = 0;
     const content = {scrollTop: 0, closest: () => null, contains: row => rendered.includes(row), querySelector: () => null,
-        querySelectorAll: selector => selector.startsWith('[data-activity-source]') ? rendered : []};
+        querySelectorAll: selector => {
+            if (!selector.startsWith('[data-activity-source]')) return [];
+            rowQueries++;
+            return rendered;
+        }};
     const scroller = {update() {}};
     let intersect;
     class IntersectionObserver {
@@ -90,16 +95,24 @@ test('activity filters reuse rows, mix categories, retain scroll, and share read
     }
     const template = fs.readFileSync('web/templates/channel/dashboard.html', 'utf8');
     const script = template.slice(template.indexOf('        const allActivitySources'), template.indexOf('        function renderActivityWithSamples()'));
-    const render = vm.runInNewContext(`let lastAllActivitySignature = null; ${script}\nrenderAllActivity`, {
+    const render = vm.runInNewContext(`
+        let lastAllActivitySignature = null;
+        let activityRowCache = new Map();
+        function renderFeed(entries) {
+            recordRendered(entries);
+            activityRowCache = new Map(entries.map(row => [row.dataset.activityKey, {row}]));
+        }
+        ${script}\nrenderAllActivity`, {
         document: new EventTarget(), window: new EventTarget(), IntersectionObserver, allActivityContent: content,
         activityFilter: {dataset: {channelId: 'test'}}, activityFilterInputs: inputs, activityFilterToggle: toggle, activityFilterOptions: options,
         activityFilterCount: {}, activityFilterClear: clear, allActivityScroller: scroller, renderEmptyState() {},
-        renderTopScroller: (_, callback) => callback(), renderFeed: entries => { rendered = entries; }
+        renderTopScroller: (_, callback) => callback(), recordRendered: entries => { rendered = entries; }
     });
     const show = (target, intersectionRatio = 1) => intersect([{target, intersectionRatio}]);
 
     render([]);
     render(rows);
+    assert.equal(rowQueries, 0);
     content.scrollTop = 60;
     inputs[0].checked = false;
     options.dispatchEvent(new Event('change'));

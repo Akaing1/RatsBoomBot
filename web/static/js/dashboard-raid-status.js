@@ -53,19 +53,17 @@
         window.location.assign(`https://www.twitch.tv/${encodeURIComponent(pending.login)}`);
     }
     function updateDescription() {
-        if (!pending) return;
-        if (description) {
-            const viewers = pending.viewer_count;
-            // Confirmed raid counts already include everyone who joined.
-            const count = viewers + (!pending.completed && follow?.checked ? 1 : 0);
-            description.textContent = Number.isSafeInteger(viewers) && viewers >= 0 && Number.isSafeInteger(count)
-                ? `Raiding with ${count.toLocaleString()} ${count === 1 ? "viewer" : "viewers"}` : "Raiding";
-        }
+        if (!pending || !description) return;
+        const viewers = pending.viewer_count;
+        // Confirmed raid counts already include everyone who joined.
+        const count = viewers + (!pending.completed && follow?.checked ? 1 : 0);
+        const label = Number.isSafeInteger(viewers) && viewers >= 0 && Number.isSafeInteger(count)
+            ? `Raiding with ${count.toLocaleString()} ${count === 1 ? "viewer" : "viewers"}` : "Raiding";
+        if (description.textContent !== label) description.textContent = label;
     }
     follow?.addEventListener("change", updateDescription);
     function updateTime() {
         if (!pending) return;
-        updateDescription();
         const {remaining, fraction} = raidTime();
         const seconds = Math.ceil(remaining);
         if (secondsLabel) secondsLabel.textContent = String(seconds);
@@ -98,6 +96,7 @@
         channel.href = `https://www.twitch.tv/${encodeURIComponent(raid.login)}`;
         updateAvatar(raid);
         cancel.disabled = false;
+        updateDescription();
         updateTime();
         if (!cancel.hidden) { clock = setInterval(updateTime, 1000); animateProgress(); }
     }
@@ -145,15 +144,16 @@
             }
             if (payload.raid.completed) {
                 pending = payload.raid;
+                updateDescription();
                 updateTime();
                 dismissRaid();
                 return;
             }
-            if (Object.hasOwn(payload.raid, "viewer_count")) {
+            if (Object.hasOwn(payload.raid, "viewer_count") && payload.raid.viewer_count !== pending.viewer_count) {
                 pending.viewer_count = payload.raid.viewer_count;
-                updateTime();
+                updateDescription();
             }
-            if (Object.hasOwn(payload.raid, "profile_image_url")) {
+            if (Object.hasOwn(payload.raid, "profile_image_url") && payload.raid.profile_image_url !== pending.profile_image_url) {
                 pending.profile_image_url = payload.raid.profile_image_url;
                 updateAvatar(pending);
             }

@@ -81,6 +81,31 @@ test('raiding description refreshes current viewers during the countdown', async
     assert.equal(zero.description.textContent, 'Raiding with 1 viewer');
 });
 
+test('countdown ticks and unchanged polls leave raid text and avatar alone', async () => {
+    const app = setup();
+    const active = {...raid, viewer_count: 12, profile_image_url: 'https://static-cdn.jtvnw.net/target.png'};
+    app.requests[0].respond({raid: {...active}});
+    await flush();
+    let description = app.description.textContent;
+    let descriptionWrites = 0, avatarWrites = 0;
+    Object.defineProperty(app.description, 'textContent', {
+        get: () => description,
+        set: value => { description = value; descriptionWrites++; },
+    });
+    Object.defineProperty(app.avatar, 'hidden', {get: () => false, set: () => { avatarWrites++; }});
+    app.advance(3);
+    app.requests[1].respond({raid: {...active}});
+    await flush();
+    assert.equal(app.secondsLabel.textContent, '87');
+    assert.equal(descriptionWrites, 0);
+    assert.equal(avatarWrites, 0);
+    app.advance(3);
+    app.requests[2].respond({raid: {...active, viewer_count: 13}});
+    await flush();
+    assert.equal(descriptionWrites, 1);
+    assert.equal(app.description.textContent, 'Raiding with 14 viewers');
+});
+
 test('follow raid adds one immediately without accumulating or changing confirmed counts', async () => {
     const app = setup(false, false);
     app.events['dashboard-raid-started']({detail: {raid: {...raid, viewer_count: 0}}});

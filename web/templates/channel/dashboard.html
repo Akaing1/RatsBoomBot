@@ -730,7 +730,7 @@
             for (const entry of feed) {
                 const command = entry.kind === "command";
                 const communityEvent = !command && entry.kind !== "checkin" && entry.kind !== "redemption";
-                const key = command ? entry.id : communityEvent
+                const key = command ? String(entry.id) : communityEvent
                     ? JSON.stringify([entry.kind, entry.id]) : entry.kind === "checkin"
                     ? JSON.stringify(["checkin", entry.username, entry.redeemed_at, entry.type])
                     : JSON.stringify(["redemption", entry.id || entry.username, entry.redeemed_at, entry.reward_title]);
@@ -969,14 +969,17 @@
         };
 
         function filterActivityRows() {
-            for (const row of allActivityContent.querySelectorAll("[data-activity-source]")) {
-                row.hidden = !activityMatches(row.dataset.activitySource);
+            const rows = activityRows();
+            for (const row of rows) {
+                const hidden = !activityMatches(row.dataset.activitySource);
+                if (row.hidden !== hidden) row.hidden = hidden;
             }
+            return rows;
         }
 
-        function updateActivityEmptyState() {
+        function updateActivityEmptyState(rows) {
             allActivityContent.querySelector(".compact-empty-state")?.remove();
-            if (!activityRows().some(row => !row.hidden)) {
+            if (!rows.some(row => !row.hidden)) {
                 const key = selectedActivity.size === allActivitySources.length ? "all"
                     : selectedActivity.size === 1 ? selectedActivity.values().next().value : "filtered";
                 renderEmptyState(allActivityContent, ...activityEmptyStates[key]);
@@ -1032,10 +1035,10 @@
                 activityScrollPositions.set(previousKey, allActivityContent.scrollTop);
                 window.dashboardActivityMotion?.cancelScroll(allActivityContent);
                 selectedActivity = new Set(next);
-                filterActivityRows();
-                updateActivityEmptyState();
+                const rows = filterActivityRows();
+                updateActivityEmptyState(rows);
                 allActivityContent.scrollTop = activityScrollPositions.get(nextKey) || 0;
-                observeUnreadActivity();
+                observeUnreadActivity(rows);
                 updateActivityIndicators();
             }
             const filtered = next.length < allActivitySources.length;
@@ -1087,18 +1090,18 @@
         function renderAllActivity(feed) {
             const signature = JSON.stringify(feed);
             if (signature === lastAllActivitySignature) return;
-            const previousKeys = new Set(activityRows().map(row => row.dataset.activityKey));
+            const previousRows = activityRowCache;
             renderTopScroller(allActivityScroller, () => renderFeed(feed), false);
-            const rows = activityRows();
-            const currentKeys = new Set(rows.map(row => row.dataset.activityKey));
-            for (const key of unreadActivity.keys()) if (!currentKeys.has(key)) unreadActivity.delete(key);
-            if (lastAllActivitySignature !== null) {
-                for (const {dataset} of rows) {
-                    if (!previousKeys.has(dataset.activityKey)) unreadActivity.set(dataset.activityKey, dataset.activitySource);
+            for (const key of unreadActivity.keys()) if (!activityRowCache.has(key)) unreadActivity.delete(key);
+            const rows = [];
+            for (const [key, {row}] of activityRowCache) {
+                rows.push(row);
+                if (lastAllActivitySignature !== null && !previousRows.has(key)) {
+                    unreadActivity.set(key, row.dataset.activitySource);
                 }
             }
             lastAllActivitySignature = signature;
-            updateActivityEmptyState();
+            updateActivityEmptyState(rows);
             updateActivityIndicators();
             observeUnreadActivity(rows);
         }

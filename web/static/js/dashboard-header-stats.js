@@ -19,6 +19,7 @@
     const refreshInterval = 60000;
     const streamStatus = container.querySelector("[data-stream-status]");
     const streamStatusText = streamStatus?.querySelector("[data-stream-status-text]");
+    const streamIndicator = streamStatus?.querySelector(".status-indicator");
     const stats = new Map(Array.from(container.querySelectorAll("[data-dashboard-stat]"), button => [
         button.dataset.dashboardStat, {
             button,
@@ -45,6 +46,7 @@
         isLive: streamStatus?.classList.contains("state-live") || false,
         startedAt: streamStatus?.dataset.startedAt || ""
     };
+    let displayedStartMs = Date.parse(actualStreamStatus.startedAt);
     let previewActive = false;
     let hiddenStats = new Set();
     let refreshInProgress = false;
@@ -68,8 +70,8 @@
         button.title = `${label}: ${value?.textContent.trim() || "—"}`;
     }
 
-    function formatUptime(startedAt) {
-        const elapsed = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000));
+    function formatUptime(startedAtMs) {
+        const elapsed = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
         const hours = Math.floor(elapsed / 3600);
         const minutes = Math.floor((elapsed % 3600) / 60);
         const seconds = elapsed % 60;
@@ -82,8 +84,7 @@
         if (!streamStatusText) return;
         const isLive = streamStatus.classList.contains("state-live");
         const status = isLive ? "Online" : "Offline";
-        const startedAt = streamStatus.dataset.startedAt;
-        const title = isLive && startedAt ? `Online · ${formatUptime(startedAt)}` : status;
+        const title = isLive && Number.isFinite(displayedStartMs) ? `Online · ${formatUptime(displayedStartMs)}` : status;
         const display = hiddenStats.has("stream_timer") ? status : title;
         if (streamStatusText.textContent !== display) streamStatusText.textContent = display;
         if (streamStatus.title !== title) streamStatus.title = title;
@@ -99,11 +100,16 @@
 
     function applyStreamStatus(isLive, startedAt) {
         if (!streamStatus) return;
-        streamStatus.classList.toggle("state-live", isLive);
-        streamStatus.classList.toggle("state-offline", !isLive);
-        streamStatus.querySelector(".status-indicator")?.classList.toggle("online", isLive);
-        streamStatus.querySelector(".status-indicator")?.classList.toggle("offline", !isLive);
-        streamStatus.dataset.startedAt = startedAt;
+        if (streamStatus.classList.contains("state-live") !== isLive) {
+            streamStatus.classList.toggle("state-live", isLive);
+            streamStatus.classList.toggle("state-offline", !isLive);
+            streamIndicator?.classList.toggle("online", isLive);
+            streamIndicator?.classList.toggle("offline", !isLive);
+        }
+        if (streamStatus.dataset.startedAt !== startedAt) {
+            streamStatus.dataset.startedAt = startedAt;
+            displayedStartMs = Date.parse(startedAt);
+        }
         renderStreamStatus();
     }
 

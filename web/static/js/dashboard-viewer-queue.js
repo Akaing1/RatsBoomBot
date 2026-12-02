@@ -3,7 +3,11 @@
     if (!panel) return;
     const dashboard = panel.closest("[data-dashboard-carousel]");
     if (panel.dataset.readOnly === 'true') {
+        const queueCount = panel.querySelector('[data-queue-count]');
+        const queueState = panel.querySelector('.queue-state-current');
+        const queueContent = document.getElementById('viewer-queue-content');
         let refreshing = false;
+        let lastSignature = null;
         async function refreshReadOnly() {
             if (refreshing || document.hidden || dashboard?.hidden) return;
             refreshing = true;
@@ -12,8 +16,10 @@
                 if (!response.ok) return;
                 const data = await response.json();
                 if (dashboard?.hidden) return;
-                panel.querySelector('[data-queue-count]').textContent = `${data.users.length} queued`;
-                panel.querySelector('.queue-state-current').textContent = data.open ? 'Open' : 'Closed';
+                const signature = JSON.stringify([data.open, data.users]);
+                if (signature === lastSignature) return;
+                queueCount.textContent = `${data.users.length} queued`;
+                queueState.textContent = data.open ? 'Open' : 'Closed';
                 const list = document.createElement('ol'); list.className = 'queue-list';
                 data.users.forEach((user, i) => {
                     const row = document.createElement('li'); row.className = 'queue-list-item';
@@ -22,7 +28,8 @@
                     row.append(position, label); list.append(row);
                 });
                 if (!data.users.length) { const empty = document.createElement('p'); empty.textContent = 'The queue is empty'; list.append(empty); }
-                document.getElementById('viewer-queue-content').replaceChildren(list);
+                queueContent.replaceChildren(list);
+                lastSignature = signature;
             } catch { /* Keep the last confirmed queue during a network interruption. */ }
             finally { refreshing = false; }
         }
@@ -36,6 +43,8 @@
     const csrfToken = panel.dataset.csrfToken;
     const queueContent = document.getElementById("viewer-queue-content");
     const stateButton = panel.querySelector("[data-queue-toggle]");
+    const currentStateLabel = stateButton.querySelector(".queue-state-current");
+    const alternateStateLabel = stateButton.querySelector(".queue-state-alternate");
     const count = panel.querySelector("[data-queue-count]");
     const status = panel.querySelector("[data-queue-action-status]");
     const commandsWarning = panel.querySelector("[data-queue-commands-warning]");
@@ -75,8 +84,9 @@
             return item.offsetTop + position.offsetTop + position.offsetHeight / 2;
         };
         const top = center(order[0]);
+        const height = last === order[0] ? 0 : Math.max(0, center(last) - top);
         list.style.setProperty("--queue-line-top", `${top}px`);
-        list.style.setProperty("--queue-line-height", `${Math.max(0, center(last) - top)}px`);
+        list.style.setProperty("--queue-line-height", `${height}px`);
     }
 
     function highlightNext() {
@@ -159,14 +169,20 @@
     }
 
     function updateState(data) {
-        if (commandsWarning && typeof data.commands_enabled === 'boolean') commandsWarning.hidden = data.commands_enabled;
+        if (commandsWarning && typeof data.commands_enabled === 'boolean' && commandsWarning.hidden !== data.commands_enabled) {
+            commandsWarning.hidden = data.commands_enabled;
+        }
         const isOpen = Boolean(data.open);
         const users = Array.isArray(data.users) ? data.users : [];
-        stateButton.dataset.open = String(isOpen);
-        stateButton.classList.toggle("live", isOpen);
-        stateButton.querySelector(".queue-state-current").textContent = isOpen ? "Open" : "Closed";
-        stateButton.querySelector(".queue-state-alternate").textContent = isOpen ? "Close" : "Open";
-        count.textContent = `${users.length} queued`;
+        const openValue = String(isOpen);
+        if (stateButton.dataset.open !== openValue) {
+            stateButton.dataset.open = openValue;
+            stateButton.classList.toggle("live", isOpen);
+            currentStateLabel.textContent = isOpen ? "Open" : "Closed";
+            alternateStateLabel.textContent = isOpen ? "Close" : "Open";
+        }
+        const countLabel = `${users.length} queued`;
+        if (count.textContent !== countLabel) count.textContent = countLabel;
         return users;
     }
 

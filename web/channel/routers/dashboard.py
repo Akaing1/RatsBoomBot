@@ -8,6 +8,7 @@ import unicodedata
 import httpx
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
+from functools import lru_cache
 from hashlib import blake2s
 from urllib.parse import quote_plus
 
@@ -470,8 +471,13 @@ def get_queue_members(services, broadcaster_id: str) -> list[dict[str, str]]:
 
 
 def dashboard_activity_time(value: object) -> datetime:
+    return parse_dashboard_activity_time(str(value))
+
+
+@lru_cache(maxsize=2048)
+def parse_dashboard_activity_time(value: str) -> datetime:
     try:
-        timestamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return datetime.min.replace(tzinfo=UTC)
     return timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp.astimezone(UTC)
@@ -646,13 +652,13 @@ async def channel_viewer_queue_state(request: Request):
     services = context.services
 
     viewer_queue = services.viewer_queue
-    queue_users = viewer_queue.list_queue(broadcaster_id)
+    members = get_queue_members(services, broadcaster_id)
 
     return JSONResponse({
         "open": viewer_queue.is_queue_open(broadcaster_id),
         "commands_enabled": services.features.is_global_group_enabled(broadcaster_id, GlobalCommandGroup.VIEWER_QUEUE),
-        "size": len(queue_users),
-        "users": get_queue_members(services, broadcaster_id)
+        "size": len(members),
+        "users": members
     })
 
 
