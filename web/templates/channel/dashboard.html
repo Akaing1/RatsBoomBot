@@ -1,5 +1,6 @@
 {% extends "channel/layout.html" %}
 {% from "shared/state_toggle.html" import state_toggle_contents %}
+{% from "shared/raid_icon.html" import raid_icon, raid_path, raid_transform %}
 
 
 {% block title %}
@@ -161,7 +162,7 @@
 
         {% set stream_event_icons = {
             'follow': 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8Z',
-            'raid': 'M12 2c0 3-4.5 4.5-4.5 7.5a4.5 4.5 0 0 0 9 0c0-2-1.1-3.4-2.5-4.5 0 1.5-.5 2-1 2.5C13.5 5 13 3 12 2ZM7 14h10l-2 3H9l-2-3Zm2 3 1.5 5h3l1.5-5',
+            'raid': raid_path,
             'sub': 'm12 2 3 6 7 1-5 5 1 8-6-4-6 4 1-8-5-5 7-1 3-6Z',
             'resub': 'M20 9a8 8 0 1 0 .2 5M20 3v6h-6M12 8v4l3 2',
             'sub_gift': 'M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8H8a3 3 0 1 1 3-3l1 3Zm0 0h4a3 3 0 1 0-3-3l-1 3Z',
@@ -183,7 +184,9 @@
             </li>
             {% elif entry.event_text %}
             <li class="activity-list-item activity-stream-event" data-activity-key="{{ entry.id }}" data-activity-source="stream-events">
-                <svg class="activity-stream-event-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ stream_event_icons.get(entry.kind, '') }}"{% if entry.kind == 'raid' %} transform="rotate(35 12 12)"{% endif %}/></svg>
+                {% if entry.kind == 'raid' %}{{ raid_icon('activity-stream-event-icon') }}{% else %}
+                <svg class="activity-stream-event-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="{{ stream_event_icons.get(entry.kind, '') }}"/></svg>
+                {% endif %}
                 <div class="activity-main"><strong>{{ entry.event_text }}</strong></div>
                 <time class="activity-row-time" datetime="{{ entry.occurred_at }}"></time>
             </li>
@@ -226,7 +229,7 @@
         <section class="dashboard-actions-panel" role="group" aria-label="Dashboard actions">{% if not moderator_mode %}
             <button class="dashboard-action-placeholder" type="button" data-engagement-open="polls" aria-haspopup="dialog" aria-controls="dashboard-engagement" title="Polls" aria-label="Polls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10h3v10m3 0V4h3v16m3 0v-7h3v7M3 20h19"/></svg><span class="sr-only">Polls</span></button>
             <button class="dashboard-action-placeholder" type="button" data-engagement-open="predictions" aria-haspopup="dialog" aria-controls="dashboard-engagement" title="Predictions" aria-label="Predictions"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="10" r="8"/><path d="m7 17-2 5h14l-2-5M9.5 8a2.5 2.5 0 0 1 5 0c0 1.5-2.5 1.5-2.5 3"/><circle cx="12" cy="14" r="1.1" fill="currentColor" stroke="none"/></svg><span class="sr-only">Predictions</span></button>
-            <button class="dashboard-action-placeholder" type="button" data-raid-browser-open aria-haspopup="dialog" aria-controls="dashboard-raid-browser" title="Raid browser" aria-label="Raid browser"><svg viewBox="0 0 24 24" aria-hidden="true"><g transform="rotate(40 12 12)"><path d="M12 1c.5 2.5 3.5 3 4 5.5.3 1.5-.5 3-2 3.5.5-1.5-.5-2.5-1.5-3.5 0 1.5-.5 2.5-2 3.5C8 9 7.5 7 8.5 5.5c.5 1 1 1.5 1.5 1.5-1-2 0-4.5 2-6ZM8 11h8l-2.5 2h-3L8 11Zm2.5 2h3L13 23h-2l-.5-10Z"/></g></svg><span class="sr-only">Raid browser</span></button>
+            <button class="dashboard-action-placeholder" type="button" data-raid-browser-open aria-haspopup="dialog" aria-controls="dashboard-raid-browser" title="Raid browser" aria-label="Raid browser">{{ raid_icon() }}<span class="sr-only">Raid browser</span></button>
             <a class="dashboard-action-placeholder" href="/channel/stream-together" title="Stream Together" aria-label="Stream Together"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3m1-17a3 3 0 0 1 0 6m3 11v-3a6 6 0 0 0-3-5"/></svg><span class="sr-only">Stream Together</span></a>
             <button class="dashboard-action-placeholder" type="button" disabled title="Shouts — coming soon" aria-label="Shouts — coming soon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 6-3v18l-6-3H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h9V5Zm-7 12 2 5h4l-2-5M14 7v10"/></svg><span class="sr-only">Shouts</span></button>
             <button class="dashboard-action-placeholder" type="button" disabled title="Whispers — coming soon" aria-label="Whispers — coming soon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a3 3 0 0 1-3 3H8l-5 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9ZM7 8h10M7 12h7"/></svg><span class="sr-only">Whispers</span></button>
@@ -689,7 +692,7 @@
             icon.setAttribute("aria-hidden", "true");
             const path = document.createElementNS(icon.namespaceURI, "path");
             path.setAttribute("d", streamEventIcons[entry.kind] || "");
-            if (entry.kind === "raid") path.setAttribute("transform", "rotate(35 12 12)");
+            if (entry.kind === "raid") path.setAttribute("transform", {{ raid_transform | tojson }});
             icon.appendChild(path);
             const main = document.createElement("div");
             main.className = "activity-main";
@@ -819,7 +822,7 @@
                 clear: 'm14 3 7 7-9 11H5l-3-3L14 3ZM7 12l9 9M5 21h16',
                 shield: 'm12 2 9 4v6c0 5-9 10-9 10S3 17 3 12V6l9-4Zm-4 10 3 3 5-6',
                 star: 'm12 2 3 6 7 1-5 5 1 8-6-4-6 4 1-8-5-5 7-1 3-6Z',
-                raid: 'M4 20 20 4M12 4h8v8M3 15l6 6',
+                raid: {{ raid_path | tojson }},
                 people: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 21v-3a7 7 0 0 1 14 0v3m1-17a4 4 0 0 1 0 7m2 4a6 6 0 0 1 3 6',
                 chat: 'M3 3h18v14H9l-6 4V3Zm4 5h10M7 12h7',
                 smile: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM8 9h1m6 0h1M7 14q5 6 10 0',
@@ -842,6 +845,7 @@
             icon.classList.toggle('is-positive', ['unban', 'untimeout', 'mod', 'vip', 'approve_unban_request'].includes(key));
             const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             path.setAttribute('d', moderationIconPaths[type] || moderationIconPaths.shield);
+            if (type === 'raid') path.setAttribute('transform', {{ raid_transform | tojson }});
             icon.appendChild(path);
             return icon;
         }
