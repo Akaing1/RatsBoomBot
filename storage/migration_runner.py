@@ -98,6 +98,11 @@ async def run_migrations(db: asqlite.Pool) -> None:
             version, name = int(row["version"]), row["name"]
             migration = registered.get(version)
             if migration is None:
+                # Analytics's additive migration leaves the dashboard's schema usable.
+                previous = registered.get(92)
+                if (version == expected_version == 93 and name == "stream_summaries"
+                        and previous is not None and previous.name == "dashboard_activity_indexes"):
+                    continue
                 raise ValueError(f"Database migration {version} is unknown to this application; use a compatible release.")
             if version != expected_version:
                 raise ValueError(f"Database migration history is missing version {expected_version}; restore or repair it before upgrading.")
