@@ -70,6 +70,7 @@ class UnifiedChatMessage:
     mentioned: bool = False
     is_bot: bool = False
     is_redeem: bool = False
+    reward_id: str = ""
     user_id: str = ""
     notice: str = ""
     notice_type: str = ""
@@ -85,8 +86,8 @@ class UnifiedChatMessage:
 
     def as_dict(self) -> dict[str, object]:
         payload = asdict(self)
-        payload["badges"] = [asdict(badge) if isinstance(badge, ChatBadge) else badge for badge in self.badges]
-        payload["segments"] = [asdict(segment) for segment in self.segments]
+        payload["badges"] = list(payload["badges"])
+        payload["segments"] = list(payload["segments"])
         return payload
 
 
@@ -280,6 +281,7 @@ class LiveChatService:
         timestamp_value = timestamp.isoformat() if hasattr(timestamp, "isoformat") else datetime.now(UTC).isoformat()
         message_id = str(getattr(payload, "id", None) or secrets.token_urlsafe(12))
         color = getattr(payload, "color", None)
+        reward_id = getattr(payload, "channel_points_id", None)
         message = UnifiedChatMessage(
             id=f"twitch:{message_id}",
             is_shared=shared,
@@ -307,7 +309,8 @@ class LiveChatService:
                 for fragment in (getattr(payload, "fragments", None) or ())
             ),
             is_bot=self._has_chat_bot_badge(payload, badges) or self._is_chat_bot(getattr(chatter, "id", None)),
-            is_redeem=bool(getattr(payload, "channel_points_id", None))
+            reward_id=str(reward_id or "") if not notice else "",
+            is_redeem=bool(reward_id)
             or str(getattr(payload, "type", "")) in {"channel_points_highlighted", "channel_points_sub_only"}
         )
         self.publish(broadcaster_id, message)
@@ -324,12 +327,12 @@ class LiveChatService:
         return self.publish_twitch(payload, notice=details)
 
     def publish_redemption(self, *, broadcaster_id, redemption_id, user_id, username,
-                           reward_title, user_input=None, redeemed_at=None, cost=None):
+                           reward_title, user_input=None, redeemed_at=None, cost=None, reward_id=None):
         cost_text = f" · {cost:,} points" if isinstance(cost, int) else ""
         message = UnifiedChatMessage(
             id=f"twitch:redeem:{redemption_id or secrets.token_urlsafe(12)}", platform="twitch", kind="chat",
             user_id=str(user_id), username=str(username), display_name=str(username),
-            message=str(user_input or ""), is_redeem=True,
+            message=str(user_input or ""), is_redeem=True, reward_id=str(reward_id or ""),
             notice=f"Redeemed {reward_title}{cost_text}", notice_type="redemption", notice_label="Redeem",
             timestamp=redeemed_at.isoformat() if hasattr(redeemed_at, "isoformat") else datetime.now(UTC).isoformat()
         )

@@ -1,4 +1,6 @@
 (() => {
+    const chatTime = new Intl.DateTimeFormat([], {hour: "numeric", minute: "2-digit"});
+    const preciseChatTime = new Intl.DateTimeFormat([], {hour: "numeric", minute: "2-digit", second: "2-digit"});
     const messageAccents = new Set(["first-time", "broadcaster", "staff", "moderator", "vip", "artist", "subscriber"]);
     function makeElement(tag, className, text) {
         const element = document.createElement(tag);
@@ -239,31 +241,20 @@
         }
     }
 
-    function renderMessage(feed, message) {
-        if (!message || !message.id) return;
-        if (message.deleted && feed.seen.has(message.id)) {
-            markMessageDeleted(feed, message.id);
-            return;
-        }
-        if (feed.seen.has(message.id)) return;
-        const shouldFollowNewest = atNewest(feed);
-        const previousFirst = feed.newestFirst ? feed.element.querySelector(".live-chat-message") : null;
-        const previousFirstTop = previousFirst?.getBoundingClientRect().top;
-        feed.seen.add(message.id);
-        feed.element.querySelector(".compact-empty-state")?.remove();
-
-        const row = makeElement("article", `live-chat-message platform-${message.platform} kind-${message.kind}`);
+    function buildMessageRow(feed, message, tag = "article") {
+        const row = makeElement(tag, `live-chat-message platform-${message.platform} kind-${message.kind}`);
         if (message.local_only) row.setAttribute("role", "alert");
         const category = window.dashboardChatFilters?.category(message) || {user: "non_subs", type: "messages"};
         row.dataset.chatUser = category.user;
         row.dataset.chatType = category.type;
+        if (category.redeemMessage) row.dataset.chatRedeemMessage = 'true';
         row.dataset.chatOrigin = message.is_shared ? 'shared' : 'local';
         row.dataset.chatChannel = category.channel || 'local';
         if (message.local_preview) row.dataset.localPreview = 'true';
         row.hidden = !message.local_preview && feed.filters ? !feed.filters.allows(category) : false;
         if (message.deleted) row.classList.add("is-deleted");
         if (message.mentioned) row.classList.add("is-mentioned");
-        if (message.is_bot || message.notice_type) row.classList.add("is-bot");
+        if (message.is_bot || (message.notice_type && !message.redeemNoticeId)) row.classList.add("is-bot");
         if (messageAccents.has(message.accent)) row.classList.add(`accent-${message.accent}`);
         if (message.gigantified_emote) { row.classList.add('has-gigantified-emote'); row.dataset.chatGigantified = 'true'; }
         row.dataset.messageId = message.id;
@@ -311,7 +302,8 @@
         let timestamp = null;
         const date = new Date(message.timestamp);
         if (!Number.isNaN(date.getTime())) {
-            timestamp = makeElement("time", "live-chat-time", date.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}));
+            timestamp = makeElement("time", "live-chat-time", chatTime.format(date));
+            timestamp.title = preciseChatTime.format(date);
         }
 
         const body = makeElement("p", "live-chat-text");
@@ -429,7 +421,7 @@
         if (hasBody && message.notice_type !== 'watch_streak') content.appendChild(body);
         if (timestamp) content.appendChild(timestamp);
         row.appendChild(content);
-        if (!message.deleted && !message.test_mode && !message.local_only && !message.notice && message.platform === "twitch" && feed.moderationUrl) {
+        if (!message.deleted && !message.test_mode && !message.local_only && (!message.notice || message.redeemNoticeId) && message.platform === "twitch" && feed.moderationUrl) {
             const actions = makeElement("div", "live-chat-message-actions");
             const reply = makeElement("button", "live-chat-message-action reply", "↩");
             reply.type = "button";
@@ -457,21 +449,90 @@
             actions.append(reply, pin, remove);
             row.appendChild(actions);
         }
-        if (feed.newestFirst) feed.element.prepend(row);
+        return row;
+    }
+
+    function matchRedemption(feed, message) {
+        if (!feed.pendingRedemptions || message.platform !== "twitch" || message.is_shared || message.deleted
+            || !message.reward_id || !message.user_id) return null;
+        const input = message.message?.trim();
+        if (!input) return null;
+        const notice = message.notice_type === "redemption";
+        const time = Date.parse(message.timestamp);
+        if (!Number.isFinite(time)) return null;
+        let match = null;
+        let closest = Infinity;
+        for (const [row, candidate] of feed.pendingRedemptions) {
+            if (row.classList.contains("is-deleted") || (candidate.notice_type === "redemption") === notice
+                || candidate.reward_id !== message.reward_id || candidate.user_id !== message.user_id
+                || candidate.message.trim() !== input) continue;
+            const distance = Math.abs(time - Date.parse(candidate.timestamp));
+            if (distance <= 10000 && distance < closest) {
+                closest = distance;
+                match = [row, candidate];
+            }
+        }
+        if (!match) return {pending: true};
+        const [row, candidate] = match;
+        feed.pendingRedemptions.delete(row);
+        const chat = notice ? candidate : message;
+        const reward = notice ? message : candidate;
+        return {row, message: {...chat, redeemNoticeId: reward.id, notice: reward.notice,
+            notice_type: reward.notice_type, notice_label: reward.notice_label}};
+    }
+
+    function forgetMessage(feed, row) {
+        feed.merger?.forget(row);
+        feed.pendingRedemptions?.delete(row);
+        feed.seen.delete(row.dataset.messageId);
+        if (row.dataset.redeemNoticeId) feed.seen.delete(row.dataset.redeemNoticeId);
+    }
+
+    function rowAllowed(feed, row) {
+        return row.dataset.localPreview === 'true' || !feed.filters || feed.filters.allows({
+            user: row.dataset.chatUser, type: row.dataset.chatType, origin: row.dataset.chatOrigin || 'local',
+            channel: row.dataset.chatChannel || 'local', gigantified: row.dataset.chatGigantified === 'true',
+            redeemMessage: row.dataset.chatRedeemMessage === 'true'
+        });
+    }
+
+    function renderMessage(feed, message) {
+        if (!message || !message.id) return;
+        if (message.deleted && feed.seen.has(message.id)) {
+            markMessageDeleted(feed, message.id);
+            return;
+        }
+        if (feed.seen.has(message.id)) return;
+        const shouldFollowNewest = atNewest(feed);
+        const previousFirst = feed.newestFirst && !shouldFollowNewest
+            ? feed.element.querySelector(".live-chat-message") : null;
+        const previousFirstTop = previousFirst?.getBoundingClientRect().top;
+        feed.seen.add(message.id);
+        feed.element.querySelector(".compact-empty-state")?.remove();
+
+        const redemption = matchRedemption(feed, message);
+        const row = buildMessageRow(feed, redemption?.message || message);
+        if (redemption?.row) {
+            row.dataset.redeemNoticeId = redemption.message.redeemNoticeId;
+            feed.merger?.forget(redemption.row);
+            redemption.row.replaceWith(row);
+        } else if (feed.newestFirst) feed.element.prepend(row);
         else feed.element.appendChild(row);
+        if (redemption?.pending) feed.pendingRedemptions.set(row, message);
         feed.merger?.track(row);
-        window.dashboardNameColors?.apply(name);
+        window.dashboardNameColors?.apply(row.querySelector(".live-chat-name"));
 
         feed.followRowObserver?.disconnect();
 
-        const messages = [...feed.element.querySelectorAll(".live-chat-message:not(.is-activity-removing)")];
-        while (messages.length > feed.maxMessages) {
-            const oldest = feed.newestFirst ? messages.pop() : messages.shift();
-            if (!oldest) break;
-            feed.merger?.forget(oldest);
-            feed.seen.delete(oldest.dataset.messageId);
-            if (feed.newestFirst && window.dashboardActivityMotion) window.dashboardActivityMotion.remove(feed.element, oldest);
-            else oldest.remove();
+        if (!redemption?.row) {
+            const messages = [...feed.element.querySelectorAll(".live-chat-message:not(.is-activity-removing)")];
+            while (messages.length > feed.maxMessages) {
+                const oldest = feed.newestFirst ? messages.pop() : messages.shift();
+                if (!oldest) break;
+                forgetMessage(feed, oldest);
+                if (feed.newestFirst && window.dashboardActivityMotion) window.dashboardActivityMotion.remove(feed.element, oldest);
+                else oldest.remove();
+            }
         }
 
         if (shouldFollowNewest) {
@@ -493,9 +554,10 @@
         } else {
             feed.followNewest = false;
             if (feed.newestFirst && previousFirst?.isConnected) {
-                feed.element.scrollTop += previousFirst.getBoundingClientRect().top - previousFirstTop;
+                const offset = previousFirst.getBoundingClientRect().top - previousFirstTop;
+                if (offset) feed.element.scrollTop += offset;
             }
-            if (!row.hidden) feed.hasUnseenMessages = true;
+            if (!row.hidden && (!redemption?.row || redemption.row.hidden)) feed.hasUnseenMessages = true;
             updateJumpButton(feed);
         }
         if (feed.historyComplete && feed.element.dataset.activityNotify) {
@@ -557,6 +619,7 @@
     };
 
     document.querySelectorAll("[data-live-chat-feed]").forEach(element => {
+        const combinedChat = element.classList.contains("dashboard-chat-feed");
         const shell = makeElement("div", "live-chat-feed-shell");
         element.parentNode.insertBefore(shell, element);
         shell.appendChild(element);
@@ -569,6 +632,7 @@
             element,
             newestFirst: element.dataset.newestFirst === "true",
             seen: new Set(),
+            pendingRedemptions: combinedChat ? new Map() : null,
             maxMessages: Number(element.dataset.maxMessages || 100),
             hasUnseenMessages: false,
             followNewest: true,
@@ -598,26 +662,44 @@
         }
         const refreshFilters = () => {
             const followNewest = feed.followNewest;
-            const rows = [...element.querySelectorAll(".live-chat-message")];
-            const viewportTop = followNewest ? null : element.getBoundingClientRect().top;
-            const anchor = followNewest ? null : rows.find(row => !row.hidden && row.getBoundingClientRect().bottom > viewportTop);
-            const anchorTop = anchor?.getBoundingClientRect().top;
+            const rows = element.querySelectorAll(".live-chat-message");
+            let anchor, anchorTop;
+            if (!followNewest) {
+                const viewportTop = element.getBoundingClientRect().top;
+                for (const row of rows) {
+                    if (row.hidden) continue;
+                    const bounds = row.getBoundingClientRect();
+                    if (bounds.bottom <= viewportTop) continue;
+                    anchor = row;
+                    anchorTop = bounds.top;
+                    break;
+                }
+            }
+            const gigantified = feed.filters?.gigantified?.() ?? true;
+            const resizeEmotes = gigantified !== feed.gigantifiedEnabled;
+            feed.gigantifiedEnabled = gigantified;
             rows.forEach(row => {
-                row.hidden = row.dataset.localPreview !== 'true' && !feed.filters.allows({user: row.dataset.chatUser, type: row.dataset.chatType, origin: row.dataset.chatOrigin || 'local', channel: row.dataset.chatChannel || 'local', gigantified: row.dataset.chatGigantified === 'true'});
-                for (const emote of row.querySelectorAll?.('[data-gigantified-emote]') || []) {
-                    emote.classList.toggle('is-gigantified', feed.filters.gigantified?.() ?? true);
+                const hidden = !rowAllowed(feed, row);
+                if (row.hidden !== hidden) row.hidden = hidden;
+                if (resizeEmotes && row.dataset.chatGigantified === 'true') {
+                    for (const emote of row.querySelectorAll('[data-gigantified-emote]')) {
+                        emote.classList.toggle('is-gigantified', gigantified);
+                    }
                 }
             });
             feed.merger?.refresh();
             if (followNewest) scrollToNewest(feed);
-            else if (anchor && !anchor.hidden) element.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+            else if (anchor && !anchor.hidden) {
+                const offset = anchor.getBoundingClientRect().top - anchorTop;
+                if (offset) element.scrollTop += offset;
+            }
             updateJumpButton(feed);
         };
         feed.filters = element.dataset.mirrorChatPreferences !== undefined
             ? window.dashboardChatFilters?.attachMirror(refreshFilters)
             : window.dashboardChatFilters?.attach(element, refreshFilters);
-        feed.merger = element.classList.contains("dashboard-chat-feed") ? window.createChatMessageMerger?.({
-            allows: row => row.dataset.localPreview === 'true' || !feed.filters || feed.filters.allows({user: row.dataset.chatUser, type: row.dataset.chatType, origin: row.dataset.chatOrigin || 'local', channel: row.dataset.chatChannel || 'local', gigantified: row.dataset.chatGigantified === 'true'}),
+        feed.merger = combinedChat ? window.createChatMessageMerger?.({
+            allows: row => rowAllowed(feed, row),
             onChange: () => { if (feed.followNewest) scrollToNewest(feed); }
         }) : null;
         if (feed.merger) {
@@ -671,6 +753,28 @@
                 : "YouTube disconnected — " + (state.detail || "Waiting for a livestream.");
         }
         const source = new EventSource(element.dataset.streamUrl);
+        const clearStorageKey = combinedChat && element.dataset.channelId
+            ? `ratsboombot:chat-cleared-at:${element.dataset.channelId}` : null;
+        let localClearAt = null;
+        if (clearStorageKey) {
+            try {
+                const saved = Number(window.localStorage.getItem(clearStorageKey));
+                if (Number.isFinite(saved) && saved > 0) localClearAt = saved;
+            } catch (_) { /* Storage is optional. */ }
+        }
+        let receivingHistory = true;
+        source.addEventListener("open", () => { receivingHistory = true; });
+        source.addEventListener("history-complete", () => { receivingHistory = false; });
+
+        function clearRows(platform) {
+            element.querySelectorAll(platform === "both" ? ".live-chat-message" : ".live-chat-message.platform-twitch").forEach(row => {
+                forgetMessage(feed, row);
+                row.remove();
+            });
+            feed.followRowObserver?.disconnect();
+            feed.followRowObserver = null;
+            updateJumpButton(feed);
+        }
         source.addEventListener("youtube-status", event => {
             try {
                 const state = JSON.parse(event.data);
@@ -682,7 +786,19 @@
             source.close();
             element.replaceChildren(makeElement('p', 'live-chat-status', element.dataset.mirrorChatPreferences !== undefined ? 'This OBS dock URL has expired. Copy the current URL from Settings.' : 'Channel access ended. Return to My account.'));
         });
-        if (element.classList.contains("dashboard-chat-feed")) {
+        if (combinedChat) {
+            const clearLocalChat = () => {
+                localClearAt = Date.now();
+                if (clearStorageKey) {
+                    try { window.localStorage.setItem(clearStorageKey, String(localClearAt)); } catch (_) { /* Storage is optional. */ }
+                }
+                feed.hasUnseenMessages = false;
+                feed.followNewest = true;
+                clearRows("both");
+                scrollToNewest(feed);
+            };
+            document.addEventListener("dashboard-chat-clear-local", clearLocalChat);
+            window.addEventListener("beforeunload", () => document.removeEventListener("dashboard-chat-clear-local", clearLocalChat), {once: true});
             const removeTestNotices = attachTestNotices(feed);
             window.addEventListener("beforeunload", removeTestNotices, {once: true});
             let localErrorSequence = 0;
@@ -722,23 +838,18 @@
         source.addEventListener("chat-clear", event => {
             const {platform} = JSON.parse(event.data);
             if (!["twitch", "both"].includes(platform)) return;
-            element.querySelectorAll(platform === "both" ? ".live-chat-message" : ".live-chat-message.platform-twitch").forEach(row => {
-                feed.merger?.forget(row);
-                feed.seen.delete(row.dataset.messageId);
-                row.remove();
-            });
-            feed.followRowObserver?.disconnect();
-            feed.followRowObserver = null;
-            updateJumpButton(feed);
+            clearRows(platform);
         });
         source.onmessage = event => {
             try {
-                renderMessage(feed, JSON.parse(event.data));
+                const message = JSON.parse(event.data);
+                if (receivingHistory && localClearAt !== null && Date.parse(message?.timestamp) <= localClearAt) return;
+                renderMessage(feed, message);
             } catch (error) {
                 console.error("Unable to render live-chat message", error);
             }
         };
-        if (window.dashboardChatDebug && element.classList.contains("dashboard-chat-feed")) {
+        if (window.dashboardChatDebug && combinedChat) {
             const onTestMessage = event => renderMessage(feed, event.detail);
             document.addEventListener("dashboard-chat-test-message", onTestMessage);
             window.addEventListener("beforeunload", () => document.removeEventListener("dashboard-chat-test-message", onTestMessage), {once: true});

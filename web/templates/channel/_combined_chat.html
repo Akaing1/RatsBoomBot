@@ -82,6 +82,7 @@
         <div
                 class="live-chat-feed dashboard-chat-feed"
                 data-live-chat-feed
+                data-channel-id="{{ broadcaster.id }}"
                 data-stream-url="{{ channel_root }}/api/chat/stream?view=both"
                 {% if can_moderate %}data-moderation-url="{{ channel_root }}/api/chat/moderate"{% endif %}
             data-pinned-url="{{ channel_root }}/api/chat/pinned"

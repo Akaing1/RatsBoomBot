@@ -60,6 +60,7 @@
         ["announcepurple", "[message]", "Send a purple announcement."],
         ["ban", "<username> [reason]", "Permanently ban a user."],
         ["clear", "", "Clear the chat history."],
+        ["clearchat", "", "Clear chat on this dashboard only."],
         ["commercial", "<seconds>", "Run a commercial break."],
         ["emoteonly", "", "Enable emote-only chat."],
         ["emoteonlyoff", "", "Disable emote-only chat."],
@@ -356,6 +357,13 @@
         handleLocal(message) {
             if (!message.startsWith("/")) return false;
             const name = message.slice(1).toLowerCase();
+            if (name.split(/\s/, 1)[0] === "clearchat") {
+                if (name === "clearchat") {
+                    document.dispatchEvent(new Event("dashboard-chat-clear-local"));
+                    showStatus("Dashboard chat cleared.", "success", true);
+                } else showStatus("Use /clearchat without arguments.", "warning", true);
+                return true;
+            }
             const command = overlayCommands.find(command => command.name === name);
             if (!command) return false;
             if (!command.button || command.button.disabled) {

@@ -78,7 +78,8 @@ class RedeemEvents(commands.Component):
             services.live_chat.publish_redemption(
                 broadcaster_id=broadcaster_id, redemption_id=redemption_id, user_id=user_id,
                 username=username, reward_title=reward_title, user_input=user_input,
-                redeemed_at=redeemed_at, cost=get_nested_attr(payload, "reward", "cost")
+                redeemed_at=redeemed_at, cost=get_nested_attr(payload, "reward", "cost"),
+                reward_id=get_nested_attr(payload, "reward", "id") or getattr(payload, "reward_id", None),
             )
         except Exception:
             LOGGER.exception("[Live Chat] Failed to publish channel-point redemption.")
