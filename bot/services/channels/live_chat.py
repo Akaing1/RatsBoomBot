@@ -1158,6 +1158,7 @@ class LiveChatService:
             return
         action_key = str(getattr(payload, "action", None) or "moderation")
         action_labels = {
+            "vip": "VIP",
             "emoteonly": "Enabled emote-only mode", "emoteonlyoff": "Disabled emote-only mode",
             "followers": "Enabled followers-only mode", "followersoff": "Disabled followers-only mode",
             "uniquechat": "Enabled unique-chat mode", "uniquechatoff": "Disabled unique-chat mode",
@@ -1200,7 +1201,10 @@ class LiveChatService:
             user_id = getattr(user, "id", None)
             return label, str(login) if login else None, str(user_id) if user_id is not None else None
 
-        target = getattr(detail, "user", None) or detail
+        target = getattr(detail, "user", None)
+        # Some actions supply a PartialUser directly, whose user() method fetches the full profile.
+        if target is None or callable(target):
+            target = detail
         target_name, target_login, _ = user_summary(target)
         moderator_name, moderator_login, _ = user_summary(moderator)
         reason = getattr(detail, "reason", None)

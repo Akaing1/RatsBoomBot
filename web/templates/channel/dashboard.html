@@ -866,7 +866,8 @@
                 const main = document.createElement("div");
                 main.className = "activity-main";
                 const heading = document.createElement("strong");
-                heading.textContent = `${action.action}${action.target ? ` · ${action.target}` : ""}`;
+                const target = action.target || action.target_login;
+                heading.textContent = target ? `${action.action} · ${target}` : action.action;
                 const detail = document.createElement("span");
                 detail.textContent = `Performed by ${action.moderator}`;
                 main.appendChild(heading);

@@ -3,6 +3,30 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+test('moderation headings append the target after a dot for any targeted action', () => {
+    const template = fs.readFileSync('web/templates/channel/dashboard.html', 'utf8');
+    const script = template.slice(template.indexOf('        function renderModActions(actions)'),
+        template.indexOf('        async function reviewAutomod('));
+    const createElement = () => ({children: [], dataset: {}, appendChild(child) { this.children.push(child); }});
+    const content = {...createElement(), replaceChildren() { this.children.length = 0; }};
+    const render = vm.runInNewContext(`${script}\nrenderModActions`, {
+        document: {createElement}, modActionContent: content, moderationIcon: createElement, appendActivityTime() {},
+    });
+    render([
+        {action: 'VIP', target: 'Display Name (viewer)', target_login: 'viewer'},
+        {action: 'Unvip', target_login: 'viewer'},
+        {action: 'Mod', target: 'viewer'},
+        {action: 'Unmod', target: 'viewer'},
+        {action: 'Warn', target: 'another_viewer'},
+        {action: 'Clear'},
+    ]);
+    const headings = content.children[0].children.map(row => row.children[1].children[0].textContent);
+    assert.deepEqual(headings, [
+        'VIP · Display Name (viewer)', 'Unvip · viewer', 'Mod · viewer', 'Unmod · viewer',
+        'Warn · another_viewer', 'Clear',
+    ]);
+});
+
 test('stream event preview adds samples to the shared feed and retains them across polling', () => {
     const template = fs.readFileSync('web/templates/channel/dashboard.html', 'utf8');
     const preview = template.slice(template.indexOf('        function renderActivityWithSamples()'),

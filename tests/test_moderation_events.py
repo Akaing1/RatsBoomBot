@@ -7,6 +7,7 @@ import pytest
 from twitchio.models.eventsub_ import ChannelModerate
 
 from bot.component_loader import GLOBAL_COMPONENTS
+from bot.services.channels.live_chat import LiveChatService
 from bot.shared.events.moderation import ModerationEvents
 from config.settings import settings
 from bot.shared.pending_raids import remember_raid
@@ -139,6 +140,22 @@ async def test_actual_twitchio_raid_payload_accepts_empty_source_channel(source_
         await ModerationEvents(bot).event_mod_action(payload)
     assert bot._dashboard_pending_raids["1"]["login"] == "target"
     assert "Pending raid recorded" in caplog.text
+
+
+@pytest.mark.parametrize(("action", "label"), [("vip", "VIP"), ("unvip", "Unvip"), ("mod", "Mod"), ("unmod", "Unmod")])
+def test_role_change_targets_reach_dashboard_moderation(action, label):
+    live_chat = LiveChatService(None)
+    user = {"user_id": "2", "user_login": "viewer", "user_name": "Display Name"}
+    data = defaultdict(lambda: None, action=action, broadcaster_user_id="1",
+                       broadcaster_user_login="sender", broadcaster_user_name="Sender",
+                       moderator_user_id="1", moderator_user_login="sender", moderator_user_name="Sender")
+    data[action] = user
+    payload = ChannelModerate(data, http=None)
+    live_chat.record_mod_action(payload)
+    entry, = live_chat.get_moderation_activity("1")["mod_actions"]
+    assert entry["action"] == label
+    assert entry["target"] == "Display Name (viewer)"
+    assert entry["target_login"] == "viewer"
 
 
 @pytest.mark.asyncio
