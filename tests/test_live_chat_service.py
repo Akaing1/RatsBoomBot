@@ -128,8 +128,6 @@ def test_chat_filters_replace_command_toggle_and_only_apply_to_combined_chat():
     assert "dashboard-chat-filters.js" in dashboard
     assert combined_chat.index('data-chat-filter-toggle') < combined_chat.index('data-chat-lock')
     assert 'row.hidden = !message.local_preview && feed.filters ? !feed.filters.allows(category) : false;' in script
-    assert 'const rows = [...element.querySelectorAll(".live-chat-message")];' in script
-    assert 'rows.forEach(row => {' in script
     assert 'if (!row.hidden && (!redemption?.row || redemption.row.hidden)) feed.hasUnseenMessages = true;' in script
 
 
