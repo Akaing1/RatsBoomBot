@@ -106,7 +106,8 @@
         nextCount = Number.isInteger(parsed) && parsed >= 1 && parsed <= 10 ? parsed : 4;
         nextCountSelect.value = String(nextCount);
         nextCountLabel.textContent = String(nextCount);
-        highlightNext();
+        if (dragPreview) updateDragPreviewOrder();
+        else highlightNext();
     }
 
     try {
@@ -419,22 +420,20 @@
 
     function placeDragPlaceholder(clientY) {
         if (!dragPreview) return;
-        const {list, source, placeholder} = dragPreview;
-        const rows = [...list.querySelectorAll(".queue-list-item")].filter(item => item !== source);
+        const {list, placeholder, rows, position} = dragPreview;
         const relativeY = clientY - list.getBoundingClientRect().top;
         const index = rows.findIndex(item => relativeY < item.offsetTop + item.offsetHeight / 2);
         const destination = index < 0 ? rows.length : index;
-        const current = previewOrder(list, source, placeholder).indexOf(placeholder);
-        if (destination === current) {
-            updateDragPreviewOrder();
-            return;
-        }
-        const oldTops = new Map(rows.map(item => [item, item.getBoundingClientRect().top]));
+        if (destination === position) return;
+
+        const oldTops = reduceMotion.matches ? null : rows.map(item => item.getBoundingClientRect().top);
         list.insertBefore(placeholder, rows[destination] || null);
-        if (!reduceMotion.matches) {
-            rows.forEach(item => {
+        dragPreview.position = destination;
+        if (oldTops) {
+            const shifts = rows.map((item, index) => oldTops[index] - item.getBoundingClientRect().top);
+            rows.forEach((item, index) => {
                 if (typeof item.animate !== "function") return;
-                const shift = oldTops.get(item) - item.getBoundingClientRect().top;
+                const shift = shifts[index];
                 if (Math.abs(shift) < 1) return;
                 shiftAnimations.get(item)?.cancel();
                 shiftAnimations.set(item, item.animate(
@@ -450,19 +449,33 @@
         if (!dragPreview) return;
         dragPreview.x = clientX;
         dragPreview.y = clientY;
-        dragPreview.ghost.style.left = `${clientX - dragPreview.offsetX}px`;
-        dragPreview.ghost.style.top = `${clientY - dragPreview.offsetY}px`;
-        placeDragPlaceholder(clientY);
     }
 
     function scrollWhileDragging() {
         dragScrollFrame = null;
-        if (!dragPreview) return;
+        const preview = dragPreview;
+        if (!preview) return;
         const bounds = queueContent.getBoundingClientRect();
         const edge = 42;
-        const direction = dragPreview.y < bounds.top + edge ? -1 : dragPreview.y > bounds.bottom - edge ? 1 : 0;
+        const direction = preview.y < bounds.top + edge ? -1 : preview.y > bounds.bottom - edge ? 1 : 0;
         if (direction) queueContent.scrollTop += direction * 12;
-        placeDragPlaceholder(dragPreview.y);
+        const scrollTop = queueContent.scrollTop;
+        const pointerMoved = preview.y !== preview.renderedY;
+        const viewportMoved = scrollTop !== preview.scrollTop || bounds.top !== preview.viewportTop || bounds.width !== preview.viewportWidth;
+        if (pointerMoved || viewportMoved) {
+            placeDragPlaceholder(preview.y);
+            preview.scrollTop = scrollTop;
+            preview.viewportTop = bounds.top;
+            preview.viewportWidth = bounds.width;
+        }
+        if (preview.x !== preview.renderedX) {
+            preview.ghost.style.left = `${preview.x - preview.offsetX}px`;
+            preview.renderedX = preview.x;
+        }
+        if (pointerMoved) {
+            preview.ghost.style.top = `${preview.y - preview.offsetY}px`;
+            preview.renderedY = preview.y;
+        }
         dragScrollFrame = window.requestAnimationFrame(scrollWhileDragging);
     }
 
@@ -493,7 +506,13 @@
         source.style.display = "none";
         list.classList.add("is-reordering");
         draggingPosition = Number(source.dataset.position);
-        dragPreview = {source, list, placeholder, ghost, offsetX: clientX - rect.left, offsetY: clientY - rect.top, x: clientX, y: clientY};
+        const rows = [...list.querySelectorAll(".queue-list-item")].filter(item => item !== source);
+        dragPreview = {
+            source, list, placeholder, ghost, rows, position: draggingPosition - 1,
+            offsetX: clientX - rect.left, offsetY: clientY - rect.top,
+            x: clientX, y: clientY, renderedX: clientX, renderedY: clientY
+        };
+        updateDragPreviewOrder();
         placeDragPlaceholder(clientY);
         window.requestAnimationFrame(() => {
             if (ghost.isConnected && !ghost.classList.contains("is-dropping")) ghost.classList.add("is-lifted");
@@ -505,6 +524,7 @@
         if (dragScrollFrame !== null) window.cancelAnimationFrame(dragScrollFrame);
         dragScrollFrame = null;
         if (!dragPreview) return;
+        if (commit) placeDragPlaceholder(dragPreview.y);
         const {source, list, placeholder, ghost} = dragPreview;
         const originalPosition = draggingPosition;
         const newPosition = previewOrder(list, source, placeholder).indexOf(placeholder) + 1;
