@@ -232,10 +232,10 @@ button, input { font: inherit; }
 .dashboard-points-stat strong { flex: 0 0 auto; color: var(--text); font-size: inherit; }
 .dashboard-points-stat [data-points-lost-compact] { display: none; }
 @media (min-width: 769px) {
-    .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat { width: var(--points-stat-height); align-self: center; justify-content: center; padding-inline: 2px; }
+    .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat { width: max-content; min-width: var(--points-stat-height); align-self: center; justify-content: center; padding-inline: 4px; }
     .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat :is([data-points-lost-label], [data-dashboard-stat-value]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat [data-points-lost-compact] { display: block; }
-    .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat [data-points-lost-compact]::before { content: attr(data-points-lost-compact); }
+    .dashboard-page .app-shell.sidebar-collapsed .sidebar:not(.sidebar-hover-expanded) .dashboard-points-stat [data-points-lost-compact]::before { content: "PL: " attr(data-points-lost-compact); white-space: nowrap; }
 }
 .dashboard-ad-stat.ad-idle { border-color: rgba(34,197,94,.38); background: rgba(34,197,94,.11); }
 .dashboard-ad-stat.ad-scheduled { border-color: rgba(139,92,246,.3); background: rgba(139,92,246,.1); }
