@@ -54,17 +54,22 @@
         }, duration + 50);
     }
 
-    function animateRow(row, removing, delay = 0) {
+    function measureRow(row) {
         const height = row.getBoundingClientRect().height;
-        if (!height || reduced.matches) {
+        if (!height) return null;
+        const {paddingTop, paddingBottom} = window.getComputedStyle(row);
+        return {height, paddingTop, paddingBottom};
+    }
+
+    function animateRow(row, measurement, removing, delay = 0) {
+        if (!measurement) {
             if (removing) row.remove();
             return;
         }
-        const style = window.getComputedStyle(row);
         row.classList.remove("is-activity-appearing", "is-activity-removing");
-        row.style.setProperty("--activity-row-height", `${height}px`);
-        row.style.setProperty("--activity-padding-top", style.paddingTop);
-        row.style.setProperty("--activity-padding-bottom", style.paddingBottom);
+        row.style.setProperty("--activity-row-height", `${measurement.height}px`);
+        row.style.setProperty("--activity-padding-top", measurement.paddingTop);
+        row.style.setProperty("--activity-padding-bottom", measurement.paddingBottom);
         row.style.setProperty("--activity-motion-delay", `${delay}ms`);
         row.classList.add(removing ? "is-activity-removing" : "is-activity-appearing");
         if (!removing) highlight(row, delay);
@@ -104,11 +109,14 @@
         const list = container.querySelector(".activity-list") || container;
         const empty = removed.length ? container.querySelector(".compact-empty-state") : null;
         if (empty) empty.hidden = true;
-        removed.reverse().forEach(({row, next}, index) => {
+        removed.reverse();
+        for (const {row, next} of removed) {
             list.insertBefore(row, next?.parentElement === list ? next : null);
-            animateRow(row, true, Math.min(index * 45, 450));
-        });
-        added.forEach((row, index) => animateRow(row, false, Math.min(index * 45, 450)));
+        }
+        const exitMeasurements = removed.map(({row}) => measureRow(row));
+        const entryMeasurements = added.map(measureRow);
+        removed.forEach(({row}, index) => animateRow(row, exitMeasurements[index], true, Math.min(index * 45, 450)));
+        added.forEach((row, index) => animateRow(row, entryMeasurements[index], false, Math.min(index * 45, 450)));
         if (empty) window.setTimeout(() => { if (empty.isConnected) empty.hidden = false; }, 870);
         return added.length || removed.length ? 870 : 0;
     }
@@ -117,7 +125,7 @@
         if (!row || row.classList.contains("is-activity-removing")) return;
         const following = container.scrollTop <= 24;
         if (!visible(container) || reduced.matches) { row.remove(); return; }
-        animateRow(row, true);
+        animateRow(row, measureRow(row), true);
         preserveScroll(container, following, 420);
     }
 
