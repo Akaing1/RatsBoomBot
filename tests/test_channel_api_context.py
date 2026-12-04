@@ -49,3 +49,35 @@ def test_context_returns_existing_runtime_and_broadcaster():
     assert context.broadcaster is broadcaster
     assert context.runtime_bot is runtime
     assert context.services is runtime.services
+
+
+@pytest.mark.asyncio
+async def test_dashboard_activity_revalidation_sends_a_body_only_when_changed(monkeypatch):
+    broadcaster = NS(id='1')
+    runtime = NS(services=NS(broadcasters=NS(get_broadcasters=lambda: {'1': broadcaster})))
+    monkeypatch.setattr(dashboard, 'get_bot', lambda: runtime)
+    activity = {'all_events': [], 'mod_actions': [], 'automod': []}
+
+    async def get_activity(services, broadcaster_id, *, combined_only):
+        assert combined_only
+        return activity
+
+    monkeypatch.setattr(dashboard, 'get_redemption_dashboard_data', get_activity)
+
+    def poll(etag=None):
+        return dashboard.channel_redemption_activity(Request({
+            'type': 'http', 'query_string': b'view=activity', 'session': {CHANNEL_USER_ID_KEY: '1'},
+            'headers': [(b'if-none-match', etag.encode())] if etag else [],
+        }))
+
+    first = await poll()
+    assert first.status_code == 200
+    assert first.headers['cache-control'] == 'private, no-store'
+    unchanged = await poll(first.headers['etag'])
+    assert unchanged.status_code == 304
+    assert unchanged.body == b''
+    activity['all_events'].append({'kind': 'follow'})
+    updated = await poll(first.headers['etag'])
+    assert updated.status_code == 200
+    assert updated.headers['etag'] != first.headers['etag']
+    assert json.loads(updated.body)['all_events'] == [{'kind': 'follow'}]

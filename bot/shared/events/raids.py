@@ -92,6 +92,10 @@ class RaidEvents(commands.Component):
             )
             return
 
+        record_activity = getattr(getattr(services, "live_chat", None), "record_community_activity", None)
+        if record_activity:
+            record_activity(broadcaster_id, "raid", raider, viewer_count=viewer_count)
+
         try:
             await record_incoming_raid(services.db, broadcaster_id, raider_id)
         except Exception:

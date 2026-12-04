@@ -452,6 +452,8 @@
         return row;
     }
 
+    window.renderDashboardCommandRow = message => buildMessageRow({}, message, "li");
+
     function matchRedemption(feed, message) {
         if (!feed.pendingRedemptions || message.platform !== "twitch" || message.is_shared || message.deleted
             || !message.reward_id || !message.user_id) return null;
@@ -560,12 +562,6 @@
             if (!row.hidden && (!redemption?.row || redemption.row.hidden)) feed.hasUnseenMessages = true;
             updateJumpButton(feed);
         }
-        if (feed.historyComplete && feed.element.dataset.activityNotify) {
-            if (feed.newestFirst) window.dashboardActivityMotion?.enter(feed.element, row, shouldFollowNewest);
-            document.dispatchEvent(new CustomEvent("dashboard-activity-unread", {
-                detail: {activity: feed.element.dataset.activityNotify}
-            }));
-        }
     }
 
     function attachTestNotices(feed) {
@@ -637,7 +633,6 @@
             hasUnseenMessages: false,
             followNewest: true,
             followRowObserver: null,
-            historyComplete: false,
             moderationUrl: element.dataset.moderationUrl || "",
             pinnedUrl: element.dataset.pinnedUrl || "",
             csrfToken: element.dataset.csrfToken || "",
@@ -834,7 +829,6 @@
             if (youtubeState?.linked && !youtubeState.reauth_required)
                 showYoutubeStatus({...youtubeState, receiving: false, detail: "Connection to the bot lost; reconnecting automatically."});
         });
-        source.addEventListener("history-complete", () => { feed.historyComplete = true; });
         source.addEventListener("chat-clear", event => {
             const {platform} = JSON.parse(event.data);
             if (!["twitch", "both"].includes(platform)) return;

@@ -106,6 +106,10 @@
             text(element.querySelector('strong')?.textContent), text(element.querySelector('small')?.textContent)
         ].filter(Boolean).join('\n');
         if (element.matches('.chat-filter-row')) return text(element.textContent);
+        if (element.matches('[data-dashboard-points-lost]')) {
+            const value = text(element.querySelector('[data-dashboard-stat-value]')?.textContent);
+            if (value) return `Points lost to RatsBoomBot\n${value}`;
+        }
         if (element.matches(values)) return text(element.textContent);
         if (element.dataset.channelField) return text(element.textContent);
         if (element.dataset.dashboardStat !== undefined) {

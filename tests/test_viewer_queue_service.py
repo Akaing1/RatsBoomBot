@@ -111,7 +111,10 @@ async def test_queue_management_works_while_closed(tmp_path) -> None:
         swapped, _ = await service.swap("channel-1", 1, 3)
         moved, _ = await service.requeue("channel-1", 3, 1)
         found, viewers, _ = await service.next_viewers("channel-1")
-        removed, username, _ = await service.remove_position("channel-1", 1)
+        stale_removal, _, _ = await service.remove_position("channel-1", 1, expected_username="bob")
+        assert not stale_removal
+        assert service.list_queue("channel-1") == ["carol", "bob"]
+        removed, username, _ = await service.remove_position("channel-1", 1, expected_username="carol")
 
     assert swapped is True
     assert moved is True

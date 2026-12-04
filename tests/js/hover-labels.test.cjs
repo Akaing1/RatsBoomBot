@@ -217,12 +217,18 @@ test('hiding input hover labels does not manipulate the native suggestion popove
 });
 
 test('queued and points-lost summaries show their current values', () => {
-    const {Element, hover} = setup();
+    const {Element, hover, timers, tooltip} = setup();
     const queue = new Element('small', {'data-queue-count': ''}, '12 queued');
     hover(queue); assert.equal(queue.attributes.title, '12 queued');
     queue.textContent = '15 queued'; hover(queue); assert.equal(queue.attributes.title, '15 queued');
-    const points = new Element('div', {'data-dashboard-points-lost': ''}, 'Points lost 1,234');
-    hover(points); assert.equal(points.attributes.title, 'Points lost 1,234');
+    const points = new Element('div', {'data-dashboard-points-lost': ''}, 'Points Lost 1,234');
+    points.querySelector = selector => ({
+        '[data-points-lost-label]': {textContent: 'Points Lost'},
+        '[data-dashboard-stat-value]': {textContent: '1,234'},
+        '[data-points-lost-compact]': {textContent: '1.2k'}
+    })[selector];
+    hover(points); timers.at(-1).callback();
+    assert.equal(tooltip.textContent, 'Points lost to RatsBoomBot\n1,234');
 });
 
 test('filter row and checkbox share one tooltip containing only the filter name', () => {

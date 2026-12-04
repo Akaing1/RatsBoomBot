@@ -104,6 +104,29 @@ async def test_fresh_install_records_complete_history_and_repeat_is_noop(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_dashboard_can_open_database_after_analytics_migration(tmp_path, monkeypatch):
+    dashboard_migrations = tuple(m for m in MIGRATIONS if m.version <= 92)
+
+    async def analytics_schema(connection):
+        await connection.execute("CREATE TABLE stream_summaries (stream_id TEXT PRIMARY KEY)")
+        await connection.execute("ALTER TABLE broadcaster_settings ADD COLUMN post_stream_popups INTEGER NOT NULL DEFAULT 1")
+        await connection.execute("INSERT INTO stream_summaries VALUES ('completed-stream')")
+
+    async with asqlite.create_pool(str(tmp_path / "analytics-compatibility.db")) as db:
+        monkeypatch.setattr(migration_runner, "MIGRATIONS",
+                            dashboard_migrations + (Migration(93, "stream_summaries", analytics_schema),))
+        await migration_runner.run_migrations(db)
+        monkeypatch.setattr(migration_runner, "MIGRATIONS", dashboard_migrations)
+        await migration_runner.run_migrations(db)
+        async with db.acquire() as connection:
+            assert (await connection.fetchone("SELECT name FROM schema_migrations WHERE version = 93"))["name"] == "stream_summaries"
+            assert (await connection.fetchone("SELECT stream_id FROM stream_summaries"))["stream_id"] == "completed-stream"
+            await connection.execute("UPDATE schema_migrations SET name = 'unexpected_schema' WHERE version = 93")
+        with pytest.raises(ValueError, match="Database migration 93 is unknown"):
+            await migration_runner.run_migrations(db)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('legacy_follower_index', [False, True])
 async def test_upgrade_from_release_or_earlier_followers_branch(tmp_path, monkeypatch, legacy_follower_index):
     current = migration_runner.MIGRATIONS

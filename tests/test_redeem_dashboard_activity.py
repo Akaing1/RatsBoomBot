@@ -35,6 +35,23 @@ async def test_reward_icons_use_custom_or_default_images_and_share_cached_lookup
 
 
 @pytest.mark.asyncio
+async def test_checkins_without_configured_titles_skip_reward_icon_lookup(tmp_path, monkeypatch):
+    request = AsyncMock()
+    async with asqlite.create_pool(str(tmp_path / "checkins.db")) as db:
+        service = RedeemService(SimpleNamespace(_http=SimpleNamespace(request_json=request)), db, None)
+        await service.setup()
+        monkeypatch.setattr(service, "get_redeem_config", lambda channel: None)
+        async with db.acquire() as connection:
+            await connection.execute("""
+                INSERT INTO redeem_claims (broadcaster_id, user_id, username, redeem_type, stream_id)
+                VALUES ('1', '2', 'viewer', 'daily', 'stream')
+            """)
+        result = await service.get_dashboard_activity(broadcaster_id="1")
+    assert result["checkins"][0]["username"] == "viewer"
+    request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_dashboard_activity_separates_checkins_and_other_redeems(tmp_path, monkeypatch) -> None:
     database_path = tmp_path / "redeem-activity.db"
 

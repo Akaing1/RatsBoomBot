@@ -75,6 +75,7 @@ async def test_overview_moderator_role_shows_feeds_and_hides_owner_controls(env)
     await set_grant(db,'1','2','Streamer','Alice','edit')
     page = await client.get('/me/mod/1')
     assert page.status_code == 200
+    bot.services.broadcasters.refresh_live_statuses.assert_awaited_once_with(broadcaster_id='1')
     assert page.headers['cache-control'] == 'no-store'
     for text in ['Combined Chat','Mod actions','Redeems','AutoMod','data-stream-player','data-stream-url="/me/mod/1/api/chat/stream']:
         assert text in page.text
@@ -353,16 +354,23 @@ async def test_navigation_authorization_and_reauthorization_requirements(env, mo
 async def test_ads_are_super_only_and_audience_metrics_stay_private(env, monkeypatch):
     client, session, db, bot = env
     stats = [{'key': key, 'label': key, 'display_value': '42'} for key in ('viewers','followers','subscribers','points_lost')]
-    monkeypatch.setattr(owner, 'get_dashboard_header_stats', AsyncMock(return_value=stats))
+    audience_stats = AsyncMock(return_value=stats)
+    monkeypatch.setattr(owner, 'get_dashboard_header_stats', audience_stats)
+    ad_status = owner.get_ad_status
+    bot.services.points.get_gambling_loss_total.return_value = 2500
     for role in ('edit', 'super'):
         await set_grant(db, '1', '2', 'Streamer', 'Alice', role)
+        ad_status.reset_mock()
         page = (await client.get('/me/mod/1')).text
+        assert ad_status.await_count == (1 if role == 'super' else 0)
         assert 'data-dashboard-stat=' not in page
         assert 'data-dashboard-points-lost>' in page
         assert 'class="mod-predictions' not in page
         assert ('data-ad-panel ' in page) == (role == 'super')
         response = await client.get('/me/mod/1/api/dashboard-stats')
-        assert [s['key'] for s in response.json()['stats']] == ['points_lost']
+        assert response.json()['stats'] == [
+            {'key': 'points_lost', 'label': 'Points Lost', 'value': 2500, 'display_value': '2,500'},
+        ]
         if role != 'super':
             assert (await client.get('/me/mod/1/api/ad-status')).status_code == 403
             assert (await client.post('/me/mod/1/api/ads/action', data={'csrf_token':'secret', 'action':'run-90'})).status_code == 403
@@ -373,8 +381,10 @@ async def test_ads_are_super_only_and_audience_metrics_stay_private(env, monkeyp
             bot.create_partialuser.return_value = user
             assert (await client.post('/me/mod/1/api/ads/action', data={'csrf_token':'secret', 'action':'run-90'})).status_code == 200
             user.start_commercial.assert_awaited_once_with(length=90)
+    audience_stats.assert_not_called()
     session['channel_user_id'] = '1'
     assert len((await client.get('/channel/api/dashboard-stats')).json()['stats']) == 4
+    audience_stats.assert_awaited_once()
 
 
 @pytest.mark.asyncio
