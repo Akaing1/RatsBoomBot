@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 
 START = datetime(2026, 12, 11, tzinfo=UTC)
 END = datetime(2027, 1, 1, tzinfo=UTC)
-MAX_HP = 1_000_000
-MILESTONE_DAMAGE = 200_000
+MAX_HP = 500_000
+MILESTONE_DAMAGE = MAX_HP // 5
 
 
 def milestones(hp: int) -> int:
