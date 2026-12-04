@@ -33,7 +33,7 @@ from web.channel.chat_commands import chat_command_catalog
 from web.admin.auth import get_csrf_token, validate_csrf_token
 from web.channel.auth import CHANNEL_USER_ID_KEY, logout_channel_user, current_channel_id, settings_actor
 from web.channel.api_context import resolve_channel_api_context
-from web.shared.common import templates
+from web.shared.common import can_customize_channel, templates
 from web.shared.category_relevance import low_relevance_category_ids
 from web.shared.raid_suggestions import get_suggested_streamers
 from web.shared.raid_directory import get_sorted_directory
@@ -254,6 +254,11 @@ async def execute_twitch_slash_command(runtime_bot, broadcaster_id: str, message
     return f"/{command} completed."
 
 
+def dashboard_points_lost_stat(points_lost: int) -> dict[str, object]:
+    value = int(points_lost or 0)
+    return {"key": "points_lost", "label": "Points Lost", "value": value, "display_value": f"{value:,}"}
+
+
 async def get_dashboard_header_stats(runtime_bot, broadcaster, *, refresh_viewers: bool = False, points_lost: int = 0) -> list[dict[str, object]]:
     broadcaster_id = str(broadcaster.id)
     user = runtime_bot.create_partialuser(broadcaster_id)
@@ -302,7 +307,6 @@ async def get_dashboard_header_stats(runtime_bot, broadcaster, *, refresh_viewer
         ("viewers", "Viewers", viewers),
         ("followers", "Followers", followers),
         ("subscribers", "Subs", subscribers, subscriber_display),
-        ("points_lost", "Points Lost", int(points_lost or 0))
     )
     return [
         {
@@ -312,7 +316,7 @@ async def get_dashboard_header_stats(runtime_bot, broadcaster, *, refresh_viewer
             "display_value": item[3] if len(item) > 3 else (f"{item[2]:,}" if item[2] is not None else "—")
         }
         for item in values
-    ]
+    ] + [dashboard_points_lost_stat(points_lost)]
 
 
 async def get_twitch_channel_metadata(runtime_bot, broadcaster_id: str) -> dict[str, str]:
@@ -613,9 +617,10 @@ async def channel_dashboard_stats(request: Request):
     broadcaster = context.broadcaster
 
     points_lost = await runtime_bot.services.points.get_gambling_loss_total(broadcaster_id)
-    stats = await get_dashboard_header_stats(runtime_bot, broadcaster, refresh_viewers=True, points_lost=points_lost)
     if getattr(request.state, "channel_access", None):
-        stats = [stat for stat in stats if stat["key"] == "points_lost"]
+        stats = [dashboard_points_lost_stat(points_lost)]
+    else:
+        stats = await get_dashboard_header_stats(runtime_bot, broadcaster, refresh_viewers=True, points_lost=points_lost)
     started_at = getattr(broadcaster, "stream_started_at", None)
     return JSONResponse({
         "stats": stats,
@@ -2482,7 +2487,7 @@ async def render_channel_dashboard(request: Request, *, stream_together_page: bo
 
     ensure_user_search_names(runtime_bot, broadcaster_id)
 
-    await broadcaster_service.refresh_live_statuses()
+    await broadcaster_service.refresh_live_statuses(broadcaster_id=str(broadcaster_id))
     clear_stale_chat_on_refresh(services.live_chat, broadcaster)
 
     channel_settings = await services.broadcaster_settings.get_settings(broadcaster_id)
@@ -2491,13 +2496,21 @@ async def render_channel_dashboard(request: Request, *, stream_together_page: bo
     gambling_loss_total = await services.points.get_gambling_loss_total(broadcaster_id)
     raid_enabled = services.features.is_enabled(broadcaster_id, FeatureName.RAID_BOSSES)
     raid_metrics = await services.raid_bosses.get_dashboard_metrics(broadcaster_id) if raid_enabled else None
-    ad_status = await get_ad_status(broadcaster, runtime_bot.create_partialuser(str(broadcaster_id)))
-    dashboard_header_stats = await get_dashboard_header_stats(runtime_bot, broadcaster, points_lost=gambling_loss_total)
-    if getattr(request.state, "channel_access", None):
-        dashboard_header_stats = [stat for stat in dashboard_header_stats if stat["key"] == "points_lost"]
-    twitch_channel_metadata = await get_twitch_channel_metadata(runtime_bot, broadcaster_id)
+    channel_access = getattr(request.state, "channel_access", None)
+    async with asyncio.TaskGroup() as tasks:
+        metadata_task = tasks.create_task(get_twitch_channel_metadata(runtime_bot, broadcaster_id))
+        setup_task = tasks.create_task(get_setup(get_db(), str(broadcaster_id)))
+        ad_task = None
+        if can_customize_channel(channel_access):
+            ad_task = tasks.create_task(get_ad_status(broadcaster, runtime_bot.create_partialuser(str(broadcaster_id))))
+        stats_task = None
+        if not channel_access:
+            stats_task = tasks.create_task(get_dashboard_header_stats(runtime_bot, broadcaster, points_lost=gambling_loss_total))
 
-    setup_progress = await get_setup(get_db(), str(broadcaster_id))
+    ad_status = ad_task.result() if ad_task else None
+    dashboard_header_stats = stats_task.result() if stats_task else [dashboard_points_lost_stat(gambling_loss_total)]
+    twitch_channel_metadata = metadata_task.result()
+    setup_progress = setup_task.result()
     setup_tour = await tour_context(request, str(broadcaster_id), runtime_bot, setup_progress)
 
     return templates.TemplateResponse(
