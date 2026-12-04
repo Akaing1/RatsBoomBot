@@ -738,14 +738,22 @@
         youtubeStatus.hidden = true;
         shell.parentNode.insertBefore(youtubeStatus, shell);
         let youtubeState = null;
+        let youtubeNoticeTimer;
         function showYoutubeStatus(state) {
+            const alreadyConnected = youtubeState?.receiving && !youtubeState.reauth_required && youtubeState.linked;
             youtubeState = state;
+            const connected = state.linked && state.receiving && !state.reauth_required;
+            if (connected && alreadyConnected) return;
+            clearTimeout(youtubeNoticeTimer);
             youtubeStatus.hidden = !state.linked && !state.reauth_required;
-            youtubeStatus.className = "chat-send-status " + (state.receiving ? "success" : "error");
+            youtubeStatus.className = "chat-send-status youtube-chat-status " + (connected ? "success" : "error");
             youtubeStatus.textContent = state.reauth_required
                 ? "YouTube disconnected — the channel owner needs to reauthorize YouTube in the dashboard."
                 : state.receiving ? "YouTube connected"
                 : "YouTube disconnected — " + (state.detail || "Waiting for a livestream.");
+            if (connected) {
+                youtubeNoticeTimer = setTimeout(() => { youtubeStatus.hidden = true; }, 2500);
+            }
         }
         const source = new EventSource(element.dataset.streamUrl);
         const clearStorageKey = combinedChat && element.dataset.channelId
