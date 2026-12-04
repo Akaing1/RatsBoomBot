@@ -146,6 +146,9 @@ class CommunityMessages:
     gifted_subscription: str | None = None
 
 
+DEFAULT_OUTGOING_RAID_MESSAGE = "{username} raid!"
+
+
 @dataclass(frozen=True)
 class RaidMessages:
     incoming: str | None = None
