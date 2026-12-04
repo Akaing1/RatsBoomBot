@@ -351,9 +351,11 @@ class ViewerQueueService:
         LOGGER.info("[Viewer Queue] Moved %s from position %d to %d in broadcaster %s.", username, current_position, new_position, broadcaster_id, extra={"broadcaster_id": broadcaster_id})
         return True, f"Moved {self._member_label(state, username)} to position {new_position}."
 
-    async def remove_position(self, broadcaster_id: str, position: int) -> tuple[bool, str | None, str]:
+    async def remove_position(self, broadcaster_id: str, position: int, *, expected_username: str | None = None) -> tuple[bool, str | None, str]:
         broadcaster_id = str(broadcaster_id)
         state = self._get_queue_state(broadcaster_id)
+        if expected_username and (not 1 <= position <= len(state.queue) or state.queue[position - 1] != expected_username):
+            return False, None, "The queue changed. Confirm the viewer again."
 
         if position < 1:
             LOGGER.debug(

@@ -55,6 +55,7 @@ from .v079_dashboard_activity import migrate as migrate_079
 from .v082_custom_counters import migrate as migrate_082
 from .v085_last_streamed_together import migrate as migrate_085
 from .v091_raid_favorites import migrate as migrate_091
+from .v092_dashboard_activity_indexes import migrate as migrate_092
 from .v081_custom_commands import migrate as migrate_081
 
 MIGRATIONS = (
@@ -105,4 +106,5 @@ MIGRATIONS = (
     Migration(85, "last_streamed_together", migrate_085),
     Migration(90, "recap_daily", migrate_090),
     Migration(91, "raid_favorites", migrate_091),
+    Migration(92, "dashboard_activity_indexes", migrate_092),
 )

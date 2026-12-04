@@ -3,7 +3,11 @@
     if (!panel) return;
     const dashboard = panel.closest("[data-dashboard-carousel]");
     if (panel.dataset.readOnly === 'true') {
+        const queueCount = panel.querySelector('[data-queue-count]');
+        const queueState = panel.querySelector('.queue-state-current');
+        const queueContent = document.getElementById('viewer-queue-content');
         let refreshing = false;
+        let lastSignature = null;
         async function refreshReadOnly() {
             if (refreshing || document.hidden || dashboard?.hidden) return;
             refreshing = true;
@@ -12,8 +16,10 @@
                 if (!response.ok) return;
                 const data = await response.json();
                 if (dashboard?.hidden) return;
-                panel.querySelector('[data-queue-count]').textContent = `${data.users.length} queued`;
-                panel.querySelector('.queue-state-current').textContent = data.open ? 'Open' : 'Closed';
+                const signature = JSON.stringify([data.open, data.users]);
+                if (signature === lastSignature) return;
+                queueCount.textContent = `${data.users.length} queued`;
+                queueState.textContent = data.open ? 'Open' : 'Closed';
                 const list = document.createElement('ol'); list.className = 'queue-list';
                 data.users.forEach((user, i) => {
                     const row = document.createElement('li'); row.className = 'queue-list-item';
@@ -22,7 +28,8 @@
                     row.append(position, label); list.append(row);
                 });
                 if (!data.users.length) { const empty = document.createElement('p'); empty.textContent = 'The queue is empty'; list.append(empty); }
-                document.getElementById('viewer-queue-content').replaceChildren(list);
+                queueContent.replaceChildren(list);
+                lastSignature = signature;
             } catch { /* Keep the last confirmed queue during a network interruption. */ }
             finally { refreshing = false; }
         }
@@ -36,6 +43,8 @@
     const csrfToken = panel.dataset.csrfToken;
     const queueContent = document.getElementById("viewer-queue-content");
     const stateButton = panel.querySelector("[data-queue-toggle]");
+    const currentStateLabel = stateButton.querySelector(".queue-state-current");
+    const alternateStateLabel = stateButton.querySelector(".queue-state-alternate");
     const count = panel.querySelector("[data-queue-count]");
     const status = panel.querySelector("[data-queue-action-status]");
     const commandsWarning = panel.querySelector("[data-queue-commands-warning]");
@@ -75,8 +84,9 @@
             return item.offsetTop + position.offsetTop + position.offsetHeight / 2;
         };
         const top = center(order[0]);
+        const height = last === order[0] ? 0 : Math.max(0, center(last) - top);
         list.style.setProperty("--queue-line-top", `${top}px`);
-        list.style.setProperty("--queue-line-height", `${Math.max(0, center(last) - top)}px`);
+        list.style.setProperty("--queue-line-height", `${height}px`);
     }
 
     function highlightNext() {
@@ -96,7 +106,8 @@
         nextCount = Number.isInteger(parsed) && parsed >= 1 && parsed <= 10 ? parsed : 4;
         nextCountSelect.value = String(nextCount);
         nextCountLabel.textContent = String(nextCount);
-        highlightNext();
+        if (dragPreview) updateDragPreviewOrder();
+        else highlightNext();
     }
 
     try {
@@ -119,17 +130,18 @@
         statusFadeTimer = window.setTimeout(() => status.classList.add("is-fading"), 3000);
     }
 
-    function actionButton(symbol, label, action, position, dangerous = false, iconClass = "") {
+    function actionButton(symbol, label, action, position, username = "") {
         const button = document.createElement("button");
         button.type = "button";
+        const dangerous = action === "remove";
         button.className = `queue-item-action${dangerous ? " danger" : ""}`;
         button.dataset.queueItemAction = action;
-        if (iconClass) button.classList.add(iconClass);
+        if (dangerous) button.dataset.userRowRemove = "";
         if (typeof symbol === "string") button.textContent = symbol;
         else button.appendChild(symbol);
         button.title = label;
         button.setAttribute("aria-label", label);
-        button.addEventListener("click", () => runAction(action, position));
+        button.addEventListener("click", () => runAction(action, position, 0, username));
         return button;
     }
 
@@ -158,14 +170,20 @@
     }
 
     function updateState(data) {
-        if (commandsWarning && typeof data.commands_enabled === 'boolean') commandsWarning.hidden = data.commands_enabled;
+        if (commandsWarning && typeof data.commands_enabled === 'boolean' && commandsWarning.hidden !== data.commands_enabled) {
+            commandsWarning.hidden = data.commands_enabled;
+        }
         const isOpen = Boolean(data.open);
         const users = Array.isArray(data.users) ? data.users : [];
-        stateButton.dataset.open = String(isOpen);
-        stateButton.classList.toggle("live", isOpen);
-        stateButton.querySelector(".queue-state-current").textContent = isOpen ? "Open" : "Closed";
-        stateButton.querySelector(".queue-state-alternate").textContent = isOpen ? "Close" : "Open";
-        count.textContent = `${users.length} queued`;
+        const openValue = String(isOpen);
+        if (stateButton.dataset.open !== openValue) {
+            stateButton.dataset.open = openValue;
+            stateButton.classList.toggle("live", isOpen);
+            currentStateLabel.textContent = isOpen ? "Open" : "Closed";
+            alternateStateLabel.textContent = isOpen ? "Close" : "Open";
+        }
+        const countLabel = `${users.length} queued`;
+        if (count.textContent !== countLabel) count.textContent = countLabel;
         return users;
     }
 
@@ -252,7 +270,7 @@
             actions.className = "queue-item-actions";
             if (index > 0) actions.appendChild(actionButton(moveIcon("top"), `Move ${username} to top`, "top", position));
             if (index < users.length - 1) actions.appendChild(actionButton(moveIcon("bottom"), `Move ${username} to bottom`, "bottom", position));
-            actions.appendChild(actionButton("🗑", `Remove ${username}`, "remove", position, true));
+            actions.appendChild(actionButton("🗑", `Remove ${username}`, "remove", position, username));
             item.append(positionLabel, usernameLabel, grabIndicator(), actions);
             nextList.appendChild(item);
             if (!previousNames.has(username)) addedRows.push(item);
@@ -292,7 +310,7 @@
         }
     }
 
-    async function runAction(action, position = 0, newPosition = 0) {
+    async function runAction(action, position = 0, newPosition = 0, username = "") {
         if (requestInProgress || queueAnimating) return;
         if (action === "clear" && !window.confirm(simulationActive ? "Clear the test viewer queue?" : "Clear the entire viewer queue?")) return;
         const expectedUsers = action === "next"
@@ -327,6 +345,7 @@
             data.set("count", String(nextCount));
             data.set("expected_users", expectedUsers.join(","));
         }
+        if (action === "remove") data.set("expected_users", username);
         let stalePreview = false;
         let failedReorder = false;
         try {
@@ -401,22 +420,20 @@
 
     function placeDragPlaceholder(clientY) {
         if (!dragPreview) return;
-        const {list, source, placeholder} = dragPreview;
-        const rows = [...list.querySelectorAll(".queue-list-item")].filter(item => item !== source);
+        const {list, placeholder, rows, position} = dragPreview;
         const relativeY = clientY - list.getBoundingClientRect().top;
         const index = rows.findIndex(item => relativeY < item.offsetTop + item.offsetHeight / 2);
         const destination = index < 0 ? rows.length : index;
-        const current = previewOrder(list, source, placeholder).indexOf(placeholder);
-        if (destination === current) {
-            updateDragPreviewOrder();
-            return;
-        }
-        const oldTops = new Map(rows.map(item => [item, item.getBoundingClientRect().top]));
+        if (destination === position) return;
+
+        const oldTops = reduceMotion.matches ? null : rows.map(item => item.getBoundingClientRect().top);
         list.insertBefore(placeholder, rows[destination] || null);
-        if (!reduceMotion.matches) {
-            rows.forEach(item => {
+        dragPreview.position = destination;
+        if (oldTops) {
+            const shifts = rows.map((item, index) => oldTops[index] - item.getBoundingClientRect().top);
+            rows.forEach((item, index) => {
                 if (typeof item.animate !== "function") return;
-                const shift = oldTops.get(item) - item.getBoundingClientRect().top;
+                const shift = shifts[index];
                 if (Math.abs(shift) < 1) return;
                 shiftAnimations.get(item)?.cancel();
                 shiftAnimations.set(item, item.animate(
@@ -432,19 +449,33 @@
         if (!dragPreview) return;
         dragPreview.x = clientX;
         dragPreview.y = clientY;
-        dragPreview.ghost.style.left = `${clientX - dragPreview.offsetX}px`;
-        dragPreview.ghost.style.top = `${clientY - dragPreview.offsetY}px`;
-        placeDragPlaceholder(clientY);
     }
 
     function scrollWhileDragging() {
         dragScrollFrame = null;
-        if (!dragPreview) return;
+        const preview = dragPreview;
+        if (!preview) return;
         const bounds = queueContent.getBoundingClientRect();
         const edge = 42;
-        const direction = dragPreview.y < bounds.top + edge ? -1 : dragPreview.y > bounds.bottom - edge ? 1 : 0;
+        const direction = preview.y < bounds.top + edge ? -1 : preview.y > bounds.bottom - edge ? 1 : 0;
         if (direction) queueContent.scrollTop += direction * 12;
-        placeDragPlaceholder(dragPreview.y);
+        const scrollTop = queueContent.scrollTop;
+        const pointerMoved = preview.y !== preview.renderedY;
+        const viewportMoved = scrollTop !== preview.scrollTop || bounds.top !== preview.viewportTop || bounds.width !== preview.viewportWidth;
+        if (pointerMoved || viewportMoved) {
+            placeDragPlaceholder(preview.y);
+            preview.scrollTop = scrollTop;
+            preview.viewportTop = bounds.top;
+            preview.viewportWidth = bounds.width;
+        }
+        if (preview.x !== preview.renderedX) {
+            preview.ghost.style.left = `${preview.x - preview.offsetX}px`;
+            preview.renderedX = preview.x;
+        }
+        if (pointerMoved) {
+            preview.ghost.style.top = `${preview.y - preview.offsetY}px`;
+            preview.renderedY = preview.y;
+        }
         dragScrollFrame = window.requestAnimationFrame(scrollWhileDragging);
     }
 
@@ -475,7 +506,13 @@
         source.style.display = "none";
         list.classList.add("is-reordering");
         draggingPosition = Number(source.dataset.position);
-        dragPreview = {source, list, placeholder, ghost, offsetX: clientX - rect.left, offsetY: clientY - rect.top, x: clientX, y: clientY};
+        const rows = [...list.querySelectorAll(".queue-list-item")].filter(item => item !== source);
+        dragPreview = {
+            source, list, placeholder, ghost, rows, position: draggingPosition - 1,
+            offsetX: clientX - rect.left, offsetY: clientY - rect.top,
+            x: clientX, y: clientY, renderedX: clientX, renderedY: clientY
+        };
+        updateDragPreviewOrder();
         placeDragPlaceholder(clientY);
         window.requestAnimationFrame(() => {
             if (ghost.isConnected && !ghost.classList.contains("is-dropping")) ghost.classList.add("is-lifted");
@@ -487,6 +524,7 @@
         if (dragScrollFrame !== null) window.cancelAnimationFrame(dragScrollFrame);
         dragScrollFrame = null;
         if (!dragPreview) return;
+        if (commit) placeDragPlaceholder(dragPreview.y);
         const {source, list, placeholder, ghost} = dragPreview;
         const originalPosition = draggingPosition;
         const newPosition = previewOrder(list, source, placeholder).indexOf(placeholder) + 1;

@@ -224,6 +224,9 @@ class CommunityEvents(commands.Component):
                 "[Events] Follow event received before services were initialized."
             )
         else:
+            record_activity = getattr(getattr(services, "live_chat", None), "record_community_activity", None)
+            if record_activity:
+                record_activity(broadcaster_id, "follow", payload.user, occurred_at=getattr(payload, "followed_at", None))
             services.stream_logs.write(broadcaster_id, "FOLLOW", f"{username} followed the channel.")
 
         if not self.community_response_enabled(broadcaster_id, FeatureName.FOLLOW_RESPONSES):

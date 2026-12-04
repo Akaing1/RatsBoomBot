@@ -1,6 +1,16 @@
 from html.parser import HTMLParser
 from pathlib import Path
 
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+
+def render_owner_actions(template: str) -> str:
+    imports = "\n".join(line for line in template.splitlines() if line.startswith("{% from "))
+    start = template.index('<section class="dashboard-actions-panel"')
+    end = template.index("</section>", start) + len("</section>")
+    environment = Environment(loader=FileSystemLoader("web/templates"), undefined=StrictUndefined)
+    return environment.from_string(imports + "\n" + template[start:end]).render(moderator_mode=False)
+
 
 class PlaceholderParser(HTMLParser):
     def __init__(self):
@@ -19,6 +29,7 @@ class PlaceholderParser(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag in {"button", "a"} and self.current is not None:
+            self.current["text"] = self.current["text"].strip()
             self.buttons.append(self.current)
             self.current = None
 
@@ -26,8 +37,7 @@ class PlaceholderParser(HTMLParser):
 def test_seven_dashboard_actions_are_ordered_and_available_overlays_are_enabled():
     parser = PlaceholderParser()
     template = Path("web/templates/channel/dashboard.html").read_text(encoding="utf-8")
-    owner_actions = template.split('class="dashboard-actions-panel"', 1)[1].split("{% else %}", 1)[0]
-    parser.feed(owner_actions)
+    parser.feed(render_owner_actions(template))
     assert [button["text"] for button in parser.buttons] == [
         "Polls", "Predictions", "Raid browser", "Stream Together", "Shouts", "Whispers", "Points redeems"]
     for button in parser.buttons:
@@ -105,10 +115,9 @@ def test_actions_are_compact_without_a_surrounding_panel():
     assert "padding: 8px" in button
     assert 'class="dashboard-lower-panels"' in template
     assert template.index('class="dashboard-activity-grid"') < template.index('class="dashboard-actions-panel"') < template.index('class="channel-dashboard-side viewer-queue-column"')
-    actions = template.split('class="dashboard-actions-panel"', 1)[1].split('</section>', 1)[0]
-    assert actions.split('{% else %}', 1)[0].count('<svg viewBox="0 0 24 24" aria-hidden="true">') == 7
-    assert actions.split('{% else %}', 1)[0].count('<span class="sr-only">') == 7
+    actions = render_owner_actions(template)
+    assert actions.count('<svg viewBox="0 0 24 24" aria-hidden="true">') == 7
+    assert actions.count('<span class="sr-only">') == 7
     parser = PlaceholderParser()
     parser.feed(actions)
-    # The section opening was removed, but every icon button retains its name.
     assert all(button["attrs"].get("aria-label") for button in parser.buttons)

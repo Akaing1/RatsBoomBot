@@ -54,3 +54,50 @@ test('user-row removals require the sliding X and cancel on outside click or Esc
         assert.equal(await remove.textContent(), 'Remove');
     } finally { await browser.close(); }
 });
+
+test('viewer queue removals confirm inline and send the viewer identity', {skip}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        const page = await browser.newPage({reducedMotion: 'reduce'});
+        await page.setContent(`<section data-viewer-queue-panel data-channel-id="test" data-state-url="/state" data-action-url="/action">
+            <button data-queue-toggle data-open="true"><span class="queue-state-current"></span><span class="queue-state-alternate"></span></button>
+            <span data-queue-count></span><span data-queue-action-status></span>
+            <span class="queue-next-picker"><select data-queue-next-select><option>4</option></select></span><span data-queue-next-count></span>
+            <div id="viewer-queue-content"></div></section>`);
+        await page.addStyleTag({path: 'web/static/css/style.css'});
+        await page.evaluate(() => {
+            window.actions = [];
+            let users = [{username: 'alice', label: 'Alice'}, {username: 'bob', label: 'Bob'}];
+            window.fetch = async (url, options) => {
+                if (url === '/action') {
+                    const action = Object.fromEntries(options.body);
+                    actions.push(action);
+                    users = users.filter(member => member.username !== action.expected_users);
+                }
+                return {ok: true, status: 200, json: async () => ({open: true, users, size: users.length})};
+            };
+        });
+        await page.addScriptTag({path: 'web/static/js/user-row-confirmation.js'});
+        await page.addScriptTag({path: 'web/static/js/dashboard-viewer-queue.js'});
+        const row = page.locator('.queue-list-item[data-username="alice"]');
+        const remove = row.getByRole('button', {name: 'Remove alice'});
+        await row.hover();
+        await remove.click();
+        assert.deepEqual(await page.evaluate(() => actions), []);
+        const bounds = await row.boundingBox();
+        const bubble = await row.locator('.queue-position').boundingBox();
+        const confirm = row.getByRole('button', {name: 'Confirm removal'});
+        const button = await confirm.boundingBox();
+        assert.ok(Math.abs((bubble.x - bounds.x) - (bounds.x + bounds.width - button.x - button.width)) < 1);
+        await page.keyboard.press('Escape');
+        assert.equal(await remove.getAttribute('aria-expanded'), 'false');
+        await remove.click();
+        await confirm.click();
+        await row.waitFor({state: 'detached'});
+        const [action] = await page.evaluate(() => actions);
+        assert.equal(action.action, 'remove');
+        assert.equal(action.position, '1');
+        assert.equal(action.expected_users, 'alice');
+        assert.equal(await page.locator('.queue-list-item[data-username="bob"]').count(), 1);
+    } finally { await browser.close(); }
+});

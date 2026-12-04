@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -1873,8 +1874,8 @@ def test_mobile_dashboard_reclaims_card_space_and_places_stats_in_navbar():
     assert 'z-index: 51;' in stats_rule
     assert '.sidebar .brand { pointer-events: none; }' in mobile
     assert '.sidebar .brand .sidebar-logo-toggle { pointer-events: auto; }' in mobile
-    assert 'container.querySelectorAll("[data-dashboard-stat]").forEach' in stats
-    assert ': container.querySelector(`[data-dashboard-stat=' in stats
+    assert 'container.querySelectorAll("[data-dashboard-stat]")' in stats
+    assert 'const target = stats.get(stat.key);' in stats
 
 
 def test_mobile_dashboard_feeds_do_not_reserve_empty_scrollbar_gutters():
@@ -1932,7 +1933,7 @@ def test_queue_names_truncate_before_centered_drag_indicator():
     assert 'grid-template-columns: 30px minmax(0, calc(50% - 59px)) minmax(0, 1fr);' in styles
     base_row = styles.split('\n.queue-list-item {', 1)[1].split('}', 1)[0]
     assert 'grid-template-columns: 30px minmax(0, 1fr) auto;' in base_row
-    assert '.queue-list-item:hover, .queue-list-item:focus-within, .queue-list-item.queue-drag-ghost { grid-template-columns: 30px minmax(0, calc(50% - 59px)) minmax(0, 1fr); }' in styles
+    assert '.queue-list-item:is(:hover, :focus-within, .queue-drag-ghost, :has(.user-row-remove-action.is-confirming)) { grid-template-columns: 30px minmax(0, calc(50% - 59px)) minmax(0, 1fr); }' in styles
     assert '@media (hover: none) { .queue-list-item { grid-template-columns: 30px minmax(0, calc(50% - 59px)) minmax(0, 1fr); } }' in styles
     assert 'justify-self: end;' in styles.split('\n.queue-item-actions {', 1)[1].split('}', 1)[0]
     assert 'text-overflow: ellipsis;' in styles.split('\n.queue-username {\n', 1)[1].split('}', 1)[0]
@@ -1954,13 +1955,11 @@ def test_dashboard_scrollbars_appear_on_panel_hover_or_keyboard_focus():
 def test_activity_motion_covers_feeds_automod_commands_and_tabs_without_chat_changes():
     dashboard = open("web/templates/channel/dashboard.html", encoding="utf-8").read()
     motion = open("web/static/js/dashboard-activity-motion.js", encoding="utf-8").read()
-    chat = open("web/static/js/live-chat-feed.js", encoding="utf-8").read()
     styles = open("web/static/css/style.css", encoding="utf-8").read()
 
     assert 'dashboardActivityMotion.reconcile(element, render)' in dashboard
     assert 'dashboardActivityMotion.remove(automodContent, row)' in dashboard
     assert 'if (wasHidden && !panel.hidden) window.dashboardActivityMotion?.switchTab(panel)' in dashboard
-    assert 'if (feed.newestFirst) window.dashboardActivityMotion?.enter(feed.element, row, shouldFollowNewest)' in chat
     assert 'initialized.has(container) && visible(container) && !reduced.matches' in motion
     assert 'new Set(previous.map(key))' in motion
     assert '@keyframes activity-fold-in' in styles
@@ -2005,19 +2004,18 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     queue_script = open("web/static/js/dashboard-viewer-queue.js", encoding="utf-8").read()
 
     assert 'data-stream-url="{{ channel_root }}/api/chat/stream?view=both"' in dashboard
-    assert 'data-stream-url="{{ channel_root }}/api/chat/stream?view=commands"' in dashboard
+    assert '/api/chat/stream?view=commands' not in dashboard
     assert dashboard.count("data-connection-status-target") == 1
     assert "Waiting for chat messages" not in dashboard
     assert "Waiting for commands" not in dashboard
-    assert 'data-activity-tab="redeems">Redeems</button>' in dashboard
+    assert 'popovertarget="activity-filter-options"' in dashboard
+    assert "[('stream-events', 'Stream Events'), ('redeems', 'Redeems'), ('commands', 'Commands')]" in dashboard
     assert 'data-activity-tab="checkins"' not in dashboard
     assert 'data-activity-panel="checkins"' not in dashboard
-    assert 'id="community-activity-content"' in dashboard
-    assert '{% for entry in redemption_activity.feed %}' in dashboard
-    assert 'renderFeed(feed)' in dashboard
-    assert 'activity: "redeems"' in dashboard
-    assert '<h4>No commands yet</h4>' in dashboard
-    assert '<p>Chat commands will appear here.</p>' in dashboard
+    assert 'id="all-activity-content"' in dashboard
+    assert 'activity_rows(redemption_activity.all_events)' in dashboard
+    assert 'filterActivityRows()' in dashboard
+    assert 'commands: ["No commands yet", "Chat commands will appear here."]' in dashboard
     assert '{% include "channel/for_you.html" %}' in dashboard
     for_you = open("web/templates/channel/for_you.html", encoding="utf-8").read()
     assert 'data-activity-tab="mod-actions"' in for_you
@@ -2026,23 +2024,22 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'id="automod-activity-content"' in for_you
     assert 'data-fy-tab="notes"' in for_you
     assert 'data-fy-tab="timer"' in for_you
-    assert 'data-newest-first="true"' in dashboard
-    assert dashboard.count('data-newest-first="true"') == 1
-    assert 'const feedScroller = createTopScroller(feedContent);' in dashboard
+    assert 'const allActivityScroller = createTopScroller(allActivityContent);' in dashboard
     assert 'const modActionScroller = createTopScroller(modActionContent);' in dashboard
     assert 'const automodScroller = createTopScroller(automodContent);' in dashboard
-    assert 'const activityEndpoint = "{{ channel_root }}/api/redemptions";' in dashboard
+    assert 'const activityEndpoint = "{{ channel_root }}/api/redemptions?view=activity";' in dashboard
     assert 'window.setInterval(refreshActivity, 2000);' in dashboard
     assert 'renderModeration(data);' in dashboard
-    assert 'const anchor = atTop ? null : [...element.querySelectorAll("[data-activity-key]")]' in dashboard
+    assert 'if (!atTop) {\n                previousHeight = element.scrollHeight;' in dashboard
     assert 'element.scrollTop += replacement' in dashboard
-    assert 'renderTopScroller(feedScroller, () => renderFeed(feed), lastFeedSignature !== null);' in dashboard
+    assert 'renderTopScroller(allActivityScroller, () => renderFeed(feed), false);' in dashboard
     assert '.activity-feed-shell { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }' in dashboard_styles
     assert '.dashboard-tabs.activity-tabs { flex-wrap: nowrap;' in dashboard_styles
     assert '.dashboard-tabs.activity-tabs .dashboard-tab { min-width: max-content; min-height: 34px; flex: 1 0 auto;' in dashboard_styles
     assert '.queue-toolbar button, .queue-toolbar a { display: inline-flex; width: 100%;' in dashboard_styles
     assert '@container (max-width: 500px)' not in dashboard_styles
-    assert dashboard.count(' data-activity-group') == 2
+    assert dashboard.count(' data-activity-feed') == 1
+    assert dashboard.count(' data-activity-group') == 1
     assert 'selectActivity(group, selected)' in dashboard
     assert 'tab.closest("[data-activity-group]")' in dashboard
     assert '.queue-toolbar { display: grid; grid-template-columns: repeat(3,minmax(0,1fr));' in dashboard_styles
@@ -2067,13 +2064,13 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert "data-dashboard-header-stats" in dashboard
     assert "data-dashboard-stat-value" in dashboard
     assert '{% if stat.key != "points_lost" %}' in dashboard
-    assert '{% if stat.key == "points_lost" %}' in dashboard
-    assert 'class="dashboard-points-stat" data-dashboard-points-lost' in dashboard
+    assert 'data-dashboard-points-lost' not in dashboard
+    assert sidebar.index('class="dashboard-points-stat" data-dashboard-points-lost') < sidebar.index('class="sidebar-logout"')
     assert 'class="dashboard-header-stat dashboard-points-stat"' not in dashboard
     assert '.dashboard-header-stats > .dashboard-header-stat { flex: 1 0 auto; justify-content: center; }' in dashboard_styles
-    assert '.dashboard-points-stat { display: inline-flex; max-width: 65%; min-width: 0; min-height: 30px; align-items: center; gap: 6px; margin-left: auto; padding: 5px 9px; border: 0;' in dashboard_styles
+    assert '.dashboard-points-stat [data-points-lost-compact] { display: none; }' in dashboard_styles
     assert 'container.querySelectorAll("[data-dashboard-stat]")' in header_stats_script
-    assert 'dashboard.querySelector("[data-dashboard-points-lost]")' in header_stats_script
+    assert 'document.querySelector("[data-dashboard-points-lost]")' in header_stats_script
     assert "data-stream-status" in dashboard
     assert 'class="dashboard-ad-stat state-{{ ad_status.state }}"' in dashboard
     assert 'class="dashboard-header-stat dashboard-ad-stat' not in dashboard
@@ -2082,7 +2079,7 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'data-ad-progress-ring' in dashboard
     assert 'data-ad-progress-mirror-ring' in dashboard
     assert dashboard.index('data-ad-status-mirror') < dashboard.index('<h3>Ads</h3>') < dashboard.index('data-ad-status data-state=') < dashboard.index('data-ad-action="run-90"')
-    assert 'stickyMirror.querySelector("[data-ad-status-mirror-text]").textContent = label.textContent;' in ad_status_script
+    assert 'stickyLabel.textContent !== label.textContent' in ad_status_script
     assert 'stickyProgressRing.style.setProperty("--ad-ring-duration", `${remainingMs}ms`);' in ad_status_script
     assert 'stickyProgressRing.style.strokeDashoffset = progressRing.style.strokeDashoffset;' in ad_status_script
     assert '...["ad-ring-intro", "ad-ring-countdown"].filter(name => container.classList.contains(name))' in ad_status_script
@@ -2204,7 +2201,8 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'if (!list) queueContent.replaceChildren(nextList)' in queue_script
     assert '.queue-list-item.is-next-preview' in dashboard_styles
     assert '#viewer-queue-content > .queue-list::before { position: absolute; z-index: 1; top: var(--queue-line-top, 0px); left: 22px; width: 3px; height: var(--queue-line-height, 0px);' in dashboard_styles
-    assert 'list.style.setProperty("--queue-line-height", `${Math.max(0, center(last) - top)}px`)' in queue_script
+    assert 'const height = last === order[0] ? 0 : Math.max(0, center(last) - top);' in queue_script
+    assert 'list.style.setProperty("--queue-line-height", `${height}px`)' in queue_script
     assert 'function updateDragPreviewOrder()' in queue_script
     assert 'const order = previewOrder(list, source, placeholder)' in queue_script
     assert 'item.classList.toggle("is-next-preview", index <= lastHighlighted)' in queue_script
@@ -2266,7 +2264,6 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert "Bitrate" not in dashboard
     assert 'window.setTimeout(() => status.classList.add("is-fading"), 3000)' in metadata_script
     assert 'window.setTimeout(() => status.classList.add("is-fading"), 3000)' in queue_script
-    assert 'data-activity-notify="commands"' in dashboard
     assert 'data-moderation-url="{{ channel_root }}/api/chat/moderate"' in dashboard
     assert 'data-pinned-url="{{ channel_root }}/api/chat/pinned"' in dashboard
     assert "live-chat-message-actions" in chat_script
@@ -2286,7 +2283,6 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'Array.from(titleField.textContent).slice(0, 140).join("")' in metadata_script
     assert 'window.setInterval(() => refreshPinned(feed), 2000)' in chat_script
     assert 'dashboard-activity-unread' in dashboard
-    assert 'dashboard-activity-unread' in chat_script
     assert '.dashboard-tab.has-unseen:not(.active)' in dashboard_styles
     assert '{% include "shared/youtube_settings.html" %}' in customization
     assert '{% include "shared/widget_settings.html" %}' in youtube_settings
@@ -2297,7 +2293,7 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert ".live-chat-feed::-webkit-scrollbar" in dashboard_styles
     assert "#viewer-queue-content::-webkit-scrollbar" in dashboard_styles
     assert "padding-right: 8px; overflow-y: auto; scrollbar-gutter: stable;" in dashboard_styles
-    assert '.queue-list .queue-list-item, .queue-list .queue-drop-placeholder { padding-left: 8px; }' in dashboard_styles
+    assert '.queue-list .queue-list-item, .queue-list .queue-drop-placeholder { padding-inline: 8px; }' in dashboard_styles
     assert '.queue-list-item.is-next-preview { border-top-color: transparent; background: rgba(139,92,246,.16); }' in dashboard_styles
     assert '.channel-page-overview .dashboard-activity-panel .activity-scroll,' in dashboard_styles
     assert '.channel-page-overview .dashboard-activity-panel .dashboard-command-feed,' in dashboard_styles
@@ -2456,7 +2452,7 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert "window.setInterval(refreshStats, refreshInterval)" in header_stats_script
     assert 'fetch(refreshUrl, {headers: {Accept: "application/json"}, cache: "no-store"})' in header_stats_script
     assert 'actualStreamStatus = {isLive: payload.is_live, startedAt: payload.started_at || ""};' in header_stats_script
-    assert "window.setInterval(renderStreamStatus, 1000)" in header_stats_script
+    assert 'if (!document.hidden && streamStatus.classList.contains("state-live")) renderStreamStatus();' in header_stats_script
     assert 'label.textContent = `Ends in ${formatDuration(remaining)}`' in ad_status_script
     assert 'label.textContent = remaining > 0 ? `Starts in ${formatDuration(remaining)}`' in ad_status_script
     assert 'remaining < 60' in ad_status_script
@@ -2515,8 +2511,8 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert "(max-height: 780px)" not in dashboard_styles
     assert "grid-template-columns: minmax(0,1.35fr) minmax(0,.65fr) minmax(0,.8fr)" in dashboard_styles
     assert "width: min(100%, calc(100cqh * 16 / 9))" in dashboard_styles
-    assert 'showTimer && streamStatus.dataset.startedAt ? ` · ${formatUptime(streamStatus.dataset.startedAt)}`' in header_stats_script
-    assert 'container.querySelector("[data-stream-status]")?.addEventListener("click", () => {' in header_stats_script
+    assert 'const display = hiddenStats.has("stream_timer") ? status : title;' in header_stats_script
+    assert 'streamStatus?.addEventListener("click", () => {' in header_stats_script
     assert 'hiddenStats.has("stream_timer")' in header_stats_script
     assert 'window.dashboardLiveTest = {' in header_stats_script
     assert 'start(channelOrMinutes = 0, minutes = 0) {' in header_stats_script
@@ -2528,8 +2524,8 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
     assert 'applyStreamStatus(true, new Date(Date.now() - elapsedMinutes * 60000).toISOString());' in header_stats_script
     assert 'viewerValue.textContent = (Math.floor(Math.random() * 500) + 1).toLocaleString();' in header_stats_script
     assert 'viewerValue.textContent = actualViewerCount;' in header_stats_script
-    assert 'if (value && !(previewActive && stat.key === "viewers")) {' in header_stats_script
-    assert 'applyVisibility(statContainer, hiddenStats.has(stat.key));' in header_stats_script
+    assert 'if (value && value.textContent !== displayValue && !(previewActive && stat.key === "viewers")) {' in header_stats_script
+    assert 'updateStatTitle(target);' in header_stats_script
     assert 'if (!previewActive) applyStreamStatus(actualStreamStatus.isLive, actualStreamStatus.startedAt);' in header_stats_script
     assert 'applyStreamStatus(actualStreamStatus.isLive, actualStreamStatus.startedAt);' in header_stats_script
     assert ".dashboard-stream-stat.state-live .status-indicator { animation: dashboard-live-pulse" in dashboard_styles

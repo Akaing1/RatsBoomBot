@@ -18,7 +18,7 @@ async function fixture(browser, width = 1100) {
         window.changes = [];
         dialog.querySelector('form').addEventListener('change', event => window.changes.push([event.target.name, event.target.value]));
     });
-    await page.addScriptTag({content: fs.readFileSync('web/static/js/raid-browser-selects.js', 'utf8')});
+    await page.addScriptTag({content: fs.readFileSync('web/static/js/dashboard-selects.js', 'utf8')});
     return page;
 }
 
@@ -71,5 +71,50 @@ test('mobile team options update dynamically and the popup fits the filter width
         assert.deepEqual(await page.evaluate(() => window.changes), [['team', 'Team Two']]);
         await page.evaluate(() => { document.querySelector('[name="team"]').disabled = true; });
         await page.waitForFunction(() => document.querySelector('[name="team"]').previousElementSibling.disabled);
+    } finally { await browser.close(); }
+});
+
+test('the queue count uses the dashboard popup and keeps the Next button separate', {skip}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        const page = await browser.newPage({viewport: {width: 390, height: 800}});
+        const options = Array.from({length: 10}, (_, index) => `<option>${index + 1}</option>`).join('');
+        await page.setContent(`<style>${fs.readFileSync('web/static/css/style.css', 'utf8')}</style>
+            <div class="queue-toolbar"><div class="queue-next-control"><button type="button">Next 4</button>
+            <span class="queue-next-picker"><select data-queue-next-select aria-label="Number of viewers to take next">${options}</select><span>▾</span></span>
+            </div><button type="button">Clear queue</button></div>`);
+        await page.evaluate(() => {
+            const select = document.querySelector('[data-queue-next-select]');
+            select.value = '4';
+            select.addEventListener('change', () => { document.querySelector('.queue-next-control > button').textContent = `Next ${select.value}`; });
+        });
+        await page.addScriptTag({content: fs.readFileSync('web/static/js/dashboard-selects.js', 'utf8')});
+        const picker = page.getByRole('combobox', {name: 'Number of viewers to take next: 4'});
+        await picker.click();
+        const menu = page.locator('#queue-next-options');
+        assert.equal(await menu.getByRole('option', {selected: true}).textContent(), '4');
+        assert.equal(await menu.getByRole('option').count(), 10);
+        assert.equal(await menu.evaluate(node => node.matches('.raid-browser-tag-dropdown:popover-open')), true);
+        const popupBounds = await menu.boundingBox();
+        const pickerBounds = await picker.boundingBox();
+        const nextBounds = await page.locator('.queue-next-control').boundingBox();
+        assert.ok(popupBounds.width < nextBounds.width);
+        assert.ok(Math.abs(popupBounds.x + popupBounds.width - pickerBounds.x - pickerBounds.width) < 1);
+        assert.equal(await menu.evaluate(node => node.scrollHeight <= node.clientHeight), true);
+        await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
+        assert.equal(await page.getByRole('button', {name: 'Next 5'}).isVisible(), true);
+        assert.equal(await menu.isVisible(), false);
+        const updatedPicker = page.getByRole('combobox', {name: 'Number of viewers to take next: 5'});
+        await updatedPicker.press('ArrowDown'); await page.keyboard.press('Escape');
+        assert.equal(await updatedPicker.evaluate(node => node === document.activeElement), true);
+        await updatedPicker.click();
+        await page.getByRole('button', {name: 'Clear queue'}).click();
+        assert.equal(await menu.isVisible(), false);
+        await page.setViewportSize({width: 390, height: 350});
+        await page.addStyleTag({content: '.queue-toolbar { margin-top: 145px; }'});
+        await updatedPicker.click();
+        assert.equal(await menu.evaluate(node => node.scrollHeight <= node.clientHeight), true);
+        const compactBounds = await menu.boundingBox();
+        assert.ok(compactBounds.y >= 0 && compactBounds.y + compactBounds.height <= 350);
     } finally { await browser.close(); }
 });

@@ -18,12 +18,35 @@
     const refreshUrl = container.dataset.refreshUrl;
     const refreshInterval = 60000;
     const streamStatus = container.querySelector("[data-stream-status]");
-    const viewerValue = container.querySelector('[data-dashboard-stat="viewers"] [data-dashboard-stat-value]');
+    const streamStatusText = streamStatus?.querySelector("[data-stream-status-text]");
+    const streamIndicator = streamStatus?.querySelector(".status-indicator");
+    const stats = new Map(Array.from(container.querySelectorAll("[data-dashboard-stat]"), button => [
+        button.dataset.dashboardStat, {
+            button,
+            value: button.querySelector("[data-dashboard-stat-value]"),
+            label: button.querySelector("span")?.textContent.trim() || "Statistic"
+        }
+    ]));
+    const viewers = stats.get("viewers");
+    const viewerValue = viewers?.value;
+    const pointsLost = document.querySelector("[data-dashboard-points-lost]");
+    const pointsLostValue = pointsLost?.querySelector("[data-dashboard-stat-value]");
+    const pointsLostCompact = pointsLost?.querySelector("[data-points-lost-compact]");
+    const compactFormatter = new Intl.NumberFormat("en-US", {notation: "compact", maximumFractionDigits: 1});
+    function updatePointsLost(displayValue, numericValue = Number(displayValue.replaceAll(",", ""))) {
+        if (!pointsLostValue || !pointsLostCompact) return;
+        if (pointsLostValue.textContent !== displayValue) pointsLostValue.textContent = displayValue;
+        const compact = Number.isFinite(numericValue)
+            ? compactFormatter.format(numericValue).toLowerCase() : displayValue;
+        if (pointsLostCompact.dataset.pointsLostCompact !== compact) pointsLostCompact.dataset.pointsLostCompact = compact;
+    }
+    if (pointsLostValue) updatePointsLost(pointsLostValue.textContent.trim());
     let actualViewerCount = viewerValue?.textContent || "—";
     let actualStreamStatus = {
         isLive: streamStatus?.classList.contains("state-live") || false,
         startedAt: streamStatus?.dataset.startedAt || ""
     };
+    let displayedStartMs = Date.parse(actualStreamStatus.startedAt);
     let previewActive = false;
     let hiddenStats = new Set();
     let refreshInProgress = false;
@@ -37,17 +60,18 @@
         hiddenStats = new Set();
     }
 
-    function applyVisibility(button, hidden) {
-        const value = button.querySelector("[data-dashboard-stat-value]");
-        const label = button.querySelector("span")?.textContent.trim() || "Statistic";
+    function applyVisibility({button, value}, hidden) {
         if (value) value.hidden = hidden;
         button.classList.toggle("number-hidden", hidden);
         button.setAttribute("aria-pressed", String(hidden));
+    }
+
+    function updateStatTitle({button, value, label}) {
         button.title = `${label}: ${value?.textContent.trim() || "—"}`;
     }
 
-    function formatUptime(startedAt) {
-        const elapsed = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000));
+    function formatUptime(startedAtMs) {
+        const elapsed = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
         const hours = Math.floor(elapsed / 3600);
         const minutes = Math.floor((elapsed % 3600) / 60);
         const seconds = elapsed % 60;
@@ -57,27 +81,35 @@
     }
 
     function renderStreamStatus() {
-        const text = streamStatus?.querySelector("[data-stream-status-text]");
-        if (!streamStatus || !text) return;
+        if (!streamStatusText) return;
         const isLive = streamStatus.classList.contains("state-live");
+        const status = isLive ? "Online" : "Offline";
+        const title = isLive && Number.isFinite(displayedStartMs) ? `Online · ${formatUptime(displayedStartMs)}` : status;
+        const display = hiddenStats.has("stream_timer") ? status : title;
+        if (streamStatusText.textContent !== display) streamStatusText.textContent = display;
+        if (streamStatus.title !== title) streamStatus.title = title;
+    }
+
+    function renderStreamTimerPreference() {
+        if (!streamStatus) return;
         const showTimer = !hiddenStats.has("stream_timer");
-        text.textContent = isLive
-            ? `Online${showTimer && streamStatus.dataset.startedAt ? ` · ${formatUptime(streamStatus.dataset.startedAt)}` : ""}`
-            : "Offline";
         streamStatus.setAttribute("aria-pressed", String(showTimer));
         streamStatus.setAttribute("aria-label", `${showTimer ? "Hide" : "Show"} online timer`);
-        streamStatus.title = isLive
-            ? `Online${streamStatus.dataset.startedAt ? ` · ${formatUptime(streamStatus.dataset.startedAt)}` : ""}`
-            : "Offline";
+        renderStreamStatus();
     }
 
     function applyStreamStatus(isLive, startedAt) {
         if (!streamStatus) return;
-        streamStatus.classList.toggle("state-live", isLive);
-        streamStatus.classList.toggle("state-offline", !isLive);
-        streamStatus.querySelector(".status-indicator")?.classList.toggle("online", isLive);
-        streamStatus.querySelector(".status-indicator")?.classList.toggle("offline", !isLive);
-        streamStatus.dataset.startedAt = startedAt;
+        if (streamStatus.classList.contains("state-live") !== isLive) {
+            streamStatus.classList.toggle("state-live", isLive);
+            streamStatus.classList.toggle("state-offline", !isLive);
+            streamIndicator?.classList.toggle("online", isLive);
+            streamIndicator?.classList.toggle("offline", !isLive);
+        }
+        if (streamStatus.dataset.startedAt !== startedAt) {
+            streamStatus.dataset.startedAt = startedAt;
+            displayedStartMs = Date.parse(startedAt);
+        }
         renderStreamStatus();
     }
 
@@ -95,13 +127,19 @@
             }
             previewActive = true;
             applyStreamStatus(true, new Date(Date.now() - elapsedMinutes * 60000).toISOString());
-            if (viewerValue) viewerValue.textContent = (Math.floor(Math.random() * 500) + 1).toLocaleString();
+            if (viewerValue) {
+                viewerValue.textContent = (Math.floor(Math.random() * 500) + 1).toLocaleString();
+                updateStatTitle(viewers);
+            }
             if (testingChannel) window.dispatchEvent(new CustomEvent("dashboard-stream-test-start", {detail: {channel: login}}));
         },
         stop() {
             previewActive = false;
             applyStreamStatus(actualStreamStatus.isLive, actualStreamStatus.startedAt);
-            if (viewerValue) viewerValue.textContent = actualViewerCount;
+            if (viewerValue) {
+                viewerValue.textContent = actualViewerCount;
+                updateStatTitle(viewers);
+            }
             window.dispatchEvent(new CustomEvent("dashboard-stream-test-stop", {detail: {isLive: actualStreamStatus.isLive}}));
             void refreshStats();
         }
@@ -115,20 +153,20 @@
         }
     }
 
-    container.querySelector("[data-stream-status]")?.addEventListener("click", () => {
+    streamStatus?.addEventListener("click", () => {
         if (hiddenStats.has("stream_timer")) hiddenStats.delete("stream_timer");
         else hiddenStats.add("stream_timer");
-        renderStreamStatus();
+        renderStreamTimerPreference();
         saveVisibility();
     });
 
-    container.querySelectorAll("[data-dashboard-stat]").forEach(button => {
-        const key = button.dataset.dashboardStat;
-        applyVisibility(button, hiddenStats.has(key));
-        button.addEventListener("click", () => {
+    stats.forEach((stat, key) => {
+        applyVisibility(stat, hiddenStats.has(key));
+        updateStatTitle(stat);
+        stat.button.addEventListener("click", () => {
             if (hiddenStats.has(key)) hiddenStats.delete(key);
             else hiddenStats.add(key);
-            applyVisibility(button, hiddenStats.has(key));
+            applyVisibility(stat, hiddenStats.has(key));
             saveVisibility();
         });
     });
@@ -141,15 +179,17 @@
             if (!response.ok) return;
             const payload = await response.json();
             (Array.isArray(payload.stats) ? payload.stats : []).forEach(stat => {
-                const statContainer = stat.key === "points_lost"
-                    ? dashboard.querySelector("[data-dashboard-points-lost]")
-                    : container.querySelector(`[data-dashboard-stat="${CSS.escape(String(stat.key || ""))}"]`);
-                const value = statContainer?.querySelector("[data-dashboard-stat-value]");
                 const displayValue = String(stat.display_value ?? "—");
+                if (stat.key === "points_lost") {
+                    updatePointsLost(displayValue, stat.value);
+                    return;
+                }
+                const target = stats.get(stat.key);
+                const value = target?.value;
                 if (stat.key === "viewers") actualViewerCount = displayValue;
-                if (value && !(previewActive && stat.key === "viewers")) {
+                if (value && value.textContent !== displayValue && !(previewActive && stat.key === "viewers")) {
                     value.textContent = displayValue;
-                    if (stat.key !== "points_lost") applyVisibility(statContainer, hiddenStats.has(stat.key));
+                    updateStatTitle(target);
                 }
             });
             if (streamStatus && typeof payload.is_live === "boolean") {
@@ -168,9 +208,13 @@
 
     window.setInterval(refreshStats, refreshInterval);
     if (loadStatsOnOpen) void refreshStats();
-    renderStreamStatus();
-    window.setInterval(renderStreamStatus, 1000);
+    renderStreamTimerPreference();
+    if (streamStatusText) window.setInterval(() => {
+        if (!document.hidden && streamStatus.classList.contains("state-live")) renderStreamStatus();
+    }, 1000);
     document.addEventListener("visibilitychange", () => {
-        if (!document.hidden && Date.now() - lastRefreshAt >= refreshInterval) refreshStats();
+        if (document.hidden) return;
+        renderStreamStatus();
+        if (Date.now() - lastRefreshAt >= refreshInterval) refreshStats();
     });
 })();

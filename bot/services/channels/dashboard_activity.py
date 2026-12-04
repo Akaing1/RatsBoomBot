@@ -1,4 +1,4 @@
-"""Bounded, channel-scoped history for dashboard commands and moderator activity."""
+"""Bounded, channel-scoped history for dashboard activity."""
 import asyncio
 import json
 import logging
@@ -12,6 +12,7 @@ class DashboardActivityHistory:
         self.db = db
         self.commands = defaultdict(lambda: deque(maxlen=100))
         self.mod_actions = defaultdict(lambda: deque(maxlen=100))
+        self.community_events = defaultdict(lambda: deque(maxlen=100))
         self.ready = False
         self.dirty = set()
         self.tasks = {}
@@ -20,7 +21,7 @@ class DashboardActivityHistory:
         async with self.db.acquire() as connection:
             rows = await connection.fetchall('SELECT broadcaster_id, kind, entries_json FROM dashboard_activity_history')
         for row in rows:
-            if row['kind'] not in {'commands', 'mod_actions'}:
+            if row['kind'] not in {'commands', 'mod_actions', 'community_events'}:
                 continue
             try:
                 entries = json.loads(row['entries_json'])
