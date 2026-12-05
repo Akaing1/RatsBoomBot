@@ -405,8 +405,7 @@ class RaidBossCommands(commands.Component):
             weapon_id = self.bot.services.raid_bosses.normalize_item(weapon, context[1])
             repaired_item = context[1].weapon_names.display(weapon_id)
             durability = self.bot.services.raid_bosses.weapon_max_durability(weapon_id, context[1])
-            repair_cost = self.bot.services.raid_bosses.weapon_repair_cost(weapon_id, context[1])
-            await ctx.reply(f"Your {repaired_item} was repaired to {durability} durability for {repair_cost:,} points.")
+            await ctx.reply(f"Your {repaired_item} was repaired to {durability} durability for {result:,} points.")
 
     @raid.command(name="leaderboard")
     async def leaderboard(self, ctx: commands.Context) -> None:

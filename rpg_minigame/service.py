@@ -1032,6 +1032,27 @@ class RaidBossService:
 
         return await self.get_active_event(broadcaster_id), 0
 
+    @staticmethod
+    async def _add_weapon_copy(connection, channel, user, weapon, max_durability):
+        # Only the current copy takes wear. All other copies in the stack are pristine.
+        await connection.execute(
+            """INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability)
+               VALUES (?, ?, ?, 1, ?)
+               ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET
+                   quantity = quantity + 1,
+                   durability = CASE WHEN quantity = 0 THEN excluded.durability ELSE durability END""",
+            (channel, user, weapon, max_durability)
+        )
+
+    @staticmethod
+    async def _consume_lowest_copies(connection, channel, user, weapon, count, max_durability):
+        await connection.execute(
+            """UPDATE raid_boss_inventory
+               SET quantity = quantity - ?, durability = MAX(durability, ?)
+               WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?""",
+            (count, max_durability, channel, user, weapon)
+        )
+
     async def buy(self, broadcaster_id: str, user_id: str, username: str, item_id: str, config: RaidBossConfig, stream_id: str | None = None) -> str | None:
         item_id = self.normalize_item(item_id, config)
         costs = {"potion": config.potion_cost, "second_wind": config.second_wind_cost, "berserk": config.berserk_cost, "lucky_dice": config.lucky_dice_cost, "fools_card": config.fools_card_cost, "blessing": config.blessing_cost, "ancient_pact": config.ancient_pact_cost, "flag_bearer": config.flag_bearer_cost}
@@ -1138,14 +1159,8 @@ class RaidBossService:
                     prefix = "out_of_stock" if item_id == "blessing" else "ancient_out_of_stock"
                     return f"{prefix}:{existing['username']}"
             else:
-                await connection.execute(
-                    """
-                    INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability)
-                    VALUES (?, ?, ?, 1, ?)
-                    ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET quantity = quantity + 1
-                    """,
-                    (str(broadcaster_id), str(user_id), item_id, self.weapon_max_durability(item_id, config))
-                )
+                await self._add_weapon_copy(connection, str(broadcaster_id), str(user_id), item_id,
+                                            self.weapon_max_durability(item_id, config))
 
             category = "weapons" if item_id in (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES) else "buffs" if item_id in {"blessing", "ancient_pact", "flag_bearer"} else "consumables"
             await connection.execute("""
@@ -1198,8 +1213,10 @@ class RaidBossService:
             await self._ensure_player(connection, broadcaster_id, user_id, username)
             player = await connection.fetchone("SELECT equipped_weapon FROM raid_boss_players WHERE broadcaster_id = ? AND user_id = ?", (str(broadcaster_id), str(user_id)))
             await connection.execute("UPDATE viewers SET points = points - ? WHERE broadcaster_id = ? AND user_id = ?", (cost, str(broadcaster_id), str(user_id)))
-            await connection.execute("UPDATE raid_boss_inventory SET quantity = quantity - 2 WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?", (str(broadcaster_id), str(user_id), ingredient))
-            await connection.execute("INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability) VALUES (?, ?, ?, 1, ?) ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET quantity = quantity + 1", (str(broadcaster_id), str(user_id), item_id, config.weapon_durability))
+            await self._consume_lowest_copies(connection, str(broadcaster_id), str(user_id), ingredient, 2,
+                                              self.weapon_max_durability(ingredient, config))
+            await self._add_weapon_copy(connection, str(broadcaster_id), str(user_id), item_id,
+                                        self.weapon_max_durability(item_id, config))
 
             if player and player["equipped_weapon"] == ingredient and int(owned["quantity"]) == 2:
                 await connection.execute("UPDATE raid_boss_players SET equipped_weapon = ? WHERE broadcaster_id = ? AND user_id = ?", (item_id, str(broadcaster_id), str(user_id)))
@@ -1304,10 +1321,8 @@ class RaidBossService:
             if owned["equipped_weapon"] == weapon and int(owned["quantity"]) == 1:
                 return "equipped"
 
-            await connection.execute(
-                "UPDATE raid_boss_inventory SET quantity = quantity - 1 WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?",
-                (str(broadcaster_id), str(user_id), weapon)
-            )
+            await self._consume_lowest_copies(connection, str(broadcaster_id), str(user_id), weapon, 1,
+                                              self.weapon_max_durability(weapon, config))
             await self._add_points(connection, broadcaster_id, user_id, username, sale_value)
             balance = await connection.fetchone(
                 "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
@@ -1339,11 +1354,11 @@ class RaidBossService:
         }
         return weapons, equipped, equipped_durability, potions
 
-    async def repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> str:
+    async def repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> int | str:
         async with self._shared_inventory_lock:
             return await self._repair(broadcaster_id, user_id, weapon, config)
 
-    async def _repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> str:
+    async def _repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> int | str:
         weapon = self.normalize_item(weapon, config)
 
         if weapon not in WEAPON_TYPES:
@@ -1359,10 +1374,14 @@ class RaidBossService:
                 return "not_owned"
 
             max_durability = self.weapon_max_durability(weapon, config)
-            repair_cost = self.weapon_repair_cost(weapon, config)
+            durability = max(0, int(owned["durability"]))
 
-            if int(owned["durability"]) >= max_durability:
+            if durability >= max_durability:
                 return "full"
+
+            missing = max_durability - durability
+            full_cost = self.weapon_repair_cost(weapon, config)
+            repair_cost = (full_cost * missing + max_durability - 1) // max_durability
 
             balance = await connection.fetchone(
                 "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
@@ -1383,7 +1402,7 @@ class RaidBossService:
 
             await self._record_community_progress(connection, broadcaster_id, user_id, "repairs")
 
-        return "repaired"
+        return repair_cost
 
     async def get_dashboard_metrics(self, broadcaster_id: str) -> dict[str, object] | None:
         query = """
@@ -1724,16 +1743,8 @@ class RaidBossService:
                 await self._ensure_player(connection, broadcaster_id, recipient_id, recipient_name)
 
                 if item_id in BASIC_WEAPON_TYPES:
-                    await connection.execute(
-                        """
-                        INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability)
-                        VALUES (?, ?, ?, 1, ?)
-                        ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET
-                            quantity = quantity + 1,
-                            durability = MAX(durability, excluded.durability)
-                        """,
-                        (self.inventory_scope(broadcaster_id, item_id), recipient_id, item_id, self.weapon_max_durability(item_id, config))
-                    )
+                    await self._add_weapon_copy(connection, self.inventory_scope(broadcaster_id, item_id),
+                                                recipient_id, item_id, self.weapon_max_durability(item_id, config))
                 else:
                     await connection.execute(
                         """
