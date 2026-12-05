@@ -2,7 +2,7 @@ import logging
 
 from twitchio.ext import commands
 
-from bot.profiles import FeatureName, get_active_profile, render_profile_message
+from bot.profiles import DEFAULT_OUTGOING_RAID_MESSAGE, FeatureName, get_active_profile, render_profile_message
 from bot.shared.commands.helpers import get_context_broadcaster_id, is_feature_enabled
 from bot.shared.commands.shoutout import clean_username
 from bot.shared.pending_raids import raid_lock, remember_raid
@@ -10,16 +10,16 @@ from bot.shared.pending_raids import raid_lock, remember_raid
 LOGGER = logging.getLogger("RatBoomBot")
 
 
-def outgoing_raid_messages(profile, target):
-    """Shared !startraid validation/rendering for chat and the raid browser."""
+def outgoing_raid_messages(profile, target) -> tuple[str, ...]:
+    """Render the raid messages used by chat and the raid browser."""
     if profile is None:
         raise ValueError("No channel profile is available for starting a raid.")
-    values = {"target_name": target.name, "target_url": f"https://twitch.tv/{target.name}"}
-    messages = tuple(render_profile_message(template, **values) for template in
-                     (profile.raid_messages.outgoing, profile.raid_messages.outgoing_subscriber))
-    if not all(messages):
-        raise ValueError("Both outgoing raid messages must be configured before starting a raid.")
-    return messages
+    values = {"username": profile.channel_name, "target_name": target.name, "target_url": f"https://twitch.tv/{target.name}"}
+    outgoing = render_profile_message(profile.raid_messages.outgoing, **values)
+    if not outgoing:
+        outgoing = DEFAULT_OUTGOING_RAID_MESSAGE.format_map(values)
+    subscriber = render_profile_message(profile.raid_messages.outgoing_subscriber, **values)
+    return (outgoing, subscriber) if subscriber else (outgoing,)
 
 
 class RaidCommands(commands.Component):

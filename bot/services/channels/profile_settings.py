@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, fields, replace
 from string import Formatter
 
-from bot.profiles import ChannelProfile, LeagueConfig, PointsMessages
+from bot.profiles import DEFAULT_OUTGOING_RAID_MESSAGE, ChannelProfile, LeagueConfig, PointsMessages
 from bot.timer_messages import format_timers, parse_timers
 
 LOGGER = logging.getLogger("RatBoomBot")
@@ -23,6 +23,8 @@ class ProfileSettingDefinition:
     maximum: int | None = None
     rows: int = 3
     choices: tuple[str, ...] = ()
+    preserve_empty: bool = False
+    placeholder: str | None = None
 
 
 @dataclass(frozen=True)
@@ -55,8 +57,10 @@ PROFILE_SETTING_DEFINITIONS = (
     ProfileSettingDefinition("community_messages.subscription", "Community messages", "Subscription message", "Sent for a new subscription. Use {username} for the subscriber. Leave empty to send nothing."),
     ProfileSettingDefinition("community_messages.resubscription", "Community messages", "Resubscription message", "Sent for a returning subscription. Use {username} and {months}. Leave empty to send nothing."),
     ProfileSettingDefinition("community_messages.gifted_subscription", "Community messages", "Gifted subscription message", "Sent once per gift batch, without recipient names. Use {username}, {count}, and {subscription_word}. Leave empty to send nothing."),
-    ProfileSettingDefinition("raid_messages.outgoing", "Outgoing raid messages", "Non-subscriber raid message", "Sent when you start a raid."),
-    ProfileSettingDefinition("raid_messages.outgoing_subscriber", "Outgoing raid messages", "Subscriber raid message", "Optional subscriber variation for outgoing raids."),
+    ProfileSettingDefinition("raid_messages.outgoing", "Outgoing raid messages", "Non-subscriber raid message",
+        "Leave blank to send the default message when you start a raid.", preserve_empty=True, placeholder=DEFAULT_OUTGOING_RAID_MESSAGE),
+    ProfileSettingDefinition("raid_messages.outgoing_subscriber", "Outgoing raid messages", "Subscriber raid message",
+        "Leave blank to skip the subscriber message.", preserve_empty=True, placeholder=""),
     ProfileSettingDefinition("shoutout_messages.with_game", "Shoutouts", "Shoutout with game", "Shoutout used when Twitch provides the target's last game."),
     ProfileSettingDefinition("shoutout_messages.without_game", "Shoutouts", "Shoutout without game", "Shoutout used when no game is available."),
     ProfileSettingDefinition("redeems.daily_title", "Redeems", "Daily redeem", "Exact Twitch reward title used for the daily claim.", maximum_length=100, rows=1),

@@ -156,7 +156,9 @@
                         {% elif setting.definition.rows == 1 %}
                             <input class="profile-setting-input" type="text" name="value" value="{{ (setting.override_value if setting.override_value is not none else '') if settings_notebook | default(false) else setting.effective_value }}" placeholder="{{ setting.default_value }}" aria-label="{{ setting.definition.label }}" maxlength="{{ setting.definition.maximum_length }}">
                         {% else %}
-                            <textarea class="profile-setting-input" name="value" rows="{{ 1 if settings_notebook | default(false) else setting.definition.rows }}"{% if settings_notebook | default(false) %} data-settings-grow{% endif %} maxlength="{{ setting.definition.maximum_length }}" placeholder="{{ setting.default_value }}" aria-label="{{ setting.definition.label }}">{{ (setting.override_value if setting.override_value is not none else '') if settings_notebook | default(false) else setting.effective_value }}</textarea>
+                            {% set placeholder = setting.definition.placeholder if setting.definition.placeholder is not none else setting.default_value %}
+                            {% set value = (setting.override_value if setting.override_value is not none else '') if settings_notebook | default(false) and not setting.definition.preserve_empty else setting.effective_value %}
+                            <textarea class="profile-setting-input" name="value" rows="{{ 1 if settings_notebook | default(false) else setting.definition.rows }}"{% if settings_notebook | default(false) %} data-settings-grow{% endif %} maxlength="{{ setting.definition.maximum_length }}" placeholder="{{ placeholder }}" aria-label="{{ setting.definition.label }}">{{ value }}</textarea>
                         {% endif %}
 
                         {% if not settings_notebook | default(false) %}<p class="toggle-meta">Channel default: {{ setting.default_value if setting.default_value != "" else "Not configured" }}</p>{% endif %}
