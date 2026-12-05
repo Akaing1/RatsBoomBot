@@ -1584,7 +1584,7 @@ def test_weapon_sale_values_are_half_of_each_tiers_total_value() -> None:
 
 
 @pytest.mark.asyncio
-async def test_selling_ignores_durability_and_preserves_an_equipped_copy(tmp_path) -> None:
+async def test_selling_removes_worn_copy_and_equips_full_spare(tmp_path) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
         points = PointsService(bot=None, db=database)
         service = RaidBossService(bot=None, db=database)
@@ -1600,11 +1600,12 @@ async def test_selling_ignores_durability_and_preserves_an_equipped_copy(tmp_pat
         await service.equip("channel-1", "user-1", "alice", "basic_sword")
         sold = await service.sell("channel-1", "user-1", "alice", "basic_sword", config)
         blocked = await service.sell("channel-1", "user-1", "alice", "basic_sword", config)
-        weapons, equipped, _, _ = await service.get_inventory("channel-1", "user-1")
+        weapons, equipped, durability, _ = await service.get_inventory("channel-1", "user-1")
 
         assert sold == "sold:basic_sword:2500:2500"
         assert blocked == "equipped"
         assert weapons == [("basic_sword", 1)]
+        assert durability == config.weapon_durability
         assert equipped == "basic_sword"
         assert await points.get_points("channel-1", "user-1") == 2500
 
