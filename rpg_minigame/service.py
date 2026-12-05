@@ -8,6 +8,8 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from rpg_minigame.live_mimic import LiveMimic
+from rpg_minigame import mistletoe
 from rpg_minigame.config import RaidBossConfig
 from rpg_minigame.difficulty import HP_TIERS, load_difficulty, save_difficulty
 from storage.transactions import immediate_transaction
@@ -139,7 +141,7 @@ class RaidAttackResult:
     boss_tier: str | None = None
 
 
-class RaidBossService:
+class RaidBossService(LiveMimic):
 
     PRE_SPAWN_SECONDS = 10 * 60
     AUTOMATIC_WARNING_SECONDS = 20 * 60
@@ -156,6 +158,7 @@ class RaidBossService:
         self.config_provider = config_provider
         self.enabled_provider = enabled_provider
         self._shared_inventory_lock = asyncio.Lock()
+        self.holiday_clock = None
         self.spawn_tasks: dict[str, asyncio.Task] = {}
         self.reminder_tasks: dict[str, asyncio.Task] = {}
         self.reminder_message_counts: dict[str, int] = {}
@@ -236,6 +239,9 @@ class RaidBossService:
 
     async def stop(self) -> None:
         tasks = tuple(self.spawn_tasks.values()) + tuple(self.reminder_tasks.values())
+        if self.holiday_clock is not None:
+            tasks += (self.holiday_clock,)
+            self.holiday_clock = None
         self.spawn_tasks.clear()
         self.reminder_tasks.clear()
         self.reminder_message_counts.clear()
@@ -338,6 +344,8 @@ class RaidBossService:
                 await self.cancel_announcements(broadcaster_id)
             return
 
+        if mistletoe.START <= datetime.now(UTC) < mistletoe.END and self._active_stream_id(broadcaster_id):
+            await self.gift_mimic_supplies(broadcaster_id, str(payload.chatter.id), payload.chatter.name)
         if broadcaster_id not in self.reminder_tasks:
             return
 
@@ -549,6 +557,8 @@ class RaidBossService:
 
     @staticmethod
     def _reminder_message(event: RaidBossEvent) -> str:
+        if event.boss_tier == "mimic":
+            return f"Holiday Boss Hunt: Mistletoe Mimic has {event.current_hp:,} HP shared across channels! Chat for two Power Potion uses and a Second Wind, then use !raid attack."
         percent = event.current_hp / event.max_hp * 100
         return f"Boss Hunt reminder: {event.boss_name} has {event.current_hp:,}/{event.max_hp:,} HP remaining ({percent:.1f}%). Use !raid attack before the stream ends!"
 
@@ -558,13 +568,13 @@ class RaidBossService:
                stream_limit,
                (SELECT COUNT(*) FROM raid_boss_streams WHERE event_id = raid_boss_events.id) AS streams_used
         FROM raid_boss_events
-        WHERE broadcaster_id = ?
+        WHERE (broadcaster_id = ? OR id=(SELECT event_id FROM mimic_channels WHERE broadcaster_id=?))
           AND status = 'active'
         LIMIT 1
         """
 
         async with self.db.acquire() as connection:
-            row = await connection.fetchone(query, (str(broadcaster_id),))
+            row = await connection.fetchone(query, (str(broadcaster_id), str(broadcaster_id)))
 
         return self._event_from_row(row) if row else None
 
@@ -691,6 +701,10 @@ class RaidBossService:
             return RaidAttackResult(0, 0, "", None, False, False, error="There is no active boss.")
 
         stream_id = str(stream_id)
+        if event.boss_tier == "mimic":
+            if datetime.now(UTC) >= mistletoe.END:
+                return RaidAttackResult(0, event.current_hp, event.boss_name, None, False, False, error="The holiday hunt has ended.")
+            await self.gift_mimic_supplies(broadcaster_id, user_id, username)
         player = await self._get_player(broadcaster_id, user_id)
         weapon = player["equipped_weapon"] if player else None
         weapon_durability = int(player["weapon_durability"]) if player else 0
@@ -919,6 +933,16 @@ class RaidBossService:
                 if flag_weapon:
                     await connection.execute("UPDATE raid_boss_inventory SET durability = MAX(durability - 1, 0) WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?", (self.inventory_scope(broadcaster_id, str(flag_weapon)), str(flag_bearer["user_id"]), str(flag_weapon)))
 
+            if event.boss_tier == "mimic":
+                await self.mimic_hit(connection, broadcaster_id, user_id, credited_damage)
+                if flag_bearer_bonus_damage:
+                    await self.mimic_hit(connection, broadcaster_id, flag_bearer["user_id"], flag_bearer_bonus_damage)
+                crossed = mistletoe.milestones(row["current_hp"]) - mistletoe.milestones(before["current_hp"])
+                if crossed:
+                    await self.pay_mimic_channels(connection, event.id, crossed * 10_000)
+                if row["current_hp"] == 0:
+                    await self.settle_mimic(connection, event.id, 0)
+
             if potion_uses:
                 await connection.execute("UPDATE raid_boss_players SET potion_attacks_remaining = MAX(potion_attacks_remaining - ?, 0) WHERE broadcaster_id = ? AND user_id = ?", (potion_uses, broadcaster_id, user_id))
 
@@ -961,7 +985,13 @@ class RaidBossService:
         if checkpoint is not None and current_hp > 0:
             await self.send_announcement(broadcaster_id, HEALTH_CHECKPOINT_MESSAGES[checkpoint].format(boss_name=event.boss_name), "purple")
 
-        if current_hp == 0:
+        if event.boss_tier == "mimic" and crossed:
+            message = f"Mistletoe Mimic milestone! {current_hp:,} HP remains. Attackers earned {crossed * 10000:,} points in each channel where they fought."
+            if current_hp == 0:
+                message += " The Mimic is defeated! Finale points, global weapons and tickets have been delivered."
+            await self.announce_mimic(message)
+
+        if current_hp == 0 and event.boss_tier != "mimic":
             reward = await self.resolve(broadcaster_id, defeated=True, final_hitter_id=user_id, final_hitter_name=username)
 
             if reward > 0:
@@ -1026,7 +1056,7 @@ class RaidBossService:
 
         streams_used = int(row["streams_used"])
 
-        if event.boss_tier != "tutorial" and streams_used > event.stream_limit:
+        if event.boss_tier not in {"tutorial", "mimic"} and streams_used > event.stream_limit:
             reward = await self.resolve(broadcaster_id, defeated=False)
             return None, reward
 
@@ -1573,20 +1603,22 @@ class RaidBossService:
             "items": tuple(str(item["item_id"]) for item in items)
         }
 
-    async def resolve(self, broadcaster_id: str, defeated: bool, final_hitter_id: str | None = None, final_hitter_name: str | None = None) -> int:
+    async def resolve(self, broadcaster_id: str, defeated: bool, final_hitter_id: str | None = None, final_hitter_name: str | None = None, *, takeover: bool = False) -> int:
         event = await self.get_active_event(broadcaster_id)
 
         if event is None:
             return 0
 
-        damage_dealt = event.max_hp - event.current_hp
+        if event.boss_tier == "mimic":
+            return 0
+        damage_dealt = event.max_hp if takeover else event.max_hp - event.current_hp
         payout_pool = round(event.reward_pool * damage_dealt / event.max_hp)
         payout_pool = minimum_main_boss_pool(event.boss_tier, defeated, damage_dealt, event.max_hp, payout_pool)
         status = "defeated" if defeated else "failed"
 
         async with self.db.acquire() as connection:
             async with immediate_transaction(connection):
-                difficulty = await load_difficulty(connection, broadcaster_id) if event.boss_tier == "mini" else None
+                difficulty = await load_difficulty(connection, broadcaster_id) if event.boss_tier == "mini" and not takeover else None
                 resolution = await connection.fetchone(
                     """
                     UPDATE raid_boss_events
