@@ -105,6 +105,15 @@ UTILITY_COMMANDS = CommandGroupDefinition(
             global_command=GlobalCommandName.KAMIKAZE,
             slowmode=CommandSlowmode.EXEMPT
         ),
+        CommandDefinition(
+            "!snowball <username|roll>",
+            "During the holiday event, throw a snowball or pack a layer to improve your odds. Throws share the !kamikaze cooldown.",
+            global_command=GlobalCommandName.KAMIKAZE,
+        ),
+        CommandDefinition(
+            "!present",
+            "During the holiday event, open a daily present worth 0–500 loyalty points. Resets at midnight Eastern.",
+        ),
         CommandDefinition("!hi [username]", "Say hello to yourself or another chatter.", global_command=GlobalCommandName.HI),
         CommandDefinition("!choice <options>", "Randomly choose from the supplied space-separated options.", global_command=GlobalCommandName.CHOICE),
         CommandDefinition("!8ball <question>", "Ask a yes/no question for a random, conversational prediction.", global_command=GlobalCommandName.EIGHT_BALL),
