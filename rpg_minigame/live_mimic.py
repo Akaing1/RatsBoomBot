@@ -26,6 +26,7 @@ class LiveMimic:
             try:
                 if now >= mistletoe.END:
                     async with self._shared_inventory_lock, self.db.acquire() as connection, immediate_transaction(connection):
+                        await connection.execute("DELETE FROM snowball_state_2026")
                         event = await connection.fetchone("SELECT * FROM raid_boss_events WHERE boss_tier='mimic' AND status='active'")
                         if event:
                             await self.settle_mimic(connection, event["id"], event["current_hp"])

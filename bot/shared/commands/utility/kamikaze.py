@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 
 from rpg_minigame.mistletoe import START, END, EVENT_TIMEZONE
+from storage import snowball_state
 from storage.transactions import immediate_transaction
 
 from twitchio.ext import commands
@@ -25,7 +26,6 @@ class KamikazeCommands(commands.Component):
 
     def __init__(self, bot):
         self.bot = bot
-        self._snowballs = {}
         self._remod_tasks: set[asyncio.Task] = set()
         self._kamikaze_cooldowns: dict[tuple[str, str], float] = {}
         self._kamikaze_cooldown_notices: dict[tuple[str, str], set[str]] = {}
@@ -192,6 +192,20 @@ class KamikazeCommands(commands.Component):
 
         return True
 
+    async def reserve_game_action(self, ctx, channel, user, *, snowball=False):
+        layers = 0
+        remaining = self.get_kamikaze_cooldown_remaining(channel, user)
+        if not remaining and START <= datetime.now(EVENT_TIMEZONE) < END:
+            remaining, layers = await snowball_state.reserve_throw(
+                self.bot.services.achievements.db, channel, user, self.KAMIKAZE_COOLDOWN_SECONDS, snowball
+            )
+        if remaining:
+            if self.should_send_kamikaze_cooldown_notice(channel, user, remaining):
+                await ctx.reply(f"Try again in {self.format_cooldown(remaining)}.")
+            return None
+        self.start_kamikaze_cooldown(channel, user)
+        return layers
+
     @commands.command(name="kamikaze")
     async def kamikaze(self, ctx: commands.Context, target: LocalizedUser = None) -> None:
         services = self.bot.services
@@ -263,7 +277,8 @@ class KamikazeCommands(commands.Component):
                 await ctx.reply("Protected users must choose someone else to bomb.")
                 return
 
-            self.start_kamikaze_cooldown(broadcaster_id, caller_id)
+            if await self.reserve_game_action(ctx, broadcaster_id, caller_id) is None:
+                return
 
             await ctx.reply("You bomb yourself...")
 
@@ -296,7 +311,8 @@ class KamikazeCommands(commands.Component):
             return
 
         if target_is_protected:
-            self.start_kamikaze_cooldown(broadcaster_id, caller_id)
+            if await self.reserve_game_action(ctx, broadcaster_id, caller_id) is None:
+                return
 
             await ctx.reply(f"{caller.name} tried to bomb a protected target and blew themselves up instead.")
 
@@ -314,7 +330,8 @@ class KamikazeCommands(commands.Component):
             return
 
         if caller_is_protected:
-            self.start_kamikaze_cooldown(broadcaster_id, caller_id)
+            if await self.reserve_game_action(ctx, broadcaster_id, caller_id) is None:
+                return
 
             timed_out = await self.timeout_with_moderator_restore(channel, broadcaster_id, target_id, target.name)
 
@@ -336,7 +353,8 @@ class KamikazeCommands(commands.Component):
             )
             return
 
-        self.start_kamikaze_cooldown(broadcaster_id, caller_id)
+        if await self.reserve_game_action(ctx, broadcaster_id, caller_id) is None:
+            return
 
         bomb_roll = random.randint(1, 100)
         pets = getattr(services, "pets", None)
@@ -441,19 +459,10 @@ class KamikazeCommands(commands.Component):
             return
         caller = ctx.chatter
         user = str(caller.id)
-        key = (channel, user)
         if target.lower() == "roll":
-            layers, ready, warned = self._snowballs.get(key, (0, 0, False))
-            now = time.monotonic()
-            if now < ready:
-                if not warned:
-                    self._snowballs[key] = (layers, ready, True)
-                    await ctx.reply("Catch your breath! The snow needs a moment to settle.")
-            elif layers == 5:
-                await ctx.reply("Five layers already! Pick a chatter and let it fly.")
-            else:
-                self._snowballs[key] = (layers + 1, now + 120, False)
-                await ctx.reply(f"{caller.name} has packed {layers + 1}/5 layers of snow! Watch out!")
+            message = await snowball_state.roll(self.bot.services.achievements.db, channel, user, caller.name)
+            if message:
+                await ctx.reply(message)
             return
         victim = await self.bot.services.chatters.resolve(channel, target) if target else None
         if victim is None or str(victim.id) == user:
@@ -464,15 +473,9 @@ class KamikazeCommands(commands.Component):
         if protected and shielded:
             await ctx.reply("Both snow forts are protected! Choose another chatter.")
             return
-        remaining = self.get_kamikaze_cooldown_remaining(channel, user)
-        if remaining:
-            if self.should_send_kamikaze_cooldown_notice(channel, user, remaining):
-                await ctx.reply(f"Your next throw is ready in {self.format_cooldown(remaining)}.")
+        layers = await self.reserve_game_action(ctx, channel, user, snowball=True)
+        if layers is None:
             return
-        self.start_kamikaze_cooldown(channel, user)
-        layers, ready, warned = self._snowballs.pop(key, (0, 0, False))
-        if time.monotonic() < ready:
-            self._snowballs[key] = (0, ready, warned)
         hit = not shielded and (protected or random.randint(1, 100) <= 25 + layers * 5)
         recipient = victim if hit else caller
         db = self.bot.services.achievements.db
