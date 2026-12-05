@@ -1,10 +1,11 @@
 """Combat and reward rules for the 2026 shared Mistletoe Mimic encounter."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timedelta, timezone
 
-START = datetime(2026, 12, 11, tzinfo=UTC)
-END = datetime(2027, 1, 1, tzinfo=UTC)
+EVENT_TIMEZONE = timezone(timedelta(hours=-5), "EST")
+START = datetime(2026, 12, 7, tzinfo=EVENT_TIMEZONE)
+END = datetime(2027, 1, 1, tzinfo=EVENT_TIMEZONE)
 MAX_HP = 500_000
 MILESTONE_DAMAGE = MAX_HP // 5
 

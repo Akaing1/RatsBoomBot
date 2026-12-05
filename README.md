@@ -176,7 +176,8 @@ Boss Hunt is the separate RPG minigame with scheduled bosses, attacks, weapons, 
 
 Automatic mini-boss difficulty adjusts with prior encounters. Contribution and final-hit rewards use the channel currency. The viewer guide covers attacks, equipment, consumables, crafting, repairs, and loot. See [adaptive mini-boss difficulty](docs/dynamic-mini-bosses.md) and [Boss Hunt payouts](docs/raid-progress-payouts.md).
 
-**Mistletoe Mimic (2026)** is in development for December 11–31 UTC. Release 18 includes the rules for a shared 500,000 HP boss, 100,000-damage milestones, finale rewards, and the global *Gift Inspector 2026* achievement for a viewer’s first recorded contribution. Live takeover, attack routing and reward delivery are still pending.
+**Mistletoe Mimic (2026)** is in development for December 7–31 Eastern (UTC−5). Release 18 includes the rules for a shared 500,000 HP boss, 100,000-damage milestones, finale rewards, and the global *Gift Inspector 2026* achievement for a viewer’s first recorded contribution. Live takeover, attack routing and reward delivery are still pending.
+During the event, `!present` grants 0–500 loyalty points once per viewer per channel per day, resetting at midnight Eastern. Coal unlocks a hidden global badge. Where kamikaze is enabled, `!snowball @viewer` shares its ten-minute cooldown and protection rules. A hit freezes the target for five seconds and a miss freezes the thrower. Roll with `!snowball roll` every two minutes to raise the next throw from 25% to at most 50%. The first throw earns a global participation badge.
 
 ### Clips
 

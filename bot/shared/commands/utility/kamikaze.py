@@ -2,6 +2,10 @@ import asyncio
 import logging
 import random
 import time
+from datetime import datetime
+
+from rpg_minigame.mistletoe import START, END, EVENT_TIMEZONE
+from storage.transactions import immediate_transaction
 
 from twitchio.ext import commands
 
@@ -21,6 +25,7 @@ class KamikazeCommands(commands.Component):
 
     def __init__(self, bot):
         self.bot = bot
+        self._snowballs = {}
         self._remod_tasks: set[asyncio.Task] = set()
         self._kamikaze_cooldowns: dict[tuple[str, str], float] = {}
         self._kamikaze_cooldown_notices: dict[tuple[str, str], set[str]] = {}
@@ -117,13 +122,13 @@ class KamikazeCommands(commands.Component):
 
         return False
 
-    async def timeout_user(self, channel, broadcaster_id: str, user_id: str, username: str) -> bool:
+    async def timeout_user(self, channel, broadcaster_id: str, user_id: str, username: str, duration=None, reason="Blown up.") -> bool:
         try:
             await channel.timeout_user(
                 moderator=broadcaster_id,
                 user=user_id,
-                duration=self.KAMIKAZE_DURATION_SECONDS,
-                reason="Blown up."
+                duration=duration or self.KAMIKAZE_DURATION_SECONDS,
+                reason=reason
             )
         except Exception:
             LOGGER.exception(
@@ -175,9 +180,9 @@ class KamikazeCommands(commands.Component):
             broadcaster_id
         )
 
-    async def timeout_with_moderator_restore(self, channel, broadcaster_id: str, user_id: str, username: str) -> bool:
+    async def timeout_with_moderator_restore(self, channel, broadcaster_id: str, user_id: str, username: str, **options) -> bool:
         was_moderator = await self.is_moderator(channel, user_id, username, broadcaster_id)
-        timed_out = await self.timeout_user(channel, broadcaster_id, user_id, username)
+        timed_out = await self.timeout_user(channel, broadcaster_id, user_id, username, **options)
 
         if not timed_out:
             return False
@@ -386,3 +391,106 @@ class KamikazeCommands(commands.Component):
             f"{caller.name} missed and blew themselves up~ they have been "
             f"timed out for {self.KAMIKAZE_DURATION_SECONDS} seconds."
         )
+
+    @staticmethod
+    async def unlock_holiday_badge(connection, user_id, badge):
+        await connection.execute("""
+            INSERT INTO achievement_unlocks (user_id,broadcaster_id,achievement_id,tier,unlocked_at)
+            VALUES (?, '', ?, 4, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id,broadcaster_id,achievement_id,tier) DO NOTHING
+        """, (user_id, badge))
+
+    @commands.command(name="present")
+    async def present(self, ctx: commands.Context):
+        now = datetime.now(EVENT_TIMEZONE)
+        channel = get_context_broadcaster_id(ctx)
+        if not channel or not START <= now < END:
+            return
+        caller = ctx.chatter
+        user = str(caller.id)
+        points = self.bot.services.points
+        async with points.db.acquire() as connection, immediate_transaction(connection):
+            amount = random.randint(0, 500)
+            await connection.execute("""
+                INSERT OR IGNORE INTO holiday_presents_2026 VALUES (?, ?, ?, ?)
+            """, (channel, user, now.date().isoformat(), amount))
+            claimed = (await connection.fetchone("SELECT changes() AS n"))["n"]
+            if claimed and amount:
+                await connection.execute("""
+                    INSERT INTO viewers (broadcaster_id,user_id,username,points,messages)
+                    VALUES (?, ?, ?, ?, 0) ON CONFLICT(broadcaster_id,user_id)
+                    DO UPDATE SET points=points+excluded.points, username=excluded.username
+                """, (channel, user, caller.name, amount))
+                if points.chatter_stats is not None:
+                    await points.chatter_stats.record_points_earned(channel, user, amount, connection)
+            elif claimed:
+                await self.unlock_holiday_badge(connection, user, "coal_2026")
+        if not claimed:
+            await ctx.reply("You've already opened today's present here. Come back tomorrow!")
+        elif amount:
+            await ctx.reply(f"You unwrap a present filled with {amount} loyalty points!")
+        else:
+            await ctx.reply("A lump of coal! Santa even left a badge for your collection.")
+
+    @commands.command(name="snowball")
+    async def snowball(self, ctx: commands.Context, target: str = ""):
+        channel = get_context_broadcaster_id(ctx)
+        if not channel or not START <= datetime.now(EVENT_TIMEZONE) < END:
+            return
+        if not is_global_command_enabled(self.bot, ctx, GlobalCommandName.KAMIKAZE):
+            return
+        caller = ctx.chatter
+        user = str(caller.id)
+        key = (channel, user)
+        if target.lower() == "roll":
+            layers, ready, warned = self._snowballs.get(key, (0, 0, False))
+            now = time.monotonic()
+            if now < ready:
+                if not warned:
+                    self._snowballs[key] = (layers, ready, True)
+                    await ctx.reply("Catch your breath! The snow needs a moment to settle.")
+            elif layers == 5:
+                await ctx.reply("Five layers already! Pick a chatter and let it fly.")
+            else:
+                self._snowballs[key] = (layers + 1, now + 120, False)
+                await ctx.reply(f"{caller.name} has packed {layers + 1}/5 layers of snow! Watch out!")
+            return
+        victim = await self.bot.services.chatters.resolve(channel, target) if target else None
+        if victim is None or str(victim.id) == user:
+            await ctx.reply("Choose another chatter with !snowball @username, or pack snow with !snowball roll.")
+            return
+        protected = self.is_protected_target(user, channel)
+        shielded = self.is_protected_target(str(victim.id), channel)
+        if protected and shielded:
+            await ctx.reply("Both snow forts are protected! Choose another chatter.")
+            return
+        remaining = self.get_kamikaze_cooldown_remaining(channel, user)
+        if remaining:
+            if self.should_send_kamikaze_cooldown_notice(channel, user, remaining):
+                await ctx.reply(f"Your next throw is ready in {self.format_cooldown(remaining)}.")
+            return
+        self.start_kamikaze_cooldown(channel, user)
+        layers, ready, warned = self._snowballs.pop(key, (0, 0, False))
+        if time.monotonic() < ready:
+            self._snowballs[key] = (0, ready, warned)
+        hit = not shielded and (protected or random.randint(1, 100) <= 25 + layers * 5)
+        recipient = victim if hit else caller
+        db = self.bot.services.achievements.db
+        async with db.acquire() as connection:
+            await self.unlock_holiday_badge(connection, user, "snowball_2026")
+        applied = await self.timeout_with_moderator_restore(
+            self.bot.create_partialuser(channel), channel, str(recipient.id), recipient.name,
+            duration=5, reason="Holiday snowball fight!"
+        )
+        if not applied:
+            await ctx.reply("The snowball crumbled before the timeout landed!")
+        elif hit:
+            async with db.acquire() as connection, immediate_transaction(connection):
+                await connection.execute("""
+                    INSERT INTO snowball_hits_2026 VALUES (?,1)
+                    ON CONFLICT(user_id) DO UPDATE SET hits=hits+1
+                """, (user,))
+                total = (await connection.fetchone("SELECT hits FROM snowball_hits_2026 WHERE user_id=?", (user,)))["hits"]
+            await ctx.send(f"Splat! {victim.name} is buried for 5 seconds. {caller.name} has landed {total} snowballs!")
+        else:
+            await ctx.send(f"{caller.name} missed! Five seconds in the naughty corner to brush off the snow.")
