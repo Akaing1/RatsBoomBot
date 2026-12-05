@@ -113,6 +113,7 @@ UTILITY_COMMANDS = CommandGroupDefinition(
         CommandDefinition(
             "!present",
             "During the holiday event, open a daily present worth 0–500 loyalty points. Resets at midnight Eastern.",
+            feature=FeatureName.CHANNEL,
         ),
         CommandDefinition("!hi [username]", "Say hello to yourself or another chatter.", global_command=GlobalCommandName.HI),
         CommandDefinition("!choice <options>", "Randomly choose from the supplied space-separated options.", global_command=GlobalCommandName.CHOICE),
