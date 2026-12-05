@@ -2,9 +2,9 @@ import asyncio
 import logging
 import random
 import time
-from datetime import UTC, datetime
+from datetime import datetime
 
-from rpg_minigame.mistletoe import START, END
+from rpg_minigame.mistletoe import START, END, EVENT_TIMEZONE
 from storage.transactions import immediate_transaction
 
 from twitchio.ext import commands
@@ -402,7 +402,7 @@ class KamikazeCommands(commands.Component):
 
     @commands.command(name="present")
     async def present(self, ctx: commands.Context):
-        now = datetime.now(UTC)
+        now = datetime.now(EVENT_TIMEZONE)
         channel = get_context_broadcaster_id(ctx)
         if not channel or not START <= now < END:
             return
@@ -435,7 +435,7 @@ class KamikazeCommands(commands.Component):
     @commands.command(name="snowball")
     async def snowball(self, ctx: commands.Context, target: str = ""):
         channel = get_context_broadcaster_id(ctx)
-        if not channel or not START <= datetime.now(UTC) < END:
+        if not channel or not START <= datetime.now(EVENT_TIMEZONE) < END:
             return
         if not is_global_command_enabled(self.bot, ctx, GlobalCommandName.KAMIKAZE):
             return
