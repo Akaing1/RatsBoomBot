@@ -176,7 +176,7 @@ Boss Hunt is the separate RPG minigame with scheduled bosses, attacks, weapons, 
 
 Automatic mini-boss difficulty adjusts with prior encounters. Contribution and final-hit rewards use the channel currency. The viewer guide covers attacks, equipment, consumables, crafting, repairs, and loot. See [adaptive mini-boss difficulty](docs/dynamic-mini-bosses.md) and [Boss Hunt payouts](docs/raid-progress-payouts.md).
 
-**Mistletoe Mimic (2026)** is in development for December 11–31 UTC. Release 18 includes the rules for a shared 1,000,000 HP boss, 200,000-damage milestones, finale rewards, and the global *Gift Inspector 2026* achievement for a viewer’s first recorded contribution. Live takeover, attack routing and reward delivery are still pending.
+**Mistletoe Mimic (2026)** is in development for December 11–31 UTC. Release 18 includes the rules for a shared 500,000 HP boss, 100,000-damage milestones, finale rewards, and the global *Gift Inspector 2026* achievement for a viewer’s first recorded contribution. Live takeover, attack routing and reward delivery are still pending.
 
 ### Clips
 

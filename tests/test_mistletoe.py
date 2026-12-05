@@ -4,15 +4,15 @@ from rpg_minigame.mistletoe import FinaleReward, Hit, apply_hit, finale_reward
 
 
 def test_crossings_and_overkill():
-    assert apply_hit(800_001, 1) == Hit(800_000, 1, 10_000)
-    assert apply_hit(800_000, 1) == Hit(799_999, 1, 0)
-    assert apply_hit(201_000, 300_000) == Hit(0, 201_000, 20_000)
+    assert apply_hit(400_001, 1) == Hit(400_000, 1, 10_000)
+    assert apply_hit(400_000, 1) == Hit(399_999, 1, 0)
+    assert apply_hit(101_000, 300_000) == Hit(0, 101_000, 20_000)
     with pytest.raises(ValueError):
         apply_hit(0, 1)
 
 
 @pytest.mark.parametrize(("hp", "rank", "expected"), [
-    (1_000_000, 1, FinaleReward(0, 2, 0, 0)),
+    (500_000, 1, FinaleReward(0, 2, 0, 0)),
     (1, 1, FinaleReward(80_000, 2, 0, 0)),
     (0, 10, FinaleReward(120_000, 3, 1, 0.05)),
     (0, 11, FinaleReward(100_000, 2, 1, 0)),
