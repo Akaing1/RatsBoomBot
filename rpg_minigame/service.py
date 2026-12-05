@@ -1339,11 +1339,11 @@ class RaidBossService:
         }
         return weapons, equipped, equipped_durability, potions
 
-    async def repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> str:
+    async def repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> int | str:
         async with self._shared_inventory_lock:
             return await self._repair(broadcaster_id, user_id, weapon, config)
 
-    async def _repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> str:
+    async def _repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> int | str:
         weapon = self.normalize_item(weapon, config)
 
         if weapon not in WEAPON_TYPES:
@@ -1359,10 +1359,14 @@ class RaidBossService:
                 return "not_owned"
 
             max_durability = self.weapon_max_durability(weapon, config)
-            repair_cost = self.weapon_repair_cost(weapon, config)
+            durability = max(0, int(owned["durability"]))
 
-            if int(owned["durability"]) >= max_durability:
+            if durability >= max_durability:
                 return "full"
+
+            missing = max_durability - durability
+            full_cost = self.weapon_repair_cost(weapon, config)
+            repair_cost = (full_cost * missing + max_durability - 1) // max_durability
 
             balance = await connection.fetchone(
                 "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
@@ -1383,7 +1387,7 @@ class RaidBossService:
 
             await self._record_community_progress(connection, broadcaster_id, user_id, "repairs")
 
-        return "repaired"
+        return repair_cost
 
     async def get_dashboard_metrics(self, broadcaster_id: str) -> dict[str, object] | None:
         query = """

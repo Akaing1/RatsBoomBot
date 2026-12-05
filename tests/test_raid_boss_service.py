@@ -760,7 +760,7 @@ async def test_weapon_durability_disables_bonus_until_repaired(tmp_path) -> None
         assert broken.damage == 100
         assert broken.weapon is None
         assert broken.broken_weapon == "basic_sword"
-        assert repair == "repaired"
+        assert repair == 150
         assert repaired.damage == 180
         assert await points.get_points("channel-1", "user-1") == 1650  # includes first repair reward
 
@@ -1380,8 +1380,8 @@ async def test_overclocked_weapon_purchase_and_repair_use_tier_values(tmp_path) 
             await connection.execute("UPDATE raid_boss_inventory SET durability = 1 WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?", ("channel-1", "user-1", "overclocked_sword"))
 
         assert item["durability"] == 25
-        assert await service.repair("channel-1", "user-1", "overclocked sword", config) == "repaired"
-        assert await points.get_points("channel-1", "user-1") == 1750  # includes first repair reward
+        assert await service.repair("channel-1", "user-1", "overclocked sword", config) == 240
+        assert await points.get_points("channel-1", "user-1") == 1760  # includes first repair reward
 
 
 @pytest.mark.asyncio
