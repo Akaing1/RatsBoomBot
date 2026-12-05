@@ -42,3 +42,26 @@ class LiveMimicTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await conn.fetchone("SELECT COUNT(*) n FROM pet_summon_tickets"))["n"], 3)
                     self.assertEqual((await conn.fetchone("SELECT COUNT(*) n FROM mimic_gifts"))["n"], 2)
                     self.assertIsNotNone(await conn.fetchone("SELECT 1 FROM raid_boss_inventory WHERE broadcaster_id=''"))
+
+    async def test_expiry_after_restart_uses_global_rank_and_channel_balances(self):
+        with tempfile.TemporaryDirectory() as directory:
+            async with asqlite.create_pool(str(Path(directory) / "bot.db")) as db:
+                await run_migrations(db)
+                game = RaidBossService(None, db)
+                game.start_reminders = AsyncMock()
+                config = RaidBossConfig(base_damage_min=100, base_damage_max=100, critical_chance=0)
+                for channel in ("A", "B"):
+                    await game.join_mimic(channel)
+                    with patch.object(mistletoe, "END", datetime.now(UTC) + timedelta(days=1)):
+                        await game.attack(channel, channel, "viewer", "rat", config)
+                async with db.acquire() as connection:
+                    await connection.execute("UPDATE raid_boss_events SET current_hp=300000 WHERE boss_tier='mimic'")
+                restored = RaidBossService(None, db)
+                with patch.object(mistletoe, "START", datetime.now(UTC) - timedelta(days=2)), patch.object(mistletoe, "END", datetime.now(UTC) - timedelta(days=1)):
+                    await restored._holiday_clock()
+                    await restored._holiday_clock()
+                async with db.acquire() as connection:
+                    balances = await connection.fetchall("SELECT points FROM viewers WHERE user_id='viewer'")
+                    self.assertEqual([row["points"] for row in balances], [40000, 40000])
+                    self.assertEqual((await connection.fetchone("SELECT COUNT(*) AS n FROM pet_summon_tickets"))["n"], 2)
+                    self.assertIsNone(await connection.fetchone("SELECT 1 FROM raid_boss_inventory"))
