@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-START = datetime(2026, 12, 11, tzinfo=UTC)
+START = datetime(2026, 12, 7, tzinfo=UTC)
 END = datetime(2027, 1, 1, tzinfo=UTC)
 MAX_HP = 500_000
 MILESTONE_DAMAGE = MAX_HP // 5
