@@ -1,11 +1,12 @@
 from collections import Counter
+from html import unescape
 from types import SimpleNamespace
 
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from bot.profiles import ChannelProfile, activate_profile, clear_profiles
+from bot.profiles import DEFAULT_OUTGOING_RAID_MESSAGE, ChannelProfile, activate_profile, clear_profiles
 from bot.services.channels.feature_toggle import FeatureToggleService
 from bot.services.channels.profile_settings import ProfileSettingsService
 from web.channel.settings_book import build_settings_sections
@@ -238,11 +239,15 @@ def test_sidebar_navigation_and_group_descriptions_use_command_registry():
 
 
 def test_raid_messages_have_separate_groups_and_outgoing_fields_share_a_card():
+    from dataclasses import replace
+
     try:
         context, _, _ = settings_context('events')
         events = next(section for section in context['settings_sections'] if section['key'] == 'events')
-        assert [entry.definition.key for entry in events['groups']['Outgoing raid messages']] == [
+        outgoing_fields = events['groups']['Outgoing raid messages']
+        assert [entry.definition.key for entry in outgoing_fields] == [
             'raid_messages.outgoing', 'raid_messages.outgoing_subscriber']
+        outgoing_fields[1] = replace(outgoing_fields[1], effective_value='Custom subscriber raid message')
         assert 'Incoming raid messages' not in events['groups']
         assert events['group_toggles']['Outgoing raid messages'][0]['name'] == 'raid_responses'
         html = templates.env.get_template('channel/settings.html').render(**context)
@@ -251,6 +256,10 @@ def test_raid_messages_have_separate_groups_and_outgoing_fields_share_a_card():
         assert 'name="setting_name" value="raid_messages.incoming"' not in html
         assert html.count('name="setting_name" value="automatic_shoutouts.raid_message"') == 1
         assert 'id="settings-control-feature-raid_responses"' in html
+        outgoing = unescape(html.split('data-setting-key="raid_messages.outgoing"', 1)[1].split('</article>', 1)[0])
+        subscriber = html.split('data-setting-key="raid_messages.outgoing_subscriber"', 1)[1].split('</article>', 1)[0]
+        assert f'placeholder="{DEFAULT_OUTGOING_RAID_MESSAGE}" aria-label="Non-subscriber raid message"></textarea>' in outgoing
+        assert '>Custom subscriber raid message</textarea>' in subscriber
     finally:
         clear_profiles()
 

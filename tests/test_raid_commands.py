@@ -95,17 +95,24 @@ async def test_start_raid_is_broadcaster_only() -> None:
 
 
 @pytest.mark.asyncio
-async def test_start_raid_requires_both_messages() -> None:
+@pytest.mark.parametrize(("outgoing", "subscriber", "expected"), [
+    (None, None, ["broadcaster raid!"]),
+    ("Raid @{target_name}!", " ", ["Raid @targetchannel!"]),
+    (" ", "Subscriber raid @{target_name}!", ["broadcaster raid!", "Subscriber raid @targetchannel!"]),
+])
+async def test_start_raid_allows_blank_messages(outgoing, subscriber, expected) -> None:
     bot = FakeBot()
     commands = RaidCommands(bot)
     context = FakeContext("channel-1", "channel-1")
-    profile = ChannelProfile(channel_name="broadcaster", raid_messages=RaidMessages(outgoing="Raid @{target_name}!"))
+    profile = ChannelProfile(channel_name="broadcaster",
+                             raid_messages=RaidMessages(outgoing=outgoing, outgoing_subscriber=subscriber))
     activate_profile("channel-1", profile)
 
     await commands.start_raid.callback(commands, context, "targetchannel")
 
-    assert bot.raid_broadcaster.targets == []
-    assert context.replies == ["Both outgoing raid messages must be configured before starting a raid."]
+    assert bot.raid_broadcaster.targets == [bot.target]
+    assert context.messages == expected
+    assert context.replies == []
 
 
 @pytest.mark.asyncio

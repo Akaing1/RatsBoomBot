@@ -1072,6 +1072,12 @@ class LiveChatService:
         return [message.as_dict() for message in self.messages.get(str(broadcaster_id), ())
                 if not message.deleted and message_matches_view(message, view)]
 
+    def publish_dashboard_notice(self, broadcaster_id: str, message: str, *, settings_path: str) -> None:
+        notice = {"event": "dashboard-chat-notice", "message": message, "settings_path": settings_path}
+        for queue in self.subscribers.get(str(broadcaster_id), ()):
+            if not queue.full():
+                queue.put_nowait(notice)
+
     def clear_chat(self, broadcaster_id: str, *, platform: str = "twitch") -> None:
         """Clear selected chat history and notify open dashboards."""
         broadcaster_id = str(broadcaster_id)

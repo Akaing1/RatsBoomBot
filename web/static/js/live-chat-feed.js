@@ -812,13 +812,15 @@
             });
             document.addEventListener("dashboard-chat-send-error", onSendError);
             window.addEventListener("beforeunload", () => document.removeEventListener("dashboard-chat-send-error", onSendError), {once: true});
-            const onNotice = event => renderMessage(feed, {
+            const showNotice = (detail, audience) => renderMessage(feed, {
                 id: `local-notice:${++localErrorSequence}`, platform: 'twitch', kind: 'notice',
-                local_only: true, is_bot: true, display_name: 'RatsBoomBot · Only you', message: event.detail.message, action: event.detail.action,
+                local_only: true, is_bot: true, display_name: `RatsBoomBot · ${audience}`, message: detail.message, action: detail.action,
                 timestamp: new Date().toISOString()
             });
+            const onNotice = event => showNotice(event.detail, 'Only you');
             document.addEventListener('dashboard-chat-notice', onNotice);
             window.addEventListener('beforeunload', () => document.removeEventListener('dashboard-chat-notice', onNotice), {once: true});
+            source.addEventListener('dashboard-chat-notice', event => showNotice(JSON.parse(event.data), 'Dashboard only'));
         }
         source.addEventListener("chat-participants", event => {
             try {
