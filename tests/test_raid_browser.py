@@ -40,6 +40,25 @@ async def test_identical_cache_misses_share_one_request_when_a_caller_cancels():
 
 
 @pytest.mark.asyncio
+async def test_live_stream_batches_can_overlap_without_changing_batch_order(monkeypatch):
+    started = set()
+    ready = asyncio.Event()
+
+    async def fetch(bot, broadcaster_id, path, params):
+        ids = params["user_id"]
+        started.add(ids[0])
+        if len(started) == 3:
+            ready.set()
+        await ready.wait()
+        return {"data": [{"user_id": user_id} for user_id in ids]}
+
+    monkeypatch.setattr(dashboard, "raid_browser_cached_request", fetch)
+    ids = [str(index) for index in range(201)]
+    streams = await asyncio.wait_for(dashboard.raid_browser_streams_for_ids(None, "1", ids), timeout=1)
+    assert [item["user_id"] for item in streams] == ids
+
+
+@pytest.mark.asyncio
 async def test_shared_lookup_failure_is_not_cached_and_can_be_retried():
     api = AsyncMock(side_effect=[RuntimeError("temporary"), {"data": []}])
     bot = SimpleNamespace(_http=SimpleNamespace(request_json=api))
@@ -150,7 +169,7 @@ async def test_per_channel_profiles_are_reused_after_one_hour(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_response_enrichments_start_together_before_first_render(monkeypatch):
-    runtime(monkeypatch, [{"data": [{"game_id": "", "tags": []}]}, {"data": [stream("2")]}])
+    runtime(monkeypatch, {"channels": [{"data": [{"game_id": "", "tags": []}]}], "streams": [{"data": [stream("2")]}]})
     monkeypatch.setattr(dashboard, "get_suggested_streamers", AsyncMock(return_value=([], None)))
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=([], {})))
     monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
@@ -180,19 +199,30 @@ async def test_response_enrichments_start_together_before_first_render(monkeypat
 
 @pytest.mark.asyncio
 async def test_source_lookups_run_together_and_availability_reuses_their_results(monkeypatch):
-    runtime(monkeypatch, [{"data": [{"game_id": "", "tags": []}]}, {"data": [stream("2")]}])
+    api = runtime(monkeypatch, [])
     started, ready = set(), asyncio.Event()
     teams = [stream("3")]
 
     def lookup(name, result):
-        async def run(*args):
+        async def run(*args, **kwargs):
             started.add(name)
-            if len(started) == 3:
+            if len(started) == 5:
                 ready.set()
             await asyncio.wait_for(ready.wait(), 1)
             return result
         return run
 
+    metadata = lookup("channel metadata", {"data": [{"game_id": "", "tags": []}]})
+    favorites = lookup("live favorites", {"data": [stream("2")]})
+
+    async def respond(route):
+        if route.path == "channels":
+            return await metadata()
+        if route.path == "streams" and route.params.get("user_id") == ["2"]:
+            return await favorites()
+        return {"data": []}
+
+    api.side_effect = respond
     monkeypatch.setattr(dashboard, "get_suggested_streamers", lookup("suggested", ([], None)))
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", lookup("teams", (teams, {"3": ["Our Team"]})))
     monkeypatch.setattr(dashboard, "raid_browser_followed_streams", lookup("followed", []))
@@ -200,7 +230,7 @@ async def test_source_lookups_run_together_and_availability_reuses_their_results
     monkeypatch.setattr(dashboard, "raid_browser_collection_visibility", visibility)
     response = await dashboard.channel_raid_browser(request(), favorites="2", favorites_only=True, sort="for_you")
     assert response.status_code == 200
-    assert started == {"suggested", "teams", "followed"}
+    assert started == {"channel metadata", "live favorites", "suggested", "teams", "followed"}
     assert visibility.call_args.kwargs["team_streams"] is teams
     assert [item["user_id"] for item in visibility.call_args.kwargs["favorite_streams"]] == ["2"]
 
@@ -266,13 +296,14 @@ def request(user="1"):
 
 def runtime(monkeypatch, pages, profiles=None):
     monkeypatch.setattr(dashboard, "raid_browser_channel_sizes", AsyncMock(return_value={}))
+    by_path = {path: iter(responses) for path, responses in pages.items()} if isinstance(pages, dict) else None
     remaining = iter(pages)
     async def respond(route):
         if route.path == "users":
             if isinstance(profiles, Exception):
                 raise profiles
             return {"data": profiles or []}
-        response = next(remaining)
+        response = next(by_path[route.path] if by_path is not None else remaining)
         if isinstance(response, Exception):
             raise response
         return response
@@ -495,6 +526,26 @@ async def test_collection_visibility_uses_full_live_lists_and_ignores_blackliste
 
 
 @pytest.mark.asyncio
+async def test_cold_collection_availability_checks_start_together(monkeypatch):
+    favorites_started, teams_started = asyncio.Event(), asyncio.Event()
+
+    async def favorites(*args, **kwargs):
+        favorites_started.set()
+        await teams_started.wait()
+        return {"data": [stream("2")]}
+
+    async def teams(*args, **kwargs):
+        teams_started.set()
+        await favorites_started.wait()
+        return [stream("3")], {}
+
+    monkeypatch.setattr(dashboard, "raid_browser_cached_request", favorites)
+    monkeypatch.setattr(dashboard, "raid_browser_team_streams", teams)
+    result = await asyncio.wait_for(collection_lookup(object(), "1", ["2"], set()), 1)
+    assert result == {"favorites_live": True, "team_live": True, "live_favorite_ids": ["2"]}
+
+
+@pytest.mark.asyncio
 async def test_collection_lookup_failure_does_not_claim_a_collection_is_empty(monkeypatch):
     monkeypatch.setattr(dashboard, "raid_browser_cached_request", AsyncMock(side_effect=RuntimeError("unavailable")))
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(side_effect=RuntimeError("unavailable")))
@@ -632,6 +683,57 @@ async def test_channel_size_lookup_is_cached_and_never_exposes_follower_identiti
     for _ in range(2):
         assert await dashboard.raid_browser_channel_sizes(bot, '1', ['2', '3']) == {'1': 100, '2': 200, '3': 300}
     assert bot._http.request_json.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_raid_preview_reuses_the_ranking_follower_count(monkeypatch):
+    api = runtime(monkeypatch, [{"total": 100}, {"total": 200}])
+    bot = dashboard.get_bot()
+    assert await dashboard.raid_browser_follower_total(bot, "1", "2") == 100
+    response = await dashboard.channel_raid_preview(request(), target_id="2")
+    assert json.loads(response.body) == {"follower_count": 100}
+    api.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_channel_size_budget_returns_available_counts_and_cancels_slow_lookups(monkeypatch):
+    cancelled = asyncio.Event()
+    monkeypatch.setattr(dashboard, "RAID_BROWSER_SIZE_BUDGET_SECONDS", 0.01)
+
+    async def respond(route):
+        if route.params["broadcaster_id"] == "1":
+            return {"total": 100}
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    bot = SimpleNamespace(_http=SimpleNamespace(request_json=respond))
+    assert await dashboard.raid_browser_channel_sizes(bot, "1", ["2"]) == {"1": 100}
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader_payload", [{}, {"total": 0}])
+async def test_channel_sizes_stop_when_reader_has_no_usable_total(reader_payload):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def respond(route):
+        if route.params["broadcaster_id"] == "1":
+            await started.wait()
+            return reader_payload
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    bot = SimpleNamespace(_http=SimpleNamespace(request_json=AsyncMock(side_effect=respond)))
+    expected = {"1": reader_payload.get("total")}
+    assert await dashboard.raid_browser_channel_sizes(bot, "1", ["2"]) == expected
+    assert cancelled.is_set()
+    assert await dashboard.raid_browser_channel_sizes(bot, "1", ["2", "3"]) == expected
+    assert bot._http.request_json.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -774,17 +876,23 @@ async def test_recommended_mix_includes_live_suggested_channels_and_deduplicates
         [{"id": "2", "login": "viewer2"}], "cached")))
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=([], {})))
     monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
-    api = runtime(monkeypatch, [
-        {"data": [{"game_id": "123", "tags": [], "broadcaster_language": "en"}]},
-        {"data": [stream("2", 5)]},
-        {"data": [stream("3", 100), stream("2", 5)]}])
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        if route.path == "channels":
+            return {"data": [{"game_id": "123", "tags": [], "broadcaster_language": "en"}]}
+        if route.path == "streams" and route.params.get("user_id") == ["2"]:
+            return {"data": [stream("2", 5)]}
+        return {"data": [stream("3", 100), stream("2", 5)]}
+
+    api.side_effect = respond
     response = await dashboard.channel_raid_browser(request(), recommended=True)
     data = json.loads(response.body)
     assert [item["id"] for item in data["channels"]] == ["2", "3"]
     assert data["channels"][0]["suggested"] is True
     assert "Suggested streamer" in data["channels"][0]["reasons"]
     assert data["suggested_status"] == "cached"
-    assert api.await_args_list[1].args[0].params["user_id"] == ["2"]
+    assert any(call.args[0].params.get("user_id") == ["2"] for call in api.await_args_list)
 
 
 @pytest.mark.asyncio
@@ -983,27 +1091,34 @@ async def test_following_search_uses_authenticated_accounts_followed_streams(mon
 
 @pytest.mark.asyncio
 async def test_not_following_excludes_all_followed_pages_and_keeps_discovery_cursor(monkeypatch):
-    api = runtime(monkeypatch, [
-        {"data": [stream("2")], "pagination": {"cursor": "follow-page-2"}},
-        {"data": [stream("3")], "pagination": {}},
-        {"data": [stream("2"), stream("3"), stream("4")], "pagination": {"cursor": "discovery-next"}},
-    ])
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        if route.path == "streams/followed":
+            if route.params.get("after") == "follow-page-2":
+                return {"data": [stream("3")], "pagination": {}}
+            return {"data": [stream("2")], "pagination": {"cursor": "follow-page-2"}}
+        return {"data": [stream("2"), stream("3"), stream("4")], "pagination": {"cursor": "discovery-next"}}
+
+    api.side_effect = respond
     response = await dashboard.channel_raid_browser(request(), not_following=True)
     assert response.status_code == 200
     payload = json.loads(response.body)
     assert [item["id"] for item in payload["channels"]] == ["4"]
     assert payload["cursor"] == "discovery-next"
-    assert api.await_args_list[0].args[0].path == "streams/followed"
-    assert api.await_args_list[1].args[0].params["after"] == "follow-page-2"
+    followed_requests = [call.args[0] for call in api.await_args_list if call.args[0].path == "streams/followed"]
+    assert [route.params.get("after") for route in followed_requests] == [None, "follow-page-2"]
 
 
 @pytest.mark.asyncio
 async def test_not_following_excludes_followed_favorites_and_developer_candidates(monkeypatch):
-    runtime(monkeypatch, [
-        {"data": [stream("2")], "pagination": {}},
-        {"data": [stream("3")], "pagination": {}},
-        {"data": [stream("2")], "pagination": {}},
-    ])
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        user = "2" if route.path == "streams/followed" or route.params.get("user_id") == ["2"] else "3"
+        return {"data": [stream(user)], "pagination": {}}
+
+    api.side_effect = respond
     monkeypatch.setattr(dashboard, "raid_browser_dev_streams", AsyncMock(return_value=[stream("2")]))
     response = await dashboard.channel_raid_browser(request(), not_following=True, favorites="2")
     assert response.status_code == 200
@@ -1021,7 +1136,12 @@ async def test_not_following_rejects_conflicting_follow_filters(monkeypatch, fil
 
 @pytest.mark.asyncio
 async def test_not_following_does_not_hide_channels_when_no_live_channels_are_followed(monkeypatch):
-    runtime(monkeypatch, [{"data": [], "pagination": {}}, {"data": [stream("4")], "pagination": {}}])
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        return {"data": [] if route.path == "streams/followed" else [stream("4")], "pagination": {}}
+
+    api.side_effect = respond
     response = await dashboard.channel_raid_browser(request(), not_following=True)
     assert response.status_code == 200
     assert [item["id"] for item in json.loads(response.body)["channels"]] == ["4"]
@@ -1089,12 +1209,18 @@ async def test_recommendations_blend_followed_and_similar_channels_without_dupli
     followed = dict(stream("2", 3), game_id="other", language="en", tags=[])
     similar = dict(stream("3", 10), game_id="game", language="ja", tags=["VTuber"])
     less_similar = dict(stream("4", 10000), game_id="game", language="en", tags=[])
-    api = runtime(monkeypatch, [
-        {"data": [{"game_id": "game", "broadcaster_language": "ja", "tags": ["VTuber"]}]},
-        {"data": []},
-        {"data": [followed], "pagination": {}},
-        {"data": [less_similar, similar, followed], "pagination": {"cursor": "next"}},
-    ])
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        if route.path == "channels":
+            return {"data": [{"game_id": "game", "broadcaster_language": "ja", "tags": ["VTuber"]}]}
+        if route.path == "streams/followed":
+            return {"data": [followed], "pagination": {}}
+        if route.path == "streams":
+            return {"data": [less_similar, similar, followed], "pagination": {"cursor": "next"}}
+        return {"data": []}
+
+    api.side_effect = respond
     response = await dashboard.channel_raid_browser(request(), recommended=True)
     channels = json.loads(response.body)["channels"]
     assert [item["id"] for item in channels] == ["3", "4", "2"]
@@ -1112,17 +1238,22 @@ async def test_recent_raiders_join_recommendations_and_gain_a_recency_boost(monk
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=([], {})))
     recent = AsyncMock(return_value={"3": 1, "4": 0.5})
     monkeypatch.setattr(dashboard, "recent_incoming_raids", recent)
-    api = runtime(monkeypatch, [
-        {"data": [{"game_id": "123", "tags": [], "broadcaster_language": "en"}]},
-        {"data": [stream("3", 1), stream("4", 200)]},
-        {"data": [stream("2", 1000), stream("3", 1)], "pagination": {}},
-    ])
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        if route.path == "channels":
+            return {"data": [{"game_id": "123", "tags": [], "broadcaster_language": "en"}]}
+        if route.path == "streams" and route.params.get("user_id") == ["3", "4"]:
+            return {"data": [stream("3", 1), stream("4", 200)]}
+        return {"data": [stream("2", 1000), stream("3", 1)], "pagination": {}}
+
+    api.side_effect = respond
     payload = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you")).body)
     assert [item["id"] for item in payload["channels"]] == ["3", "4", "2"]
     assert payload["channels"][0]["recent_raider"] is True
     assert "Raided you recently" in payload["channels"][0]["reasons"]
     recent.assert_awaited_once_with(None, "1")
-    assert next(call.args[0] for call in api.await_args_list if call.args[0].path == "streams").params["user_id"] == ["3", "4"]
+    assert any(call.args[0].params.get("user_id") == ["3", "4"] for call in api.await_args_list)
 
 
 @pytest.mark.asyncio
@@ -1174,6 +1305,22 @@ async def test_for_you_continues_after_current_category_is_exhausted(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_for_you_reuses_first_stream_page_within_the_live_cache_window(monkeypatch):
+    monkeypatch.setattr(dashboard, "get_suggested_streamers", AsyncMock(return_value=([], None)))
+    monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
+    monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=([], {})))
+    api = runtime(monkeypatch, [
+        {"data": [{"game_id": "123"}]},
+        {"data": [stream("2")], "pagination": {"cursor": "next"}},
+    ])
+    first = await dashboard.channel_raid_browser(request(), sort="for_you", defer_profiles=True)
+    second = await dashboard.channel_raid_browser(request(), sort="for_you", defer_profiles=True)
+    assert first.status_code == second.status_code == 200
+    assert first.body == second.body
+    assert sum(call.args[0].path == "streams" for call in api.await_args_list) == 1
+
+
+@pytest.mark.asyncio
 async def test_for_you_does_not_broaden_an_explicit_category_filter(monkeypatch):
     monkeypatch.setattr(dashboard, "get_suggested_streamers", AsyncMock(return_value=([], "cached")))
     monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
@@ -1191,8 +1338,11 @@ async def test_for_you_does_not_broaden_an_explicit_category_filter(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_recommendations_with_no_channel_context_are_followed_only(monkeypatch):
-    api = runtime(monkeypatch, [{"data": [{"game_id": "", "tags": []}]}, {"data": []},
-                                {"data": [stream()], "pagination": {}}])
+    api = runtime(monkeypatch, {
+        "channels": [{"data": [{"game_id": "", "tags": []}]}],
+        "teams/channel": [{"data": []}],
+        "streams/followed": [{"data": [stream()], "pagination": {}}],
+    })
     response = await dashboard.channel_raid_browser(request(), recommended=True)
     assert len(json.loads(response.body)["channels"]) == 1
     assert api.await_count == 4
@@ -1292,15 +1442,32 @@ async def test_team_filter_with_no_memberships_does_not_fetch_global_streams(mon
 
 @pytest.mark.asyncio
 async def test_live_favorites_are_fetched_independently_of_discovery(monkeypatch):
-    api = runtime(monkeypatch, [{"data": [], "pagination": {}}, {"data": [stream("2")]}])
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        if route.path == "streams" and route.params.get("user_id") == ["2"]:
+            return {"data": [stream("2")]}
+        return {"data": [], "pagination": {}}
+
+    api.side_effect = respond
     response = await dashboard.channel_raid_browser(request(), favorites="2")
     assert [item["id"] for item in json.loads(response.body)["channels"]] == ["2"]
-    assert api.await_args_list[-2].args[0].params["user_id"] == ["2"]
+    assert sum(call.args[0].path == "streams" and call.args[0].params.get("user_id") == ["2"]
+               for call in api.await_args_list) == 1
 
 
 @pytest.mark.asyncio
 async def test_favorites_respect_explicit_following_filter(monkeypatch):
-    runtime(monkeypatch, [{"data": [stream("3")], "pagination": {}}, {"data": [stream("2")]}])
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        if route.path == "streams/followed":
+            return {"data": [stream("3")], "pagination": {}}
+        if route.path == "streams" and route.params.get("user_id") == ["2"]:
+            return {"data": [stream("2")]}
+        return {"data": []}
+
+    api.side_effect = respond
     response = await dashboard.channel_raid_browser(request(), following=True, favorites="2")
     assert [item["id"] for item in json.loads(response.body)["channels"]] == ["3"]
 
@@ -1400,10 +1567,10 @@ async def test_favorites_and_browse_share_for_you_order_and_score_breakdowns(mon
 
 @pytest.mark.asyncio
 async def test_favorites_for_you_keeps_compatibility_ranking_when_follow_scopes_are_missing(monkeypatch):
-    runtime(monkeypatch, [
-        {"data": [{"game_id": "game", "broadcaster_language": "en", "tags": []}]},
-        {"data": [dict(stream("2", 500), game_id="other"), dict(stream("3", 10), game_id="game")]},
-    ])
+    runtime(monkeypatch, {
+        "channels": [{"data": [{"game_id": "game", "broadcaster_language": "en", "tags": []}]}],
+        "streams": [{"data": [dict(stream("2", 500), game_id="other"), dict(stream("3", 10), game_id="game")]}],
+    })
     monkeypatch.setattr(dashboard, "get_suggested_streamers", AsyncMock(return_value=([], None)))
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=([], {})))
     monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(

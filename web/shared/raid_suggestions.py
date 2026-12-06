@@ -19,6 +19,7 @@ from config.settings import settings
 LOGGER = logging.getLogger("RatBoomBot")
 CACHE_SECONDS = 86400
 FAILURE_RETRY_SECONDS = 600
+SHELF_REFRESH_TIMEOUT_SECONDS = 1
 PUBLIC_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 SHELF_QUERY_HASH = "3d9e1494fe4b426aa3ea81ff63dc87e784529a150bdc362c01cdb2c30373440f"
 
@@ -96,13 +97,33 @@ def write_cache(path, broadcaster_id, login, entry):
             os.unlink(temporary)
 
 
-async def get_suggested_streamers(runtime_bot, broadcaster_id, login):
+async def refresh_shelf(cache, key, path, entry):
+    broadcaster_id, login = key
+    now = time.time()
+    try:
+        async with asyncio.timeout(SHELF_REFRESH_TIMEOUT_SECONDS):
+            payload = await fetch_public_shelf(login)
+        channels = parse_streamer_shelf(payload, broadcaster_id)
+        entry = {"channels": channels, "fetched_at": time.time(), "retry_at": 0}
+        cache[key] = entry
+        try:
+            await asyncio.to_thread(write_cache, path, broadcaster_id, login, entry)
+        except OSError:
+            LOGGER.warning("[Raid browser] Suggested streamer cache could not be saved.")
+        return channels, "fresh"
+    except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+        entry["retry_at"] = now + FAILURE_RETRY_SECONDS
+        LOGGER.warning("[Raid browser] Public suggested streamer query unavailable for %s; retaining cached list.", broadcaster_id)
+        return entry["channels"], "stale" if entry["fetched_at"] else "unavailable"
+
+
+async def get_suggested_streamers(runtime_bot, broadcaster_id, login, *, allow_stale=False):
     broadcaster_id, login = str(broadcaster_id), str(login or "").lower()
     if not re.fullmatch(r"\d{1,25}", broadcaster_id) or not re.fullmatch(r"[a-z0-9_]{1,25}", login):
         return [], "unavailable"
     state = getattr(runtime_bot, "_raid_suggestions", None)
     if state is None:
-        state = runtime_bot._raid_suggestions = {"cache": {}, "locks": {}}
+        state = runtime_bot._raid_suggestions = {"cache": {}, "locks": {}, "refreshes": {}}
     key = (broadcaster_id, login)
     lock = state["locks"].setdefault(key, asyncio.Lock())
     path = Path(settings.DATABASE_PATH).parent / "raid-suggestions" / f"{broadcaster_id}.json"
@@ -114,17 +135,19 @@ async def get_suggested_streamers(runtime_bot, broadcaster_id, login):
         now = time.time()
         if entry["fetched_at"] > now - CACHE_SECONDS:
             return entry["channels"], "cached"
-        if entry["retry_at"] <= now:
-            try:
-                channels = parse_streamer_shelf(await fetch_public_shelf(login), broadcaster_id)
-                entry = {"channels": channels, "fetched_at": time.time(), "retry_at": 0}
-                state["cache"][key] = entry
-                try:
-                    await asyncio.to_thread(write_cache, path, broadcaster_id, login, entry)
-                except OSError:
-                    LOGGER.warning("[Raid browser] Suggested streamer cache could not be saved.")
-                return channels, "fresh"
-            except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
-                entry["retry_at"] = now + FAILURE_RETRY_SECONDS
-                LOGGER.warning("[Raid browser] Public suggested streamer query unavailable for %s; retaining cached list.", broadcaster_id)
-        return entry["channels"], "stale" if entry["fetched_at"] else "unavailable"
+        if entry["retry_at"] > now:
+            return entry["channels"], "stale" if entry["fetched_at"] else "unavailable"
+        refreshes = state["refreshes"]
+        task = refreshes.get(key)
+        if task is None:
+            task = refreshes[key] = asyncio.create_task(refresh_shelf(state["cache"], key, path, entry))
+
+            def finished(completed):
+                refreshes.pop(key, None)
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(finished)
+        if allow_stale and entry["fetched_at"]:
+            return entry["channels"], "stale"
+    return await asyncio.shield(task)

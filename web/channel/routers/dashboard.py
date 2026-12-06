@@ -85,6 +85,7 @@ RAID_BROWSER_DEV_CHANNELS = {"minamichimaa", "ninjakaing"}
 RAID_BROWSER_METADATA_CACHE_SECONDS = 24 * 60 * 60
 RAID_BROWSER_FOLLOW_CACHE_SECONDS = 60 * 60
 RAID_BROWSER_LIVE_CACHE_SECONDS = 60
+RAID_BROWSER_SIZE_BUDGET_SECONDS = 0.65
 
 
 def raid_channel_search_score(query, login, display_name="", category=""):
@@ -853,10 +854,7 @@ async def channel_raid_preview(request: Request, target_id: str = ""):
     if not re.fullmatch(r"\d{1,25}", target_id):
         return JSONResponse({"detail": "Invalid channel."}, status_code=400)
     try:
-        followers = await raid_browser_cached_request(runtime_bot, broadcaster_id, "channels/followers",
-            {"broadcaster_id": target_id, "first": 1})
-        total = followers.get("total")
-        count = total if isinstance(total, int) and not isinstance(total, bool) and total >= 0 else None
+        count = await raid_browser_follower_total(runtime_bot, broadcaster_id, target_id)
         return JSONResponse({"follower_count": count})
     except Exception:
         LOGGER.warning("[Dashboard] Raid preview follower count unavailable for %s.", target_id)
@@ -925,13 +923,18 @@ async def channel_raid_browser(
         own_tags = set()
         channel_tags = None
         own_language = ""
-        if same_category or same_tags or recommended:
+
+        async def load_channel_metadata():
+            nonlocal own_category, own_tags, channel_tags, own_language
             info = await raid_browser_cached_request(runtime_bot, broadcaster_id, "channels", {"broadcaster_id": broadcaster_id})
             own = next(iter(info.get("data", [])), {})
             channel_tags = own.get("tags") or []
             own_category = str(own.get("game_id") or "")
             own_tags = {str(tag).strip().casefold() for tag in channel_tags}
             own_language = str(own.get("broadcaster_language") or "").lower()
+
+        if same_category or same_tags:
+            await load_channel_metadata()
             if same_category and not own_category:
                 return JSONResponse({"detail": "Set your channel category before using Same category."}, status_code=400)
             if same_tags and not own_tags:
@@ -940,14 +943,12 @@ async def channel_raid_browser(
             if not (recommended or suggested):
                 return [], set(), None
             broadcaster = runtime_bot.services.broadcasters.get_broadcasters()[broadcaster_id]
-            shelf, suggested_status = await get_suggested_streamers(runtime_bot, broadcaster_id, getattr(broadcaster, "login", None))
+            shelf, suggested_status = await get_suggested_streamers(runtime_bot, broadcaster_id,
+                getattr(broadcaster, "login", None), allow_stale=not suggested)
             suggested_ids = {channel["id"] for channel in shelf}
             suggested_streams = []
             if (suggested or not after) and suggested_ids and not favorites_only:
-                ids = sorted(suggested_ids)
-                for offset in range(0, len(ids), 100):
-                    live = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": ids[offset:offset + 100], "first": 100})
-                    suggested_streams.extend(live.get("data", []))
+                suggested_streams = await raid_browser_streams_for_ids(runtime_bot, broadcaster_id, sorted(suggested_ids))
             return suggested_streams, suggested_ids, suggested_status
 
         async def load_teams():
@@ -966,44 +967,91 @@ async def channel_raid_browser(
                 LOGGER.warning("[Dashboard] Following bonuses unavailable for favorites in %s.", broadcaster_id)
                 return []
 
-        sources = await asyncio.gather(load_suggested(), load_teams(), load_followed(), return_exceptions=True)
+        async def load_recent():
+            recent_raiders = {}
+            recent_participants = {}
+            if recommended:
+                db = getattr(runtime_bot.services, "db", None)
+
+                async def read_history(reader, label):
+                    try:
+                        return await reader(db, broadcaster_id)
+                    except Exception:
+                        LOGGER.warning("[Dashboard] %s unavailable for %s.", label, broadcaster_id)
+                        return {}
+
+                recent_raiders, recent_participants = await asyncio.gather(
+                    read_history(recent_incoming_raids, "Recent incoming raids"),
+                    read_history(recent_stream_together_participants, "Recent Stream Together participants"),
+                )
+            recent_streams = []
+            recent_ids = list(dict.fromkeys([*recent_raiders, *recent_participants]))
+            if recent_ids and not after and not (following or mutual or same_team or suggested or favorites_only):
+                recent_streams = await raid_browser_streams_for_ids(runtime_bot, broadcaster_id, recent_ids)
+            return recent_raiders, recent_participants, recent_streams
+
+        async def load_developers():
+            return await raid_browser_dev_streams(runtime_bot, broadcaster_id) if not after else []
+
+        async def load_favorites():
+            ids = favorite_ids
+            if favorites_only:
+                if developer_only:
+                    return ids, None
+                if not ids:
+                    return ids, {"data": [], "pagination": {}}
+            elif not ids or after or (not recommended and sort in {"viewers_asc", "uptime_asc"}):
+                return ids, None
+            page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": ids, "first": 100})
+            return ids, page
+
+        discovery_prefix = "fy-discovery:"
+        collection_page = developer_only or favorites_only or following or mutual or same_team or suggested
+        tag_discovery = sort == "for_you" and bool(raw_tags) and not (collection_page or query)
+        sorted_directory = sort in {"viewers_asc", "uptime_asc"} or (recommended and sort == "viewers_desc") or event == "drops_enabled"
+        broad_for_you = False
+        discovery_page = False
+
+        async def load_primary_streams():
+            nonlocal broad_for_you, discovery_page
+            if recommended and not (same_category or same_tags):
+                await load_channel_metadata()
+            categories = category_id or (own_category if same_category or recommended else "")
+            broad_for_you = (sort == "for_you" and not (collection_page or query or category_id or same_category)
+                            and bool(categories) and bool(language or own_language or raw_tags or own_tags))
+            discovery_page = ((broad_for_you or tag_discovery) and after.startswith(discovery_prefix)) or (tag_discovery and not after)
+            if collection_page or discovery_page or query or sorted_directory:
+                return None
+            # Keep followed channels as candidates when the channel has no discovery context.
+            if recommended and not (categories or own_language):
+                return {"data": [], "pagination": {}}
+            stream_params = params.copy()
+            if categories:
+                stream_params["game_id"] = categories
+            if language or (recommended and not categories and own_language):
+                stream_params["language"] = language or own_language
+            if recommended and not after:
+                return await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", stream_params)
+            return await runtime_bot._http.request_json(Route(
+                "GET", "streams", params=stream_params, token_for=broadcaster_id))
+
+        sources = await asyncio.gather(load_primary_streams(), load_suggested(), load_teams(), load_followed(),
+                                       load_recent(), load_developers(), load_favorites(), return_exceptions=True)
         for source in sources:
             if isinstance(source, BaseException):
                 raise source
-        (suggested_streams, suggested_ids, suggested_status), (team_streams, team_members), followed_streams = sources
-        favorite_availability = None
-        recent_raiders = {}
-        recent_participants = {}
-        if recommended:
-            try:
-                recent_raiders = await recent_incoming_raids(getattr(runtime_bot.services, "db", None), broadcaster_id)
-            except Exception:
-                LOGGER.warning("[Dashboard] Recent incoming raids unavailable for %s.", broadcaster_id)
-            try:
-                recent_participants = await recent_stream_together_participants(getattr(runtime_bot.services, "db", None), broadcaster_id)
-            except Exception:
-                LOGGER.warning("[Dashboard] Recent Stream Together participants unavailable for %s.", broadcaster_id)
-        recent_streams = []
-        recent_ids = list(dict.fromkeys([*recent_raiders, *recent_participants]))
-        if recent_ids and not after and not (following or mutual or same_team or suggested or favorites_only):
-            for offset in range(0, len(recent_ids), 100):
-                recent_page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {
-                    "user_id": recent_ids[offset:offset + 100], "first": 100})
-                recent_streams.extend(recent_page.get("data", []))
-        discovery_prefix = "fy-discovery:"
-        dev_streams = await raid_browser_dev_streams(runtime_bot, broadcaster_id) if not after else []
-        broad_for_you = (sort == "for_you" and not (developer_only or favorites_only or following or mutual or same_team or suggested or query or category_id or same_category)
-                        and bool(own_category) and bool(language or own_language or raw_tags or own_tags))
-        tag_discovery = (sort == "for_you" and bool(raw_tags)
-                         and not (developer_only or favorites_only or following or mutual or same_team or suggested or query))
-        discovery_page = ((broad_for_you or tag_discovery) and after.startswith(discovery_prefix)) or (tag_discovery and not after)
+        primary_streams, suggested_data, team_data, followed_streams, recent_data, dev_streams, favorite_data = sources
+        favorite_ids, favorite_page = favorite_data
+        favorite_id_set = set(favorite_ids)
+        favorite_availability = favorite_page.get("data", []) if favorite_page is not None else None
+        suggested_streams, suggested_ids, suggested_status = suggested_data
+        team_streams, team_members = team_data
+        recent_raiders, recent_participants, recent_streams = recent_data
         if developer_only:
             page = {"data": dev_streams, "pagination": {}}
             streams = page
         elif favorites_only:
-            page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": favorite_ids, "first": 100}) if favorite_ids else {"data": [], "pagination": {}}
-            streams = page
-            favorite_availability = page.get("data", [])
+            page = streams = favorite_page
         elif same_team:
             page = {"data": team_streams, "pagination": {}}
             streams = page
@@ -1058,7 +1106,7 @@ async def channel_raid_browser(
                    if item.get("is_live") and str(item.get("id", "")) != broadcaster_id]
             streams = await runtime_bot._http.request_json(Route(
                 "GET", "streams", params={"user_id": ids, "first": 20}, token_for=broadcaster_id)) if ids else {"data": []}
-        elif sort in {"viewers_asc", "uptime_asc"} or (recommended and sort == "viewers_desc") or event == "drops_enabled":
+        elif sorted_directory:
             discovery_category = category_id or (own_category if recommended or same_category else "")
             discovery_language = language or (own_language if recommended else "")
             preferred_tags = [tag for tag in (channel_tags or []) if isinstance(tag, str) and 0 < len(tag) <= 25]
@@ -1095,15 +1143,7 @@ async def channel_raid_browser(
                     "user_id": directory["ids"], "first": 100}) if directory["ids"] else {"data": []}
                 page = {"pagination": {"cursor": directory["cursor"]}}
         else:
-            if category_id or same_category or (recommended and own_category):
-                params["game_id"] = category_id or own_category
-            if language or (recommended and not own_category and own_language):
-                params["language"] = language or own_language
-            # Do not substitute a generic top-stream list when there is no
-            # channel context: followed channels are still meaningful candidates.
-            page = await runtime_bot._http.request_json(Route(
-                "GET", "streams", params=params, token_for=broadcaster_id)) if category_id or not recommended or own_category or own_language else {"data": [], "pagination": {}}
-            streams = page
+            page = streams = primary_streams
         if broad_for_you and not discovery_page and not page.get("pagination", {}).get("cursor"):
             # Exhausting the current category is not the end of recommendations.
             # Continue with compatible channels outside that narrow candidate pool.
@@ -1111,11 +1151,7 @@ async def channel_raid_browser(
         followed_ids = {str(stream.get("user_id", "")) for stream in followed_streams}
         if (following or mutual) and not (favorites_only or same_team):
             followed_ids.update(str(stream.get("user_id", "")) for stream in streams.get("data", []))
-        favorite_streams = []
-        if favorite_ids and not after and not favorites_only and (recommended or sort not in {"viewers_asc", "uptime_asc"}):
-            favorite_page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": favorite_ids, "first": 100})
-            favorite_streams = favorite_page.get("data", [])
-            favorite_availability = favorite_streams
+        favorite_streams = favorite_availability or []
         candidates = [*dev_streams, *favorite_streams, *recent_streams, *(followed_streams if not after else []),
                       *(suggested_streams if recommended and not after else []),
                       *(team_streams if recommended and not after and not (following or mutual) else []), *streams.get("data", [])]
@@ -1131,7 +1167,7 @@ async def channel_raid_browser(
                 continue
             if (user_id == broadcaster_id and not dev_priority) or user_id in blocked_ids or user_id in emitted or not re.fullmatch(r"[A-Za-z0-9_]{1,25}", login):
                 continue
-            if favorites_only and user_id not in favorite_ids:
+            if favorites_only and user_id not in favorite_id_set:
                 continue
             stream_tags = {str(tag).strip().casefold() for tag in (stream.get("tags") or [])}
             if event == "drops_enabled" and "dropsenabled" not in stream_tags:
@@ -1158,15 +1194,11 @@ async def channel_raid_browser(
             search_score = raid_channel_search_score(query, login, stream.get("user_name") or "", stream.get("game_name") or "") if query else 0
             if query and not search_score:
                 continue
-            if mutual:
-                follower = await raid_browser_cached_request(runtime_bot, broadcaster_id, "channels/followers", {
-                    "broadcaster_id": broadcaster_id, "user_id": str(stream.get("user_id", ""))})
-                if not follower.get("data"):
-                    continue
             emitted.add(user_id)
             is_followed = user_id in followed_ids
             teams = team_members.get(user_id, [])
-            category_match = bool(own_category and str(stream.get("game_id", "")) == own_category)
+            stream_category = str(stream.get("game_id") or "")
+            category_match = bool(own_category and stream_category == own_category)
             language_match = bool(own_language and str(stream.get("language", "")).lower() == own_language)
             shared_tags = own_tags.intersection(stream_tags)
             both_vtubers = "vtuber" in shared_tags
@@ -1204,6 +1236,18 @@ async def channel_raid_browser(
                 "thumbnail_url_medium": str(stream.get("thumbnail_url") or "").replace("{width}", "640").replace("{height}", "360"),
                 "thumbnail_url_large": str(stream.get("thumbnail_url") or "").replace("{width}", "1280").replace("{height}", "720"),
             })
+        if mutual and channels:
+            mutual_slots = asyncio.Semaphore(5)
+
+            async def is_mutual(channel):
+                async with mutual_slots:
+                    follower = await raid_browser_cached_request(runtime_bot, broadcaster_id, "channels/followers", {
+                        "broadcaster_id": broadcaster_id, "user_id": channel["id"]})
+                    return bool(follower.get("data"))
+
+            mutual_matches = await asyncio.gather(*(is_mutual(channel) for channel in channels))
+            channels = [channel for channel, matches in zip(channels, mutual_matches) if matches]
+
         async def load_sizes():
             return await raid_browser_channel_sizes(runtime_bot, broadcaster_id, [channel["id"] for channel in channels]) if sort == "for_you" and channels else {}
 
@@ -1211,6 +1255,12 @@ async def channel_raid_browser(
             return await raid_browser_collection_visibility(runtime_bot, broadcaster_id, favorite_ids, blocked_ids,
                 team_streams=team_streams if recommended or same_team else None,
                 favorite_streams=favorite_availability) if not after else {}
+
+        async def load_relationships():
+            if mutual:
+                return {channel["id"]: {"followed": True, "mutual": True} for channel in channels}
+            return await raid_browser_relationships(runtime_bot, broadcaster_id, channels,
+                followed_ids if recommended or following or mutual or not_following else None)
 
         profile_pending_ids = []
         async def load_profiles():
@@ -1223,9 +1273,7 @@ async def channel_raid_browser(
         # Ranking still completes before rendering, but uncached pictures
         # can be filled in afterward without changing card order.
         relationships, sizes, profiles, collection_visibility = await asyncio.gather(
-            raid_browser_relationships(runtime_bot, broadcaster_id, channels,
-                followed_ids if recommended or following or mutual or not_following else None),
-            load_sizes(), load_profiles(), load_collections())
+            load_relationships(), load_sizes(), load_profiles(), load_collections())
         own_viewers = getattr(runtime_bot.services.broadcasters.get_broadcasters()[broadcaster_id], "viewer_count", None)
         for channel in channels:
             channel.update(relationships.get(channel["id"], {}))
@@ -1252,7 +1300,7 @@ async def channel_raid_browser(
                 started_at(item) if sort == "uptime_desc" else -started_at(item)))
         else:
             channels.sort(key=lambda item: item["viewers"], reverse=True)
-        channels.sort(key=lambda item: (item["id"] not in favorite_ids, not item["dev_priority"]))
+        channels.sort(key=lambda item: (item["id"] not in favorite_id_set, not item["dev_priority"]))
         for channel in channels:
             profile = profiles.get(channel["id"])
             channel["verified"] = profile.get("broadcaster_type") == "partner" if profile else None
@@ -1325,22 +1373,30 @@ async def raid_browser_collection_visibility(runtime_bot, broadcaster_id, favori
                    and (str(stream.get("user_id", "")) != broadcaster_id or str(stream.get("user_login", "")).casefold() in RAID_BROWSER_DEV_CHANNELS)
                    for stream in streams)
 
-    visibility = {}
-    try:
-        if favorite_streams is None:
-            favorites = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": favorite_ids, "first": 100}) if favorite_ids else {"data": []}
-            favorite_streams = favorites.get("data", [])
-        visibility["favorites_live"] = has_visible_stream(favorite_streams)
-        visibility["live_favorite_ids"] = [str(stream.get("user_id", "")) for stream in favorite_streams if has_visible_stream([stream])]
-    except Exception:
-        LOGGER.warning("[Dashboard] Live favorites availability could not be checked.")
-    try:
-        if team_streams is None:
-            team_streams, _ = await raid_browser_team_streams(runtime_bot, broadcaster_id)
-        visibility["team_live"] = has_visible_stream(team_streams)
-    except Exception:
-        LOGGER.warning("[Dashboard] Live stream-team availability could not be checked.")
-    return visibility
+    async def favorites_visibility(streams):
+        try:
+            if streams is None:
+                favorites = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": favorite_ids, "first": 100}) if favorite_ids else {"data": []}
+                streams = favorites.get("data", [])
+            live_ids = [str(stream.get("user_id", "")) for stream in streams if has_visible_stream([stream])]
+            return {"favorites_live": bool(live_ids), "live_favorite_ids": live_ids}
+        except Exception:
+            LOGGER.warning("[Dashboard] Live favorites availability could not be checked.")
+            return {}
+
+    async def team_visibility(streams):
+        try:
+            if streams is None:
+                streams, _ = await raid_browser_team_streams(runtime_bot, broadcaster_id)
+            return {"team_live": has_visible_stream(streams)}
+        except Exception:
+            LOGGER.warning("[Dashboard] Live stream-team availability could not be checked.")
+            return {}
+
+    if favorite_streams is not None or team_streams is not None or not favorite_ids:
+        return (await favorites_visibility(favorite_streams)) | (await team_visibility(team_streams))
+    favorites, teams = await asyncio.gather(favorites_visibility(favorite_streams), team_visibility(team_streams))
+    return favorites | teams
 
 
 async def raid_browser_dev_streams(runtime_bot, broadcaster_id):
@@ -1451,19 +1507,42 @@ async def raid_browser_profiles(runtime_bot, broadcaster_id, channels, *, strict
     return profiles
 
 
-async def raid_browser_channel_sizes(runtime_bot, reader, targets):
-    """Public follower totals, cached for an hour, with a short discovery budget."""
+async def raid_browser_follower_total(runtime_bot, reader, target):
     cache = getattr(runtime_bot, "_raid_browser_size_cache", None)
     if cache is None:
         cache = runtime_bot._raid_browser_size_cache = {}
+    key = (reader, target)
+    cached = cache.get(key)
+    if cached and cached[0] > time.monotonic():
+        return cached[1]
+    if len(cache) >= 1000 and key not in cache:
+        cache.pop(next(iter(cache)))
+    total = None
+    try:
+        payload = await runtime_bot._http.request_json(Route("GET", "channels/followers", token_for=reader,
+            params={"broadcaster_id": target, "first": 1}))
+        count = payload.get("total")
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            total = count
+    except Exception:
+        cache[key] = (time.monotonic() + RAID_BROWSER_LIVE_CACHE_SECONDS, None)
+        raise
+    cache[key] = (time.monotonic() + (RAID_BROWSER_FOLLOW_CACHE_SECONDS if total is not None else RAID_BROWSER_LIVE_CACHE_SECONDS), total)
+    return total
+
+
+async def raid_browser_channel_sizes(runtime_bot, reader, targets):
+    """Public follower totals, cached for an hour, with a short discovery budget."""
+    cached_reader = getattr(runtime_bot, "_raid_browser_size_cache", {}).get((reader, reader))
+    if cached_reader and cached_reader[0] > time.monotonic() and not cached_reader[1]:
+        return {reader: cached_reader[1]}
     totals = {}
     semaphore = asyncio.Semaphore(6)
     limited = False
 
     async def load(target):
         nonlocal limited
-        key = (reader, target)
-        cached = cache.get(key)
+        cached = getattr(runtime_bot, "_raid_browser_size_cache", {}).get((reader, target))
         if cached and cached[0] > time.monotonic():
             totals[target] = cached[1]
             return
@@ -1471,22 +1550,23 @@ async def raid_browser_channel_sizes(runtime_bot, reader, targets):
             if limited:
                 return
             try:
-                payload = await asyncio.wait_for(runtime_bot._http.request_json(Route("GET", "channels/followers",
-                    token_for=reader, params={"broadcaster_id": target, "first": 1})), 1)
-                total = payload.get("total")
-                total = total if isinstance(total, int) and not isinstance(total, bool) and total >= 0 else None
+                total = await asyncio.wait_for(raid_browser_follower_total(runtime_bot, reader, target), 1)
             except Exception as error:
                 if getattr(error, "status", None) in {401, 403, 429}:
                     limited = True
                 total = None
-            if len(cache) >= 1000 and key not in cache:
-                cache.pop(next(iter(cache)))
-            cache[key] = (time.monotonic() + (RAID_BROWSER_FOLLOW_CACHE_SECONDS if total is not None else RAID_BROWSER_LIVE_CACHE_SECONDS), total)
             totals[target] = total
 
-    tasks = [asyncio.create_task(load(target)) for target in dict.fromkeys([reader, *targets])]
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + RAID_BROWSER_SIZE_BUDGET_SECONDS
+    reader_task = asyncio.create_task(load(reader))
+    candidate_tasks = [asyncio.create_task(load(target)) for target in dict.fromkeys(targets) if target != reader]
+    tasks = [reader_task, *candidate_tasks]
     try:
-        await asyncio.wait(tasks, timeout=2)
+        await asyncio.wait([reader_task], timeout=RAID_BROWSER_SIZE_BUDGET_SECONDS)
+        # Candidate totals cannot contribute to ranking without the reader's total.
+        if totals.get(reader) and candidate_tasks:
+            await asyncio.wait(candidate_tasks, timeout=max(0, deadline - loop.time()))
     finally:
         for task in tasks:
             if not task.done():
@@ -1560,14 +1640,30 @@ async def raid_browser_followed_streams(runtime_bot, broadcaster_id: str):
         cursors.add(cursor)
 
 
-async def raid_browser_team_streams(runtime_bot, broadcaster_id: str):
+async def raid_browser_streams_for_ids(runtime_bot, broadcaster_id, ids):
+    slots = asyncio.Semaphore(6)
+
+    async def fetch(batch):
+        async with slots:
+            return await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": batch, "first": 100})
+
+    pages = await asyncio.gather(*(fetch(ids[offset:offset + 100]) for offset in range(0, len(ids), 100)))
+    return [stream for page in pages for stream in page.get("data", [])]
+
+
+async def raid_browser_team_members(runtime_bot, broadcaster_id: str):
     teams = await raid_browser_cached_request(runtime_bot, broadcaster_id, "teams/channel", {"broadcaster_id": broadcaster_id})
+    slots = asyncio.Semaphore(6)
+
+    async def fetch(team_id):
+        async with slots:
+            return await raid_browser_cached_request(runtime_bot, broadcaster_id, "teams", {"id": team_id})
+
+    team_ids = list(dict.fromkeys(str(team.get("team_id") or team.get("id") or "") for team in teams.get("data", [])))
+    team_ids = [team_id for team_id in team_ids if team_id]
+    detail_pages = await asyncio.gather(*(fetch(team_id) for team_id in team_ids))
     members = {}
-    for team in teams.get("data", []):
-        team_id = str(team.get("team_id") or team.get("id") or "")
-        if not team_id:
-            continue
-        details = await raid_browser_cached_request(runtime_bot, broadcaster_id, "teams", {"id": team_id})
+    for team_id, details in zip(team_ids, detail_pages):
         for detail in details.get("data", []):
             label = str(detail.get("team_display_name") or detail.get("team_name") or team_id)
             for user in detail.get("users", []):
@@ -1576,12 +1672,12 @@ async def raid_browser_team_streams(runtime_bot, broadcaster_id: str):
                     labels = members.setdefault(user_id, [])
                     if label not in labels:
                         labels.append(label)
-    streams = []
-    ids = sorted(members)
-    for offset in range(0, len(ids), 100):
-        page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {
-            "user_id": ids[offset:offset + 100], "first": 100})
-        streams.extend(page.get("data", []))
+    return members
+
+
+async def raid_browser_team_streams(runtime_bot, broadcaster_id: str):
+    members = await raid_browser_team_members(runtime_bot, broadcaster_id)
+    streams = await raid_browser_streams_for_ids(runtime_bot, broadcaster_id, sorted(members))
     return streams, members
 
 
