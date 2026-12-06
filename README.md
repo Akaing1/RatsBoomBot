@@ -378,7 +378,7 @@ Merges and direct pushes to `master` publish the configured application version 
 The runner host must allow the `rats-bot` user to run the two systemd commands used by the deployment script without an interactive password:
 
 ```text
-rats-bot ALL=(root) NOPASSWD: /usr/bin/systemctl restart ratsboombot, /usr/bin/systemctl is-active --quiet ratsboombot
+rats-bot ALL=(root) NOPASSWD: /usr/bin/systemctl restart ratsboombot, /usr/bin/systemctl is-active --quiet ratsboombot, /usr/bin/systemctl stop ratsboombot, /usr/bin/systemctl start ratsboombot
 ```
 
 Keep the production runner restricted to the `ratsboombot` label. The deployment job runs only after the GitHub release job succeeds on `master`; production pull requests do not deploy production. Eligible release-branch pull requests can deploy the separate UAT instance.
