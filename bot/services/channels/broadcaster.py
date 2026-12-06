@@ -1,8 +1,13 @@
+import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from storage.stream_categories import record_stream_category, setup_stream_categories
+
 LOGGER = logging.getLogger("RatBoomBot")
+STREAM_CATEGORY_MINIMUM_SECONDS = 5 * 60
 
 
 @dataclass
@@ -21,10 +26,20 @@ class Broadcaster:
         return self.display_name or self.login
 
 
+@dataclass
+class StreamCategoryObservation:
+    stream_id: str
+    category_id: str
+    first_seen: float
+    recorded: bool = False
+
+
 class BroadcasterService:
 
-    def __init__(self, bot, broadcaster_ids: list[str]):
+    def __init__(self, bot, broadcaster_ids: list[str], *, db=None):
         self.bot = bot
+        self.db = db
+        self._stream_categories: dict[str, StreamCategoryObservation] = {}
         self.broadcasters: dict[str, Broadcaster] = {}
 
         for broadcaster_id in broadcaster_ids:
@@ -36,6 +51,8 @@ class BroadcasterService:
             len(self.broadcasters)
         )
 
+        if self.db is not None:
+            await setup_stream_categories(self.db)
         await self.refresh_all_broadcasters()
 
         LOGGER.info(
@@ -68,6 +85,7 @@ class BroadcasterService:
     def remove_broadcaster(self, broadcaster_id: str) -> bool:
         broadcaster_id = str(broadcaster_id)
         broadcaster = self.broadcasters.pop(broadcaster_id, None)
+        self._stream_categories.pop(broadcaster_id, None)
 
         if broadcaster is None:
             LOGGER.debug(
@@ -214,6 +232,8 @@ class BroadcasterService:
             self.update_live_state(broadcaster_id, stream is not None)
             broadcaster.viewer_count = int(getattr(stream, "viewer_count", 0) or 0) if stream is not None else 0
             broadcaster.stream_started_at = getattr(stream, "started_at", None) if stream is not None else None
+            if self.db is not None and self.broadcasters.get(broadcaster_id) is broadcaster:
+                await self._observe_stream_category(broadcaster_id, stream)
 
             if broadcaster.is_live:
                 live_count += 1
@@ -229,6 +249,30 @@ class BroadcasterService:
             live_count,
             len(broadcasters)
         )
+
+    async def _observe_stream_category(self, broadcaster_id: str, stream) -> None:
+        stream_id = str(getattr(stream, "id", None) or "")
+        category_id = str(getattr(stream, "game_id", None) or "")
+        category_name = str(getattr(stream, "game_name", None) or "").strip()
+        if not stream_id or category_id in {"", "0"} or not category_name:
+            self._stream_categories.pop(broadcaster_id, None)
+            return
+        now = time.monotonic()
+        observation = self._stream_categories.get(broadcaster_id)
+        if observation is None or (observation.stream_id, observation.category_id) != (stream_id, category_id):
+            self._stream_categories[broadcaster_id] = StreamCategoryObservation(stream_id, category_id, now)
+            return
+        if observation.recorded or now - observation.first_seen < STREAM_CATEGORY_MINIMUM_SECONDS:
+            return
+
+        observation.recorded = True
+        try:
+            await record_stream_category(self.db, broadcaster_id, stream_id, category_id, category_name, time.time())
+        except (Exception, asyncio.CancelledError) as error:
+            observation.recorded = False
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            LOGGER.exception("[Broadcasters] Could not record stream category for %s.", broadcaster_id)
 
     def update_live_state(self, broadcaster_id: str, is_live: bool) -> None:
         broadcaster = self.broadcasters.get(str(broadcaster_id))

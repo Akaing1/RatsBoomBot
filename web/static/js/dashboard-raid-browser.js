@@ -279,7 +279,6 @@
         const query = categorySearch.value.trim();
         const url = new URL("/channel/api/games", window.location.origin);
         url.searchParams.set("query", query);
-        url.searchParams.set("current_first", "true");
         categoryOptions.replaceChildren();
         categoryOptions.hidden = false;
         categorySearch.setAttribute("aria-expanded", "true");
@@ -1657,7 +1656,7 @@
             const expanded = !collapsedMatchCards.has(channel.id);
             const lines = [`Match score: ${channel.relevance || 0}`];
             for (const [label, points] of Object.entries(channel.match_breakdown || {})) {
-                const categoryMatched = points > 0 && channel.category && label === "Same category";
+            const categoryMatched = points > 0 && channel.category && (label === "Same category" || label === "Stream category history");
                 const detail = categoryMatched ? `${label} (${channel.category})` : label;
                 lines.push(`${detail}: +${points}`);
             }

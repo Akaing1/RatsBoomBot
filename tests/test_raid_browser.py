@@ -1,5 +1,6 @@
 import json
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -436,7 +437,9 @@ async def test_raid_categories_prioritize_current_and_remove_duplicates(monkeypa
     current = {"id": "123", "name": "Current category", "box_art_url": "existing.jpg"}
     payload = {"games": [{"id": "456", "name": "Other"}], "more_games": [{"id": "789", "name": "More"}]}
     if location != "missing": payload[location].append(current)
-    result = await dashboard.prioritize_raid_current_category(dashboard.get_bot(), "1", payload)
+    bot = dashboard.get_bot()
+    preferred = await dashboard.preferred_picker_categories(bot, "1")
+    result = await dashboard.prioritize_picker_categories(bot, "1", payload, preferred)
     assert [game["id"] for game in result["games"]] == ["123", "456"]
     assert [game["id"] for game in result["more_games"]] == ["789"]
     if location == "missing": art.assert_awaited_once()
@@ -449,7 +452,9 @@ async def test_raid_categories_prioritize_current_and_remove_duplicates(monkeypa
 async def test_current_category_lookup_failure_preserves_category_choices(monkeypatch):
     runtime(monkeypatch, [RuntimeError("unavailable")])
     payload = {"games": [{"id": "456", "name": "Other"}], "more_games": []}
-    assert await dashboard.prioritize_raid_current_category(dashboard.get_bot(), "1", payload) == payload
+    bot = dashboard.get_bot()
+    preferred = await dashboard.preferred_picker_categories(bot, "1")
+    assert await dashboard.prioritize_picker_categories(bot, "1", payload, preferred) == payload
 
 
 @pytest.mark.asyncio
@@ -459,15 +464,35 @@ async def test_current_category_updates_immediately_despite_warm_channel_cache(m
         {"data": [{"game_id": "456", "game_name": "New category"}]},
     ])
     bot = dashboard.get_bot()
-    payload = {"games": [{"id": "123", "name": "Old category"}, {"id": "456", "name": "New category"}], "more_games": []}
-    first = await dashboard.prioritize_raid_current_category(bot, "1", payload)
-    assert first["games"][0]["id"] == "123"
-    second = await dashboard.prioritize_raid_current_category(bot, "1", payload)
-    assert second["games"][0]["id"] == "456"
+    first = await dashboard.preferred_picker_categories(bot, "1")
+    assert first[0]["id"] == "123"
+    second = await dashboard.preferred_picker_categories(bot, "1")
+    assert second[0]["id"] == "456"
     assert api.await_count == 2
     cached = await dashboard.raid_browser_cached_request(bot, "1", "channels", {"broadcaster_id": "1"})
     assert cached["data"][0]["game_id"] == "456"
     assert api.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_category_pickers_put_recent_categories_first_without_duplicates(monkeypatch):
+    api = runtime(monkeypatch, [])
+    history = [{"id": str(game_id), "name": f"Game {game_id}", "stream_count": 2} for game_id in range(6, 1, -1)]
+    monkeypatch.setattr(dashboard, "load_recent_categories", AsyncMock(return_value=history))
+    monkeypatch.setattr(dashboard, "get_top_games_for_search", AsyncMock(return_value=[]))
+    monkeypatch.setattr(dashboard, "get_category_artwork", AsyncMock(return_value="missing.jpg"))
+    monkeypatch.setattr(dashboard, "category_picker_results", AsyncMock(return_value={
+        "games": [{"id": "1", "name": "Popular"}, {"id": "6", "name": "Game 6", "box_art_url": "6.jpg"}],
+        "more_games": [{"id": "5", "name": "Game 5"}, {"id": "7", "name": "Other"}],
+    }))
+    response = await dashboard.search_twitch_games(request())
+    assert response.status_code == 200
+    payload = json.loads(response.body)
+    assert [game["id"] for game in payload["games"]] == ["6", "5", "4", "3", "2", "1"]
+    assert payload["games"][0]["box_art_url"] == "6.jpg"
+    assert payload["games"][1]["box_art_url"] == "missing.jpg"
+    assert [game["id"] for game in payload["more_games"]] == ["7"]
+    api.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -719,9 +744,10 @@ def test_channel_size_bonuses_are_proportional_symmetric_and_ignore_unknown_coun
     assert score(own_viewers=20, viewers=20) == 180
     assert score(own_viewers=20, viewers=40) == score(own_viewers=40, viewers=20) == 90
     assert score(own_viewers=20, viewers=200) == 18
-    assert score(own_followers=1000, followers=1000) == 120
-    assert score(own_followers=1000, followers=2000) == 60
-    assert score(own_viewers=20, viewers=20, own_followers=1000, followers=1000) < score(followed=True)
+    assert score(own_followers=1000, followers=1000) == 200
+    assert score(own_followers=1000, followers=500) == score(own_followers=1000, followers=2000) == 141
+    assert score(own_followers=1000, followers=250) == score(own_followers=1000, followers=4000) == 100
+    assert score(own_viewers=20, viewers=20, own_followers=1000, followers=1000) == 380
     for unknown in (None, 0, -1, True, '20'):
         assert score(own_viewers=unknown, viewers=20, own_followers=1000, followers=unknown) == 0
 
@@ -809,25 +835,25 @@ async def test_for_you_prefers_similar_viewers_and_channel_size_without_changing
     assert [item['id'] for item in channels] == expected
     if sort == 'for_you':
         assert channels[0]['match_breakdown']['Similar viewer count'] == 180
-        assert channels[0]['match_breakdown']['Similar channel size'] == 120
+        assert channels[0]['match_breakdown']['Similar channel size'] == 200
     else:
         dashboard.raid_browser_channel_sizes.assert_not_awaited()
     assert all(item['relevance'] == sum(item['match_breakdown'].values()) for item in channels)
 
 
-def test_following_is_stronger_than_team_or_vtuber_match_but_not_combined_compatibility():
+def test_following_matches_the_team_bonus_and_is_below_the_vtuber_bonus():
     score = dashboard.raid_relevance_score
     followed = score(followed=True)
     assert followed < score(followed=True, mutual=True) < score(same_category=True, both_vtubers=True)
-    assert score(followed=True, mutual=True) - followed == 80
+    assert followed == 200
+    assert score(followed=True, mutual=True) - followed == 100
     assert score(mutual=True) == score()
-    assert 0 < score(recent_raid=0.5) < score(recent_raid=1) < followed
+    assert 0 < score(recent_raid=0.5) < followed < score(recent_raid=1)
     assert score(recent_raid=0) == score(recent_raid=-1)
     assert score(recent_raid=1) == score(recent_raid=2)
-    assert followed > score(same_team=True)
-    assert score(same_team=True) == 200
+    assert followed == score(same_team=True)
     assert score(same_team=True, both_vtubers=True) == 500
-    assert followed > score(both_vtubers=True)
+    assert followed < score(both_vtubers=True)
     assert followed < score(same_category=True, both_vtubers=True, shared_tags={"vtuber", "art"})
     assert score(same_team=True, both_vtubers=True) > score(same_team=True) + score(both_vtubers=True)
     assert score(shared_tags={"VTuber"}, both_vtubers=True) == score(both_vtubers=True)
@@ -865,10 +891,10 @@ async def test_verified_mutual_bonus_affects_relevance_but_not_explicit_sorts(mo
     payload = json.loads((await dashboard.channel_raid_browser(request(), recommended=True, following=True, sort=sort)).body)
     assert [item['id'] for item in payload['channels']] == expected
     scores = {item['id']: item['relevance'] for item in payload['channels']}
-    assert scores['3'] - scores['2'] == 80
+    assert scores['3'] - scores['2'] == 100
     for item in payload['channels']:
         assert item['relevance'] == sum(item['match_breakdown'].values())
-        assert item['match_breakdown']['Mutual following'] == (80 if item['id'] == '3' else 0)
+        assert item['match_breakdown']['Mutual following'] == (100 if item['id'] == '3' else 0)
 
 
 @pytest.mark.asyncio
@@ -1333,12 +1359,19 @@ async def test_recent_stream_together_partners_are_discovered_ranked_and_explain
 
 
 @pytest.mark.asyncio
-async def test_for_you_continues_after_current_category_is_exhausted(monkeypatch):
+@pytest.mark.parametrize("has_history", [False, True])
+async def test_for_you_continues_after_preferred_categories_are_exhausted(monkeypatch, has_history):
     monkeypatch.setattr(dashboard, "get_suggested_streamers", AsyncMock(return_value=([], "cached")))
     monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=([], {})))
     source = AsyncMock(side_effect=AssertionError("For You must use official pagination"))
     monkeypatch.setattr(dashboard, "get_sorted_directory", source)
+    if has_history:
+        now = time.time()
+        monkeypatch.setattr(dashboard, "load_recent_categories", AsyncMock(return_value=[
+            {"id": "456", "stream_count": 1, "last_streamed_at": now},
+            {"id": "789", "stream_count": 5, "last_streamed_at": now - 10 * 86400},
+        ]))
     api = runtime(monkeypatch, [
         {"data": [{"game_id": "123", "tags": ["VTuber"], "broadcaster_language": "en"}]},
         {"data": [stream("2")], "pagination": {}},
@@ -1346,6 +1379,7 @@ async def test_for_you_continues_after_current_category_is_exhausted(monkeypatch
     ])
     first = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you")).body)
     assert first["cursor"] == "fy-discovery:"
+    assert api.await_args_list[1].args[0].params["game_id"] == (["789", "456"] if has_history else "123")
     second = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=first["cursor"])).body)
     assert second["cursor"] == "fy-discovery:official:1:more"
     assert [item["id"] for item in second["channels"]] == ["3"]
@@ -1633,6 +1667,35 @@ async def test_favorites_for_you_keeps_compatibility_ranking_when_follow_scopes_
     channels = json.loads(response.body)["channels"]
     assert [item["id"] for item in channels] == ["3", "2"]
     assert channels[0]["match_breakdown"]["Same category"] == 400
+
+
+@pytest.mark.asyncio
+async def test_category_history_replaces_current_category_in_raid_scoring(monkeypatch):
+    api = runtime(monkeypatch, [])
+
+    async def respond(route):
+        if route.path == "channels":
+            return {"data": [{"game_id": "current"}]}
+        if route.path == "streams" and route.params.get("user_id") == ["2", "3", "4"]:
+            return {"data": [dict(stream("2"), game_id="often"), dict(stream("3"), game_id="current"),
+                             dict(stream("4"), game_id="recent")]}
+        return {"data": []}
+
+    api.side_effect = respond
+    monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
+    now = time.time()
+    monkeypatch.setattr(dashboard, "load_recent_categories", AsyncMock(return_value=[
+        {"id": "recent", "stream_count": 1, "last_streamed_at": now, "in_latest_stream": True},
+        {"id": "often", "stream_count": 8, "last_streamed_at": now - 35 * 86400},
+    ]))
+    response = await dashboard.channel_raid_browser(request(), favorites="2,3,4", favorites_only=True, sort="for_you")
+    assert response.status_code == 200
+    channels = json.loads(response.body)["channels"]
+    assert [item["id"] for item in channels] == ["2", "4", "3"]
+    assert [item["match_breakdown"]["Stream category history"] for item in channels] == [340, 253, 0]
+    assert all(item["match_breakdown"]["Same category"] == 0 for item in channels)
+    assert dashboard.raid_category_history_bonus(20, now, now=now, in_latest_stream=True) == 500
+    assert dashboard.raid_category_history_bonus(1, now - 30 * 86400, now=now, in_latest_stream=True) == 68
 
 
 @pytest.mark.asyncio

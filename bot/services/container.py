@@ -30,7 +30,7 @@ class ServiceContainer:
 
         LOGGER.info("[Services] Creating service container.")
 
-        self.broadcasters = BroadcasterService(bot, broadcaster_ids)
+        self.broadcasters = BroadcasterService(bot, broadcaster_ids, db=db)
         self.broadcaster_settings = BroadcasterSettingsService(db)
         self.chat_identity = ChatIdentityService(bot, db)
         self.chatters = ChatterIdentityService(bot, db)

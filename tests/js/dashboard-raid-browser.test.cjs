@@ -676,13 +676,13 @@ test('card hover labels use short names rather than explanations or ranking reas
 
 test('console match toggle shows per-card score breakdowns without fetching or changing ranking', async () => {
     const app = setup(); app.opener.handlers.click();
-    app.requests[0].respond({channels: [{...channel('2'), category: 'PEAK', relevance: 480,
-        match_breakdown: {'Same category': 0, 'Following': 400, 'Mutual following': 80}},
+    app.requests[0].respond({channels: [{...channel('2'), category: 'PEAK', relevance: 300,
+        match_breakdown: {'Same category': 0, 'Following': 200, 'Mutual following': 100}},
     {...channel('3'), category: 'Just Chatting', relevance: 400, match_breakdown: {'Same category': 400}}], cursor: ''});
     await flush();
-    const [card, categoryCard] = app.grid().children;
+    const [categoryCard, card] = app.grid().children;
     const info = card.querySelector('.raid-browser-match-debug');
-    assert.equal(info.textContent, 'Match score: 480\nSame category: +0\nFollowing: +400\nMutual following: +80');
+    assert.equal(info.textContent, 'Match score: 300\nSame category: +0\nFollowing: +200\nMutual following: +100');
     assert.equal(categoryCard.querySelector('.raid-browser-match-debug').textContent,
         'Match score: 400\nSame category (Just Chatting): +400');
     assert.ok(!app.dialog.classes.has('show-match-values'));
@@ -696,10 +696,10 @@ test('console match toggle shows per-card score breakdowns without fetching or c
     assert.equal(categoryCard.querySelector('.raid-browser-match-debug').attributes['aria-expanded'], 'true');
     info.click();
     assert.equal(info.attributes['aria-expanded'], 'true');
-    assert.match(info.textContent, /Following: \+400/);
+    assert.match(info.textContent, /Following: \+200/);
     assert.equal(app.viewport.dashboardRaidDebug.matches(false), false);
     assert.ok(!app.dialog.classes.has('show-match-values'));
-    assert.deepEqual(app.grid().children, [card, categoryCard]);
+    assert.deepEqual(app.grid().children, [categoryCard, card]);
     assert.equal(app.requests.length, 1);
 });
 

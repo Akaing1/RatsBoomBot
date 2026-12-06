@@ -17,7 +17,12 @@ test('dismissed category searches and blank titles restore the latest saved valu
                 saves.push(game ? 'game' : 'title');
                 return route.fulfill({json: {value: game ? 'New category' : 'New title', box_art_url: 'http://metadata.test/new.svg', announcement_sent: true}});
             }
-            if (request.url().includes('/games')) return route.fulfill({json: {games: [{name: 'New category', box_art_url: 'http://metadata.test/new.svg'}]}});
+            if (request.url().includes('/games')) {
+                const option = {name: 'New category', box_art_url: 'http://metadata.test/new.svg'};
+                const games = new URL(request.url()).searchParams.has('query')
+                    ? [option] : [{name: 'Most recently streamed'}, {name: 'Previously streamed'}, option];
+                return route.fulfill({json: {games}});
+            }
             if (request.url().endsWith('.svg')) return route.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="30"/>'});
             return route.fulfill({body: '<html></html>', contentType: 'text/html'});
         });
@@ -35,7 +40,8 @@ test('dismissed category searches and blank titles restore the latest saved valu
         const picker = page.locator('[data-game-suggestions]');
         await game.focus();
         await page.locator('.twitch-game-option').first().waitFor();
-        assert.equal(await page.locator('.twitch-game-option').first().textContent(), 'Original category');
+        assert.deepEqual(await page.locator('.twitch-game-option').allTextContents(),
+            ['Most recently streamed', 'Previously streamed', 'New category']);
         await game.fill('search text');
         await page.waitForFunction(() => document.querySelectorAll('.twitch-game-option').length === 1);
         assert.equal(await page.locator('.twitch-game-option').first().textContent(), 'New category');
