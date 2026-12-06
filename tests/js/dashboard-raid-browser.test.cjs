@@ -168,6 +168,105 @@ test('a cold open displays only the ranked results from a single request', async
     assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['3', '2']);
 });
 
+test('ranked favorites appear before recommendations and keep their positions when returning to Browse', async () => {
+    const app = setup(new Map(), '1', '', 1280, ['2', '4', '6']);
+    app.opener.handlers.click(); await flush();
+    assert.equal(app.requests.length, 2);
+    const [early, ranked] = app.requests;
+    assert.equal(early.url.searchParams.get('favorites_preview'), 'true');
+    assert.equal(early.url.searchParams.get('favorites'), '2,4,6');
+    assert.equal(early.url.searchParams.get('sort'), 'for_you');
+    assert.equal(ranked.url.searchParams.get('favorites_preview'), null);
+    const rankedFavorite = {...channel('4'), relevance: 1000, followed: true, teams: ['Friends']};
+    early.respond({channels: [channel('2'), rankedFavorite, channel('5')]}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '2']);
+    const [firstFavorite, secondFavorite] = app.grid().children;
+    const firstThumbnail = firstFavorite.querySelector('.raid-browser-thumbnail').querySelector('img');
+    assert.equal(firstThumbnail.src, channel('4').thumbnail_url);
+    assert.equal(firstFavorite.animations.length, 1);
+    assert.equal(secondFavorite.animations.length, 1);
+    const loading = app.results.querySelector('.raid-browser-loading');
+    assert.equal(app.results.children[1], loading);
+    assert.equal(loading.textContent, 'Loading live channels');
+    assert.equal(loading.hidden, false);
+    const payload = {channels: [{...channel('2'), relevance: 2000}, rankedFavorite, channel('6'), channel('3')], cursor: ''};
+    ranked.respond(payload); await flush();
+    assert.equal(loading.hidden, true);
+    const initialOrder = app.grid().children.map(card => card.dataset.channelId);
+    assert.deepEqual(initialOrder, ['4', '2', '3']);
+    assert.equal(app.grid().children[0], firstFavorite);
+    assert.equal(app.grid().children[1], secondFavorite);
+    assert.equal(firstFavorite.querySelector('.raid-browser-thumbnail').querySelector('img'), firstThumbnail);
+    assert.equal(firstFavorite.attributes['aria-posinset'], '1');
+    assert.equal(firstFavorite.animations.filter(animation => animation.frames[0].opacity === 0).length, 1);
+    assert.equal(firstFavorite.animations[0].options.delay, 0);
+    assert.equal(secondFavorite.animations[0].options.delay, firstFavorite.animations[0].options.duration);
+    assert.equal(firstFavorite.querySelector('.raid-browser-follow-badge').title, 'Following');
+    assert.equal(firstFavorite.querySelector('.raid-browser-team').textContent, 'Friends');
+    assert.match(firstFavorite.querySelector('.raid-browser-match-debug').textContent, /Match score: 1000/);
+    app.favoritesTab.handlers.click();
+    app.requests.at(-1).respond({channels: payload.channels.slice(0, 2), cursor: ''}); await flush();
+    const requestsBeforeReturn = app.requests.length;
+    app.browseTab.handlers.click();
+    await flush();
+    assert.equal(app.requests.length, requestsBeforeReturn);
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), initialOrder);
+});
+
+test('server favorites start loading immediately without a separate favorites sync', async () => {
+    const favoriteSync = {hasLegacy: () => false, subscribe() {}, refresh: () => assert.fail('Should load saved favorites with results')};
+    const app = setup(new Map(), '1', '', 1280, favoriteSync);
+    app.viewport.thumbnailsComplete = false;
+    app.opener.handlers.click();
+    assert.equal(app.requests.length, 2);
+    assert.ok(app.requests.every(request => request.url.searchParams.get('saved_favorites') === 'true'));
+    app.requests[0].respond({channels: [channel('4')], saved_favorite_ids: ['4']}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4']);
+    const favorite = app.grid().children[0];
+    const thumbnail = favorite.querySelector('.raid-browser-thumbnail').querySelector('img');
+    assert.ok(!favorite.animations);
+    assert.equal(thumbnail.src, channel('4').thumbnail_url);
+    app.requests[1].respond({channels: [channel('3'), channel('4')], saved_favorite_ids: ['4'], cursor: ''}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '3']);
+    assert.equal(app.grid().children[0], favorite);
+    assert.equal(favorite.querySelector('.raid-browser-thumbnail').querySelector('img'), thumbnail);
+    assert.ok(favorite.classes.has('is-waiting-for-thumbnail'));
+});
+
+test('an empty synced favorites list uses only the full results request', async () => {
+    const app = setup(new Map(), '1', '', 1280, []);
+    app.opener.handlers.click(); await flush();
+    assert.equal(app.requests.length, 1);
+    assert.equal(app.requests[0].url.searchParams.has('favorites_preview'), false);
+});
+
+test('full results render immediately if the ranked favorites request is slower', async () => {
+    const app = setup(new Map(), '1', '', 1280, ['2', '4']);
+    app.opener.handlers.click(); await flush();
+    const [early, ranked] = app.requests;
+    ranked.respond({channels: [channel('3'), channel('2'), {...channel('4'), relevance: 100}], cursor: ''});
+    await flush();
+    const cards = [...app.grid().children];
+    assert.deepEqual(cards.map(card => card.dataset.channelId), ['4', '2', '3']);
+    early.respond({channels: [channel('2'), channel('4')]}); await flush();
+    assert.deepEqual(app.grid().children, cards);
+});
+
+test('hover starts both saved favorites and full results requests and opening reuses both', async () => {
+    const favoriteSync = {hasLegacy: () => false, subscribe() {}};
+    const app = setup(new Map(), '1', '', 1280, favoriteSync);
+    app.opener.handlers.pointerenter({pointerType: 'mouse'});
+    assert.equal(app.requests.length, 2);
+    const [ranked, early] = app.requests;
+    assert.equal(early.url.searchParams.get('favorites_preview'), 'true');
+    early.respond({channels: [channel('4')], saved_favorite_ids: ['4']}); await flush();
+    app.opener.handlers.click(); await flush();
+    assert.equal(app.requests.length, 2);
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4']);
+    ranked.respond({channels: [channel('3'), channel('4')], saved_favorite_ids: ['4'], cursor: ''}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '3']);
+});
+
 for (const ready of [false, true]) test(`hover preload is reused on click when ${ready ? 'complete' : 'still running'}`, async () => {
     const app = setup();
     app.opener.handlers.pointerenter({pointerType: 'mouse'});

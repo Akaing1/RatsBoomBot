@@ -213,13 +213,15 @@ async def test_source_lookups_run_together_and_availability_reuses_their_results
         return run
 
     metadata = lookup("channel metadata", {"data": [{"game_id": "", "tags": []}]})
-    favorites = lookup("live favorites", {"data": [stream("2")]})
+    monkeypatch.setattr(dashboard, "get_db", lambda: None)
+    monkeypatch.setattr(dashboard, "get_raid_favorites", lookup("saved favorites", ["2"]))
 
     async def respond(route):
         if route.path == "channels":
             return await metadata()
         if route.path == "streams" and route.params.get("user_id") == ["2"]:
-            return await favorites()
+            started.add("live favorites")
+            return {"data": [stream("2")]}
         return {"data": []}
 
     api.side_effect = respond
@@ -228,9 +230,9 @@ async def test_source_lookups_run_together_and_availability_reuses_their_results
     monkeypatch.setattr(dashboard, "raid_browser_followed_streams", lookup("followed", []))
     visibility = AsyncMock(return_value={})
     monkeypatch.setattr(dashboard, "raid_browser_collection_visibility", visibility)
-    response = await dashboard.channel_raid_browser(request(), favorites="2", favorites_only=True, sort="for_you")
+    response = await dashboard.channel_raid_browser(request(), saved_favorites=True, favorites_only=True, sort="for_you")
     assert response.status_code == 200
-    assert started == {"channel metadata", "live favorites", "suggested", "teams", "followed"}
+    assert started == {"channel metadata", "saved favorites", "live favorites", "suggested", "teams", "followed"}
     assert visibility.call_args.kwargs["team_streams"] is teams
     assert [item["user_id"] for item in visibility.call_args.kwargs["favorite_streams"]] == ["2"]
 
@@ -319,6 +321,57 @@ def stream(user="2", viewers=42):
     return {"user_id": user, "user_login": f"viewer{user}", "user_name": f"Viewer{user}",
             "title": "A live stream", "game_name": "Retro", "viewer_count": viewers,
             "thumbnail_url": "https://static-cdn.jtvnw.net/previews/test-{width}x{height}.jpg"}
+
+
+@pytest.mark.asyncio
+async def test_raid_favorites_preview_uses_only_the_live_favorite_lookup(monkeypatch):
+    api = runtime(monkeypatch, [{"data": [stream("2", 10), stream("3", 50), stream("4", 100)]}])
+    response = await dashboard.channel_raid_browser(request(), favorites="2,3,4,5", blocked="4",
+        favorites_only=True, sort="viewers_desc", defer_profiles=True, favorites_preview=True)
+    payload = json.loads(response.body)
+    assert response.status_code == 200
+    assert [item["id"] for item in payload["channels"]] == ["3", "2"]
+    api.assert_awaited_once()
+    assert api.call_args.args[0].path == "streams"
+    assert api.call_args.args[0].params == {"user_id": ["2", "3", "4", "5"], "first": 100}
+    dashboard.raid_browser_dev_streams.assert_not_awaited()
+    dashboard.raid_browser_relationships.assert_not_awaited()
+    dashboard.raid_browser_collection_visibility.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ranked_favorites_preview_reuses_for_you_scoring_without_loading_the_directory(monkeypatch):
+    api = runtime(monkeypatch, {
+        "channels": [{"data": [{"game_id": "123"}]}],
+        "streams": [{"data": [stream("2", 50), dict(stream("3", 10), game_id="123")]}],
+    })
+    monkeypatch.setattr(dashboard, "raid_browser_team_members", AsyncMock(return_value={"3": ["Team"]}))
+    monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
+    team_streams = AsyncMock(side_effect=AssertionError("Preview only needs the team roster"))
+    monkeypatch.setattr(dashboard, "raid_browser_team_streams", team_streams)
+    response = await dashboard.channel_raid_browser(request(), favorites="2,3", favorites_only=True,
+        sort="for_you", defer_profiles=True, favorites_preview=True)
+    assert response.status_code == 200
+    channels = json.loads(response.body)["channels"]
+    assert [item["id"] for item in channels] == ["3", "2"]
+    assert channels[0]["teams"] == ["Team"]
+    assert sorted(call.args[0].path for call in api.await_args_list) == ["channels", "streams"]
+    team_streams.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_results_can_read_the_channel_saved_favorites(monkeypatch):
+    api = runtime(monkeypatch, [{"data": [stream("2")]}])
+    db = object()
+    saved = AsyncMock(return_value=["2"])
+    monkeypatch.setattr(dashboard, "get_db", lambda: db)
+    monkeypatch.setattr(dashboard, "get_raid_favorites", saved)
+    response = await dashboard.channel_raid_browser(request(), favorites_only=True, sort="viewers_desc",
+        defer_profiles=True, favorites_preview=True, saved_favorites=True)
+    assert response.status_code == 200
+    assert json.loads(response.body)["saved_favorite_ids"] == ["2"]
+    saved.assert_awaited_once_with(db, "1")
+    assert api.call_args.args[0].params["user_id"] == ["2"]
 
 
 @pytest.mark.asyncio

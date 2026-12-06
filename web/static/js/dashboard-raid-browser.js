@@ -704,7 +704,11 @@
     } catch (_) { /* Keep browsing usable if storage is blocked or malformed. */ }
     const channels = [];
     const channelsById = new Map();
+    const rankedPages = new Map();
+    const rankedPageLifetime = 15_000;
+    let favoriteRevision = 0;
     const rendered = new Map();
+    const refreshCardDetails = new WeakMap();
     let tabSwapWaiting = false;
     let tabCardOrigins = null;
     const cardMoves = new Set();
@@ -879,7 +883,14 @@
         scheduleRender();
     });
     applySize();
+    function invalidateRankedPages() {
+        rankedPages.clear();
+        prefetchedRequest?.controller.abort();
+        prefetchedRequest = null;
+    }
     function saveLists({favoritesChanged, blacklistChanged}) {
+        if (favoritesChanged || blacklistChanged) invalidateRankedPages();
+        if (favoritesChanged) favoriteRevision++;
         try {
             if (favoritesChanged && !favoriteSync) window.localStorage.setItem(favoriteKey, JSON.stringify([...favorites]));
             if (blacklistChanged) window.localStorage.setItem(blacklistKey, JSON.stringify([...blacklist]));
@@ -918,6 +929,8 @@
             });
             if (saved.length === favorites.size && saved.every(id => favorites.has(id))) return;
             favorites = new Set(saved);
+            favoriteRevision++;
+            invalidateRankedPages();
             updateFavoriteTab();
             if (manager?.open) renderManager();
             if (reload && dialog.open) load();
@@ -1675,6 +1688,7 @@
             renderMatchInfo();
             updateCardProfile(card, channel);
         }
+        refreshCardDetails.set(card, refreshDetails);
         refreshDetails();
         return card;
     }
@@ -1686,13 +1700,15 @@
     function hasOversizedTag() {
         return (search.querySelector('[name="tags"]')?.value || '').split(',').some(tag => Array.from(tag.trim()).length > 25);
     }
-    function browserRequestUrl(query, filters, after = '') {
+    const useSavedFavorites = () => favoriteSync?.hasLegacy?.() === false;
+    function browserRequestUrl(query, filters, after = '', savedFavorites = false) {
         const url = new URL(dialog.dataset.browserUrl, window.location.origin);
         url.searchParams.set('defer_profiles', 'true');
         if (query) url.searchParams.set('query', query);
         for (const [name, value] of Object.entries(filters)) url.searchParams.set(name, value);
         if (activeTab === 'favorites') url.searchParams.set('favorites_only', 'true');
-        if (favorites.size) url.searchParams.set('favorites', [...favorites].sort().join(','));
+        if (savedFavorites) url.searchParams.set('saved_favorites', 'true');
+        else if (favorites.size) url.searchParams.set('favorites', [...favorites].sort().join(','));
         if (blacklist.size) url.searchParams.set('blocked', [...blacklist].join(','));
         if (after) url.searchParams.set('after', after);
         return url;
@@ -1700,6 +1716,16 @@
     async function fetchBrowserResults(url, signal) {
         const response = await fetch(url, {signal, cache: 'no-store', headers: {Accept: 'application/json'}});
         return {ok: response.ok, payload: await response.json()};
+    }
+    function canPreviewFavorites(query, filters, savedFavorites) {
+        return (savedFavorites || favorites.size) && activeTab === 'browse' && !query
+            && filters.sort === 'for_you' && Object.keys(filters).every(key => key === 'sort' || key === 'recommended');
+    }
+    function fetchFavoritePreview(url, signal) {
+        const previewUrl = new URL(url);
+        previewUrl.searchParams.set('favorites_only', 'true');
+        previewUrl.searchParams.set('favorites_preview', 'true');
+        return fetchBrowserResults(previewUrl, signal).catch(() => null);
     }
     let thumbnailConnectionWarmed = false;
     function warmThumbnailConnection() {
@@ -1715,16 +1741,52 @@
         if (dialog.open || event.pointerType === 'touch') return;
         if (hasOversizedTag()) return;
         warmThumbnailConnection();
-        const url = browserRequestUrl(input.value.trim(), readFilters());
+        const query = input.value.trim(), filters = readFilters(), savedFavorites = useSavedFavorites();
+        const url = browserRequestUrl(query, filters, '', savedFavorites);
         if (matchesPrefetch(prefetchedRequest, url)) return;
         prefetchedRequest?.controller.abort();
         const request = new AbortController();
-        prefetchedRequest = {url: url.href, started: Date.now(), controller: request,
-            promise: fetchBrowserResults(url, request.signal).then(result => result.ok ? result : null).catch(() => null)};
+        const warm = {url: url.href, started: Date.now(), controller: request, ready: false};
+        warm.promise = fetchBrowserResults(url, request.signal).then(result => {
+            warm.ready = result.ok;
+            return result.ok ? result : null;
+        }).catch(() => null);
+        if (canPreviewFavorites(query, filters, savedFavorites)) warm.favorites = fetchFavoritePreview(url, request.signal);
+        prefetchedRequest = warm;
     }
     opener.addEventListener('pointerenter', prefetchInitialResults);
     window.addEventListener('pagehide', () => prefetchedRequest?.controller.abort());
-    async function load(append = false, origins = null) {
+    function adoptSavedFavorites(payload, revision) {
+        if (revision !== favoriteRevision || !Array.isArray(payload.saved_favorite_ids)) return;
+        const ids = payload.saved_favorite_ids;
+        if (ids.length !== favorites.size || ids.some(id => !favorites.has(id))) rankedPages.clear();
+        favorites = new Set(ids);
+        rankedFavorites = new Set(ids);
+    }
+
+    async function loadFavoriteCards(preview, request, revision) {
+        const response = await preview;
+        if (!response?.ok || !Array.isArray(response.payload?.channels) || controller !== request
+            || request.signal.aborted || !dialog.open || !loading || channels.length) return;
+        adoptSavedFavorites(response.payload, revision);
+        for (const channel of response.payload.channels) {
+            if (!favorites.has(channel.id) || blacklist.has(channel.id) || seen.has(channel.id)
+                || !/^[A-Za-z0-9_]{1,25}$/.test(channel.login)) continue;
+            seen.add(channel.id);
+            knownLiveChannels.add(channel.id);
+            identities.set(channel.id, channel);
+            channelsById.set(channel.id, channel);
+            channels.push(channel);
+            pendingArrivals.add(channel.id);
+        }
+        if (!channels.length) return;
+        sortPage(channels);
+        for (const id of response.payload.profile_pending_ids || []) pendingProfiles.add(id);
+        updateFavoriteTab();
+        scheduleRender();
+    }
+
+    async function load(append = false, origins = null, showFavorites = false, savedFavorites = false) {
         if (append && (loading || !cursor)) return;
         clearTimeout(searchTimer);
         controller?.abort();
@@ -1755,24 +1817,38 @@
         showStatus("");
         showLoadingStatus(append ? "Loading more live channels" : "Loading live channels");
         results.setAttribute("aria-busy", "true");
-        const requestedFavorites = [...favorites].join(",");
+        let requestedFavorites = [...favorites].join(",");
+        const revision = favoriteRevision;
         const previousCursor = cursor;
-        const url = browserRequestUrl(currentQuery, currentFilters, append ? previousCursor : '');
+        const url = browserRequestUrl(currentQuery, currentFilters, append ? previousCursor : '', savedFavorites);
+        const cachedPage = origins && favoriteSync && rankedPages.get(url.href);
+        const reusePage = cachedPage && Date.now() - cachedPage.savedAt < rankedPageLifetime;
+        const warm = !append && matchesPrefetch(prefetchedRequest, url) ? prefetchedRequest : null;
+        if (showFavorites && !reusePage && !warm?.ready && canPreviewFavorites(currentQuery, currentFilters, savedFavorites)) {
+            void loadFavoriteCards(warm?.favorites || fetchFavoritePreview(url, request.signal), request, revision);
+        }
         try {
-            let prefetched = null;
+            let prefetched = reusePage ? {ok: true, payload: cachedPage.payload} : null;
             if (!append && prefetchedRequest) {
-                const warm = prefetchedRequest; prefetchedRequest = null;
-                if (matchesPrefetch(warm, url)) {
+                if (warm) {
                     request.signal.addEventListener('abort', () => warm.controller.abort(), {once: true});
+                    prefetchedRequest = null;
                     prefetched = await warm.promise;
                     if (request.signal.aborted || !dialog.open) return;
-                } else warm.controller.abort();
+                } else {
+                    prefetchedRequest.controller.abort();
+                    prefetchedRequest = null;
+                }
             }
             const response = prefetched || await fetch(url, {signal: request.signal, cache: 'no-store', headers: {Accept: 'application/json'}});
             const payload = prefetched ? prefetched.payload : await response.json();
             if (request.signal.aborted || !dialog.open) return;
             if (!response.ok) {
                 throw new Error(payload.detail || "Live channels could not be loaded.");
+            }
+            if (savedFavorites) {
+                adoptSavedFavorites(payload, revision);
+                if (revision === favoriteRevision) requestedFavorites = [...favorites].join(",");
             }
             if (Array.isArray(payload.live_favorite_ids) && requestedFavorites === [...favorites].join(",")) {
                 for (const id of favorites) knownLiveChannels.delete(id);
@@ -1823,14 +1899,32 @@
                 if (nextChannelTags.size !== channelTags.size || [...nextChannelTags].some(tag => !channelTags.has(tag))) sortedTags = null;
                 channelTags = nextChannelTags;
             }
+            const earlyFavorites = !append && channels.length ? new Map(channels.map(channel => [channel.id, channel])) : null;
+            let incomingChannels = payload.channels || [];
+            if (earlyFavorites && revision === favoriteRevision && channels.every(channel => favorites.has(channel.id))) {
+                // Use one ranked favorites snapshot for this page. The slower
+                // directory response can add recommendations without moving it.
+                incomingChannels = [...channels, ...incomingChannels.filter(channel => !favorites.has(channel.id))];
+            }
+            if (!append && !reusePage && favoriteSync && revision === favoriteRevision) {
+                const key = browserRequestUrl(currentQuery, currentFilters).href;
+                if (rankedPages.size >= 8 && !rankedPages.has(key)) rankedPages.delete(rankedPages.keys().next().value);
+                rankedPages.set(key, {savedAt: Date.now(), payload: {...payload, channels: incomingChannels}});
+            }
+            if (earlyFavorites) {
+                channels.length = 0;
+                channelsById.clear();
+                seen.clear();
+            }
             const page = [];
-            for (const channel of payload.channels || []) {
+            for (const channel of incomingChannels) {
                 identities.set(channel.id, channel);
                 if (!/^[A-Za-z0-9_]{1,25}$/.test(channel.login) || seen.has(channel.id) || blacklist.has(channel.id)
                     || (activeTab === "favorites" && !favorites.has(channel.id))
                     || (activeTab === "developer" && !channel.dev_priority)) continue;
                 seen.add(channel.id);
-                const result = {...channel};
+                const early = earlyFavorites?.get(channel.id);
+                const result = early ? Object.assign(early, channel) : {...channel};
                 identities.set(channel.id, result);
                 channelsById.set(channel.id, result);
                 page.push(result);
@@ -1838,7 +1932,33 @@
             syncTabIndicator();
             // Keep earlier pages in place when a new page contains higher-ranked channels.
             sortPage(page);
-            for (const channel of page) pendingArrivals.add(channel.id);
+            if (earlyFavorites) {
+                for (const id of pendingArrivals) {
+                    if (!channelsById.has(id)) pendingArrivals.delete(id);
+                }
+            }
+            for (const channel of page) {
+                if (!earlyFavorites?.has(channel.id)) pendingArrivals.add(channel.id);
+            }
+            if (earlyFavorites) {
+                const indices = new Map(page.map((channel, index) => [channel.id, index]));
+                const favoriteCards = [...rendered.values()];
+                rendered.clear();
+                for (const card of favoriteCards) {
+                    const index = indices.get(card.dataset.channelId);
+                    if (index === undefined) {
+                        if (card.contains(document.activeElement)) results.focus({preventScroll: true});
+                        clearThumbnailWait(card);
+                        card.remove();
+                        continue;
+                    }
+                    card.dataset.channelIndex = String(index);
+                    card.setAttribute("aria-posinset", String(index + 1));
+                    refreshCardDetails.get(card)?.();
+                    measuredCards.delete(card);
+                    rendered.set(index, card);
+                }
+            }
             channels.push(...page);
             cursor = payload.cursor && payload.cursor !== previousCursor ? payload.cursor : "";
             for (const channel of payload.channels || []) {
@@ -1926,7 +2046,8 @@
         document.documentElement.classList.add("raid-browser-open");
         if (!mobileLayout()) input.focus();
         renderTags();
-        if (favoriteSync) refreshFavorites(false).then(() => { if (dialog.open) load(); });
+        if (useSavedFavorites()) load(false, null, true, true);
+        else if (favoriteSync) refreshFavorites(false).then(() => { if (dialog.open) load(false, null, true); });
         else load();
     }
     opener.addEventListener("click", () => {

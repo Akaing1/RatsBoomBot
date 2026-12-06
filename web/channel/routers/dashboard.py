@@ -52,6 +52,7 @@ from storage.streamer_setup import get_setup
 from web.channel.routers.streamer_setup import tour_context
 from web.state import get_bot, get_db
 from storage.incoming_raids import recent_incoming_raids
+from storage.raid_favorites import get_raid_favorites
 from storage.stream_together_recency import STREAM_TOGETHER_INITIAL_BOOST, recent_stream_together_participants
 
 router = APIRouter()
@@ -871,6 +872,7 @@ async def channel_raid_browser(
     same_tags: bool = False, tags: str = "", tag_match: str = "all", language: str = "", following: bool = False, not_following: bool = False,
     mutual: bool = False, recommended: bool = False, same_team: bool = False, team: str = "", favorites: str = "",
     favorites_only: bool = False, blocked: str = "", category_id: str = "", suggested: bool = False, sort: str = "", event: str = "", developer_only: bool = False, defer_profiles: bool = False,
+    favorites_preview: bool = False, saved_favorites: bool = False,
 ):
     broadcaster_id = current_channel_id(request)
     if not broadcaster_id:
@@ -910,6 +912,8 @@ async def channel_raid_browser(
     if favorites_only:
         recommended = sort == "for_you"
         suggested = False
+    if favorites_preview and not (favorites_only and sort in {"viewers_desc", "for_you"} and defer_profiles):
+        return JSONResponse({"detail": "Invalid raid favorites preview."}, status_code=400)
     if len(team) > 200:
         return JSONResponse({"detail": "Invalid stream team."}, status_code=400)
     if not_following and (following or mutual):
@@ -957,6 +961,8 @@ async def channel_raid_browser(
             return suggested_streams, suggested_ids, suggested_status
 
         async def load_teams():
+            if favorites_preview and recommended:
+                return [], await raid_browser_team_members(runtime_bot, broadcaster_id)
             return await raid_browser_team_streams(runtime_bot, broadcaster_id) if recommended or same_team else ([], {})
 
         async def load_followed():
@@ -996,10 +1002,10 @@ async def channel_raid_browser(
             return recent_raiders, recent_participants, recent_streams
 
         async def load_developers():
-            return await raid_browser_dev_streams(runtime_bot, broadcaster_id) if not after else []
+            return await raid_browser_dev_streams(runtime_bot, broadcaster_id) if not after and not favorites_preview else []
 
         async def load_favorites():
-            ids = favorite_ids
+            ids = await get_raid_favorites(get_db(), broadcaster_id) if saved_favorites else favorite_ids
             if favorites_only:
                 if developer_only:
                     return ids, None
@@ -1259,9 +1265,11 @@ async def channel_raid_browser(
         async def load_collections():
             return await raid_browser_collection_visibility(runtime_bot, broadcaster_id, favorite_ids, blocked_ids,
                 team_streams=team_streams if recommended or same_team else None,
-                favorite_streams=favorite_availability) if not after else {}
+                favorite_streams=favorite_availability) if not after and not favorites_preview else {}
 
         async def load_relationships():
+            if favorites_preview and not recommended:
+                return {}
             if mutual:
                 return {channel["id"]: {"followed": True, "mutual": True} for channel in channels}
             return await raid_browser_relationships(runtime_bot, broadcaster_id, channels,
@@ -1313,11 +1321,12 @@ async def channel_raid_browser(
             channel["profile_image_url"] = str(profile.get("profile_image_url") or "") if profile else ""
             channel["description"] = str(profile.get("description") or "") if profile else ""
         return JSONResponse({"channels": channels, "cursor": page.get("pagination", {}).get("cursor", ""), "suggested_status": suggested_status,
+                             **({"saved_favorite_ids": favorite_ids} if saved_favorites else {}),
                              **({"profile_pending_ids": profile_pending_ids} if profile_pending_ids else {}),
                              **({"teams": sorted({label for labels in team_members.values() for label in labels}, key=str.casefold)} if same_team else {}),
                              "sort_scope": page.get("sort_scope", ""), "search_limited": page.get("search_limited", False),
                              **collection_visibility,
-                             **({"developers_live": bool(dev_streams)} if not after else {}),
+                             **({"developers_live": bool(dev_streams)} if not after and not favorites_preview else {}),
                              **({"channel_tags": channel_tags} if channel_tags is not None else {})})
     except HTTPException as error:
         detail = ("Reconnect Twitch to enable following and mutual-following filters."

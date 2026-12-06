@@ -21,13 +21,16 @@
             queue = result.catch(() => {});
             return result;
         }
-        async function migrate() {
-            let legacy;
+        function legacyFavorites() {
             try {
                 const saved = JSON.parse(localStorage.getItem(legacyKey) || '[]');
-                if (Array.isArray(saved)) legacy = [...new Set(saved.filter(id => typeof id === 'string' && /^\d{1,25}$/.test(id)))].slice(0, 100);
+                if (Array.isArray(saved)) return [...new Set(saved.filter(id => typeof id === 'string' && /^\d{1,25}$/.test(id)))].slice(0, 100);
             } catch (_) { /* Browser storage may be unavailable. */ }
-            if (!legacy?.length) return null;
+            return [];
+        }
+        async function migrate() {
+            const legacy = legacyFavorites();
+            if (!legacy.length) return null;
             const favorites = await request({legacy});
             try { localStorage.removeItem(legacyKey); } catch (_) {}
             notify();
@@ -37,6 +40,7 @@
             try { localStorage.setItem(changeKey, String(Date.now())); } catch (_) {}
         }
         return {
+            hasLegacy: () => legacyFavorites().length > 0,
             migrate: () => enqueue(migrate),
             refresh(onMigrationError) {
                 if (pendingRefresh) return pendingRefresh;
