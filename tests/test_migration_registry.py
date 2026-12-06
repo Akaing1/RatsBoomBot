@@ -104,7 +104,8 @@ async def test_fresh_install_records_complete_history_and_repeat_is_noop(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_dashboard_can_open_database_after_analytics_migration(tmp_path, monkeypatch):
+@pytest.mark.parametrize("upgrade_to_holiday_chat", [False, True])
+async def test_dashboard_can_open_database_after_analytics_migration(tmp_path, monkeypatch, upgrade_to_holiday_chat):
     dashboard_migrations = tuple(m for m in MIGRATIONS if m.version <= 92)
 
     async def analytics_schema(connection):
@@ -116,13 +117,20 @@ async def test_dashboard_can_open_database_after_analytics_migration(tmp_path, m
         monkeypatch.setattr(migration_runner, "MIGRATIONS",
                             dashboard_migrations + (Migration(93, "stream_summaries", analytics_schema),))
         await migration_runner.run_migrations(db)
-        monkeypatch.setattr(migration_runner, "MIGRATIONS", dashboard_migrations)
+        monkeypatch.setattr(migration_runner, "MIGRATIONS", MIGRATIONS if upgrade_to_holiday_chat else dashboard_migrations)
+        await migration_runner.run_migrations(db)
         await migration_runner.run_migrations(db)
         async with db.acquire() as connection:
-            assert (await connection.fetchone("SELECT name FROM schema_migrations WHERE version = 93"))["name"] == "stream_summaries"
+            row = await connection.fetchone("SELECT name FROM schema_migrations WHERE version = 93")
+            assert row["name"] == ("holiday_chat" if upgrade_to_holiday_chat else "stream_summaries")
             assert (await connection.fetchone("SELECT stream_id FROM stream_summaries"))["stream_id"] == "completed-stream"
+            if upgrade_to_holiday_chat:
+                assert await connection.fetchone("SELECT name FROM pragma_table_info('broadcaster_settings') WHERE name = 'post_stream_popups'")
+                assert await connection.fetchone("SELECT name FROM sqlite_master WHERE name = 'holiday_presents_2026'")
+                assert await migration_runner.get_applied_versions(connection) == {migration.version for migration in MIGRATIONS}
             await connection.execute("UPDATE schema_migrations SET name = 'unexpected_schema' WHERE version = 93")
-        with pytest.raises(ValueError, match="Database migration 93 is unknown"):
+        message = "is named" if upgrade_to_holiday_chat else "is unknown"
+        with pytest.raises(ValueError, match=f"Database migration 93 {message}"):
             await migration_runner.run_migrations(db)
 
 
