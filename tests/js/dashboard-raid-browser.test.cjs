@@ -10,10 +10,12 @@ class Element {
         this.dataset = {}; this.classes = new Set(); this.attributes = {};
         this.style = {setProperty(name, value) { this[name] = value; }}; this.scrollTop = 0; this.clientWidth = 760; this.clientHeight = 400;
         this.classList = {add: name => this.classes.add(name), remove: name => this.classes.delete(name),
+            contains: name => this.classes.has(name),
             toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name)};
     }
     addEventListener(name, handler) { this.handlers[name] = handler; }
     setAttribute(name, value) { this.attributes[name] = value; }
+    removeAttribute(name) { delete this.attributes[name]; delete this[name]; }
     append(...children) { children.forEach(child => this.insertBefore(child, null)); }
     insertBefore(child, before) {
         child.remove();
@@ -47,7 +49,7 @@ class Element {
         return animation;
     }
 }
-function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 1280) {
+function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 1280, syncedFavorites) {
     let taskTimeOffset = 0;
     const location = {origin: 'http://localhost:4345', pathname: '/channel', search: '?test=1', hash};
     const windowHandlers = {};
@@ -122,9 +124,16 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
     const viewport = {innerWidth: viewportWidth};
     const createdElements = [], intervals = [];
     vm.runInNewContext(source, {
-        document: {dispatchEvent: event => events.push(event), querySelector: selector => ({'[data-raid-browser]': dialog, '[data-raid-browser-open]': opener, '[data-raid-lists]': manager, '[data-raid-preview]': previewDialog})[selector],
-            documentElement: root, createElement: tag => { const element = new Element(); element.tagName = tag; createdElements.push(element); return element; }},
+        document: {head: new Element(), dispatchEvent: event => events.push(event), querySelector: selector => ({'[data-raid-browser]': dialog, '[data-raid-browser-open]': opener, '[data-raid-lists]': manager, '[data-raid-preview]': previewDialog})[selector],
+            documentElement: root, createElement: tag => {
+                const element = new Element(); element.tagName = tag;
+                if (tag === 'img') element.complete = viewport.thumbnailsComplete ?? true;
+                if (tag === 'canvas') element.getContext = () => viewport.thumbnailSampleContext ?? null;
+                createdElements.push(element); return element;
+            }},
         window: Object.assign(viewport, {location, addEventListener: (name, handler) => { windowHandlers[name] = handler; },
+            createRaidFavorites: syncedFavorites && (() => Array.isArray(syncedFavorites)
+                ? {refresh: async () => syncedFavorites, subscribe() {}} : syncedFavorites),
             createRaidPreviewChat: (host, channel) => {
                 const chat = new Element(); chat.channel = channel; host.replaceChildren(chat);
                 return {destroy() { chat.destroyed = true; host.replaceChildren(); }};
@@ -150,10 +159,22 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
 }
 const flush = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
 
+test('a cold open displays only the ranked results from a single request', async () => {
+    const app = setup();
+    app.opener.handlers.click();
+    assert.equal(app.requests.length, 1);
+    app.requests[0].respond({channels: [channel('2'), {...channel('3'), relevance: 1000}], cursor: ''});
+    await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['3', '2']);
+});
+
 for (const ready of [false, true]) test(`hover preload is reused on click when ${ready ? 'complete' : 'still running'}`, async () => {
     const app = setup();
     app.opener.handlers.pointerenter({pointerType: 'mouse'});
     app.opener.handlers.pointerenter({pointerType: 'mouse'});
+    const hints = app.createdElements.filter(element => element.rel === 'preconnect');
+    assert.equal(hints.length, 1);
+    assert.equal(hints[0].href, 'https://static-cdn.jtvnw.net');
     assert.equal(app.requests.length, 1);
     assert.ok(!app.dialog.open);
     if (ready) { app.requests[0].respond({channels: [channel()], cursor: ''}); await flush(); }
@@ -518,7 +539,7 @@ const channel = (id = '2') => ({id, login: 'viewer' + id, display_name: 'Viewer'
     title: '<unsafe title>', category: 'Retro', viewers: 42,
     thumbnail_url: 'https://static-cdn.jtvnw.net/test.jpg'});
 
-test('tab swaps retain existing results while loading and animate only shared channel IDs', async () => {
+test('tab swaps retain existing results while shared cards shift and new cards slide in', async () => {
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: [channel('2'), channel('3')], cursor: '', team_live: true});
     await flush();
@@ -533,7 +554,12 @@ test('tab swaps retain existing results while loading and animate only shared ch
     assert.equal(shared.animations.length, 1);
     assert.equal(shared.animations[0].frames[0].transform, 'translate(200px, 0px)');
     assert.equal(shared.animations[0].options.duration, 260);
-    assert.ok(!added.animations);
+    assert.equal(added.animations.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(added.animations[0].frames)), [
+        {transform: 'translateX(-12px)', opacity: 0},
+        {transform: 'translateX(0)', opacity: 1},
+    ]);
+    assert.equal(added.animations[0].options.easing, 'cubic-bezier(.29,.5,.36,1)');
 });
 
 test('card hover labels use short names rather than explanations or ranking reasons', async () => {
@@ -551,18 +577,30 @@ test('card hover labels use short names rather than explanations or ranking reas
 
 test('console match toggle shows per-card score breakdowns without fetching or changing ranking', async () => {
     const app = setup(); app.opener.handlers.click();
-    app.requests[0].respond({channels: [{...channel(), relevance: 480,
-        match_breakdown: {'Following': 400, 'Mutual following': 80}}], cursor: ''});
+    app.requests[0].respond({channels: [{...channel('2'), category: 'PEAK', relevance: 480,
+        match_breakdown: {'Same category': 0, 'Following': 400, 'Mutual following': 80}},
+    {...channel('3'), category: 'Just Chatting', relevance: 400, match_breakdown: {'Same category': 400}}], cursor: ''});
     await flush();
-    const card = app.grid().children[0];
+    const [card, categoryCard] = app.grid().children;
     const info = card.querySelector('.raid-browser-match-debug');
-    assert.equal(info.textContent, 'Match score: 480\nFollowing: +400\nMutual following: +80');
+    assert.equal(info.textContent, 'Match score: 480\nSame category: +0\nFollowing: +400\nMutual following: +80');
+    assert.equal(categoryCard.querySelector('.raid-browser-match-debug').textContent,
+        'Match score: 400\nSame category (Just Chatting): +400');
     assert.ok(!app.dialog.classes.has('show-match-values'));
     assert.equal(app.viewport.dashboardRaidDebug.matches(), true);
     assert.ok(app.dialog.classes.has('show-match-values'));
+    assert.equal(info.attributes['aria-expanded'], 'true');
+    info.click();
+    assert.equal(info.attributes['aria-expanded'], 'false');
+    assert.equal(info.attributes['aria-label'], 'Show ranking details for Viewer2');
+    assert.equal(info.textContent, '');
+    assert.equal(categoryCard.querySelector('.raid-browser-match-debug').attributes['aria-expanded'], 'true');
+    info.click();
+    assert.equal(info.attributes['aria-expanded'], 'true');
+    assert.match(info.textContent, /Following: \+400/);
     assert.equal(app.viewport.dashboardRaidDebug.matches(false), false);
     assert.ok(!app.dialog.classes.has('show-match-values'));
-    assert.equal(app.grid().children[0], card);
+    assert.deepEqual(app.grid().children, [card, categoryCard]);
     assert.equal(app.requests.length, 1);
 });
 
@@ -820,7 +858,7 @@ test('preview counters stay outside the video instead of overlaying the Twitch i
     assert.ok(!styles.includes('.raid-preview-video-stats'));
     assert.ok(!source.includes('videoStats'));
     assert.match(source, /viewers\.textContent[^\n]*badges\.append\(viewers\)/);
-    assert.match(source, /timer\.dataset\.startedAt[^\n]*badges\.append\(timer\)/);
+    assert.match(source, /badges\.append\(previewLiveTime\)/);
     assert.match(styles, /\.raid-preview-badges \{ display: flex; flex-wrap: wrap;/);
 });
 
@@ -1122,9 +1160,52 @@ test('lazy loading appends channels without duplicates or resetting scroll', asy
     await flush();
     assert.equal(app.status.textContent, '');
     assert.equal(app.results.scrollTop, previousScroll);
+    assert.equal(app.grid().children.filter(card => card.dataset.channelId === '21').length, 1);
+    assert.equal(app.grid().children.find(card => card.dataset.channelId === '22').dataset.channelIndex, '20');
+    assert.ok(app.grid().children.every(card => card.attributes['aria-setsize'] === '21'));
 });
 
-for (const mobile of [false, true]) test(`lazy loading restores the visible channel after expanding the scroll range (${mobile ? 'mobile' : 'desktop'})`, async () => {
+test('scrolling within the same visible rows skips remeasuring cards', async () => {
+    const app = setup(); app.opener.handlers.click();
+    app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: ''});
+    await flush();
+    const stride = parseFloat(app.grid().style.gridAutoRows) + 12;
+    app.results.clientHeight = Math.floor(stride / 2);
+    app.resize(); await flush();
+
+    const title = app.grid().children[0].querySelector('.raid-browser-stream-title');
+    let measurements = 0;
+    Object.defineProperty(title, 'scrollHeight', {get() { measurements++; return 36; }});
+    for (let position = 1; position <= 120; position++) {
+        app.results.scrollTop = position;
+        app.results.handlers.scroll(); await flush();
+    }
+    assert.equal(measurements, 0);
+
+    app.results.scrollTop = stride;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(measurements, 0);
+    app.resize(); await flush();
+    assert.equal(measurements, 1);
+});
+
+test('crossing the pagination boundary within a row still requests the next page', async () => {
+    const app = setup(); app.opener.handlers.click();
+    app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: 'next'});
+    await flush();
+    const stride = parseFloat(app.grid().style.gridAutoRows) + 12;
+    const threshold = parseFloat(app.results.children[0].style.height) - 2 * stride - app.results.clientHeight;
+    app.results.scrollTop = threshold - 1;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(app.requests.length, 1);
+
+    app.results.scrollTop = threshold + 1;
+    app.results.handlers.scroll();
+    assert.equal(app.requests.length, 2);
+    assert.equal(app.requests[1].url.searchParams.get('after'), 'next');
+});
+
+for (const mobile of [false, true]) test(`lazy loading keeps higher-ranked new channels below the current page (${mobile ? 'mobile' : 'desktop'})`, async () => {
     const app = setup(new Map(), '1', '', mobile ? 390 : 1280); app.opener.handlers.click();
     app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: 'next'});
     await flush();
@@ -1141,15 +1222,16 @@ for (const mobile of [false, true]) test(`lazy loading restores the visible chan
     const before = app.results.scrollTop;
     const anchorIndex = Math.floor(before / stride) * columns;
     app.results.handlers.scroll(); await flush();
-    const anchor = app.grid().children.find(card => Number(card.dataset.channelIndex) === anchorIndex).dataset.channelId;
+    const anchor = app.grid().children.find(card => Number(card.dataset.channelIndex) === anchorIndex);
     // The user can keep scrolling while a request is in flight.
     app.results.scrollTop = before + 7;
     app.requests[1].respond({channels: Array.from({length: 20}, (_, index) => ({...channel(String(index + 100)), relevance: 1000})), cursor: ''});
     await flush();
-    assert.equal(app.results.scrollTop, before + 7 + (20 / columns) * stride);
-    const sameChannel = app.grid().children.find(card => card.dataset.channelId === anchor);
-    assert.equal(Number(sameChannel.dataset.channelIndex), anchorIndex + 20);
-    assert.equal(app.results.scrollTop % stride, (before + 7) % stride);
+    assert.equal(app.results.scrollTop, before + 7);
+    assert.equal(app.grid().children.find(card => Number(card.dataset.channelIndex) === anchorIndex), anchor);
+    app.results.scrollTop = (20 / columns) * stride;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(app.grid().children.find(card => card.dataset.channelIndex === '20').dataset.channelId, '100');
 });
 
 test('closing aborts requests and late results cannot repopulate the popup', async () => {
@@ -1445,26 +1527,134 @@ test('thumbnails offer native responsive sources without scripted resolution swi
     assert.equal(image.srcset, sources);
 });
 
-test('overscan thumbnails wait for visibility and activate without rebuilding cards', async () => {
+for (const redirected of [true, false]) test(`Twitch's ${redirected ? 'redirected' : 'directly served'} placeholder stays hidden while trying a larger thumbnail`, async () => {
+    const app = setup();
+    const item = {...channel(), thumbnail_url: 'https://static-cdn.jtvnw.net/previews-ttv/live_user_test-320x180.jpg',
+        thumbnail_url_medium: 'https://static-cdn.jtvnw.net/previews-ttv/live_user_test-640x360.jpg'};
+    app.viewport.performance = {getEntriesByName: url => [{redirectStart: redirected && url === item.thumbnail_url ? 1 : 0}]};
+    let sampledUrl;
+    app.viewport.thumbnailSampleContext = {
+        drawImage(image) { sampledUrl = image.src; },
+        getImageData() {
+            const red = Array(64).fill(83);
+            if (sampledUrl === item.thumbnail_url) {
+                for (const [index, value] of [[19, 104], [20, 102], [27, 86], [28, 120], [35, 93], [36, 104], [43, 80], [44, 86]]) {
+                    red[index] = value;
+                }
+            }
+            return {data: red.flatMap(value => [value, value, value + 12, 255])};
+        },
+    };
+    app.opener.handlers.click();
+    app.requests[0].respond({channels: [item], cursor: ''}); await flush();
+    const image = app.grid().children[0].querySelector('.raid-browser-thumbnail').querySelector('img');
+    assert.equal(image.crossOrigin, 'anonymous');
+    image.handlers.load();
+    assert.equal(image.src, item.thumbnail_url_medium);
+    assert.equal(image.srcset, undefined);
+    assert.ok(image.classes.has('is-loading-thumbnail'));
+    image.handlers.load();
+    assert.ok(!image.classes.has('is-loading-thumbnail'));
+});
+
+test('the next row preloads thumbnails and waits for visibility before animating', async () => {
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: ''}); await flush();
     const cards = [...app.grid().children];
     const images = cards.map(card => card.querySelector('.raid-browser-thumbnail').querySelector('img'));
     assert.equal(images[0].fetchPriority, 'high');
     assert.equal(images[0].decoding, 'async');
-    assert.ok(images.some(image => image.src));
+    const columns = Number(app.grid().style.gridTemplateColumns.match(/repeat\((\d+)/)[1]);
+    const stride = parseInt(app.grid().style.gridAutoRows) + 12;
+    const nextRowIndex = Math.ceil(app.results.clientHeight / stride) * columns;
     const deferredIndex = images.findIndex(image => !image.src);
-    assert.ok(deferredIndex > 0, 'Cards below the viewport must not start image requests');
+    assert.equal(deferredIndex, nextRowIndex + columns);
+    let previousEnd = 0;
+    for (const card of cards.slice(0, nextRowIndex)) {
+        const {delay, duration} = card.animations[0].options;
+        assert.ok(Math.abs(delay - previousEnd) < 0.000001);
+        previousEnd = delay + duration;
+    }
+    assert.ok(Math.abs(previousEnd - Math.min(100 * nextRowIndex, 840)) < 0.000001);
+    for (let index = nextRowIndex; index < deferredIndex; index++) {
+        assert.ok(images[index].src);
+        assert.equal(images[index].loading, 'eager');
+        assert.equal(images[index].fetchPriority, 'low');
+        assert.match(images[index].sizes, /^\d+px$/);
+        assert.equal(cards[index].animations, undefined);
+        assert.ok(cards[index].classes.has('is-waiting-for-thumbnail'));
+    }
+    assert.equal(cards[deferredIndex].animations, undefined);
     assert.ok(images[deferredIndex].dataset.thumbnailSrc);
     assert.equal(images[deferredIndex].srcset, undefined);
-    const stride = parseInt(app.grid().style.gridAutoRows) + 12;
-    app.results.scrollTop = stride * Math.floor(deferredIndex / 2);
+    assert.ok(cards[deferredIndex].classes.has('is-waiting-for-thumbnail'));
+    app.results.scrollTop = stride * (nextRowIndex / columns);
     app.results.handlers.scroll(); await flush();
-    assert.equal(app.grid().children.includes(cards[deferredIndex]), true);
-    assert.ok(images[deferredIndex].src);
-    assert.equal(images[deferredIndex].fetchPriority, 'high');
-    assert.equal(images[deferredIndex].dataset.thumbnailSrc, undefined);
+    assert.equal(app.grid().children.includes(cards[nextRowIndex]), true);
+    assert.equal(images[nextRowIndex].fetchPriority, 'high');
+    assert.equal(images[nextRowIndex].sizes, 'auto, 100vw');
+    assert.equal(cards[nextRowIndex].animations.length, 1);
+    assert.ok(!cards[nextRowIndex].classes.has('is-waiting-for-thumbnail'));
+    assert.equal(cards[nextRowIndex].animations[0].frames[0].transform, 'translateX(-12px)');
     assert.equal(app.requests.length, 1);
+});
+
+test('scrolling back to a previously visible raid card does not replay its entrance after remounting', async () => {
+    const app = setup();
+    app.opener.handlers.click();
+    app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: ''});
+    await flush();
+    const first = app.grid().children[0];
+    assert.equal(first.animations.length, 1);
+    const stride = parseFloat(app.grid().style.gridAutoRows) + 12;
+    app.results.scrollTop = stride * 5;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(app.grid().children.includes(first), false);
+    app.results.scrollTop = 0;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(app.grid().children[0].dataset.channelId, first.dataset.channelId);
+    assert.equal(app.grid().children[0].animations, undefined);
+});
+
+test('new raid browser results appear instantly with reduced motion', async () => {
+    const app = setup();
+    app.viewport.matchMedia = () => ({matches: true});
+    app.viewport.thumbnailsComplete = false;
+    app.opener.handlers.click();
+    app.requests[0].respond({channels: [channel('2'), channel('3')], cursor: ''});
+    await flush();
+    assert.equal(app.grid().children.length, 2);
+    assert.ok(app.grid().children.every(card => !card.animations && !card.classes.has('is-waiting-for-thumbnail')));
+});
+
+test('raid cards slide in order after thumbnails load, with error and timeout fallbacks', async () => {
+    const app = setup();
+    app.viewport.thumbnailsComplete = false;
+    app.opener.handlers.click();
+    app.requests[0].respond({channels: [channel('2'), channel('3'), channel('4')], cursor: ''});
+    await flush();
+
+    const [loaded, failed, stalled] = app.grid().children;
+    const thumbnail = card => card.querySelector('.raid-browser-thumbnail').querySelector('img');
+    assert.ok([loaded, failed, stalled].every(card => card.classes.has('is-waiting-for-thumbnail') && !card.animations));
+    thumbnail(failed).handlers.error();
+    await flush();
+    assert.equal(failed.animations, undefined);
+    assert.ok(failed.classes.has('is-waiting-for-thumbnail'));
+    thumbnail(loaded).complete = true;
+    thumbnail(loaded).handlers.load();
+    await flush();
+    assert.ok([loaded, failed].every(card => !card.classes.has('is-waiting-for-thumbnail') && card.animations.length === 1));
+    assert.equal(failed.animations[0].options.delay, loaded.animations[0].options.duration);
+    assert.equal(failed.querySelector('.raid-browser-thumbnail').querySelector('img'), undefined);
+    assert.ok(failed.querySelector('.raid-browser-thumbnail').classes.has('is-thumbnail-unavailable'));
+    assert.equal(stalled.animations, undefined);
+
+    const timeout = [...app.timers.keys()].find(id => app.delays.get(id) === 1000);
+    app.timers.get(timeout)();
+    await flush();
+    assert.ok(!stalled.classes.has('is-waiting-for-thumbnail'));
+    assert.equal(stalled.animations.length, 1);
 });
 
 test('missing profile pictures load after visible cards without replacing them or repeating requests', async () => {

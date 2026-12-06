@@ -28,7 +28,7 @@
         schedulePreviewLayout();
         applyView();
         applySize();
-        scheduleRender();
+        invalidateCardOverflow();
         if (mobileLayout()) { positionFilters(); return; }
         setFiltersOpen(false);
         if (pendingFilters && dialog.open) { pendingFilters = false; load(); }
@@ -142,10 +142,8 @@
         const viewers = document.createElement("span"); viewers.className = "raid-preview-viewers";
         viewers.textContent = `${Math.max(0, Number(channel.viewers) || 0).toLocaleString()} viewers`; badges.append(viewers);
         const startedAt = Date.parse(channel.started_at);
-        if (Number.isFinite(startedAt)) {
-            const timer = document.createElement("span"); timer.className = "raid-preview-live-time";
-            timer.dataset.startedAt = String(startedAt); badges.append(timer);
-        }
+        previewLiveTime = Number.isFinite(startedAt) ? createLiveTime("raid-preview-live-time", startedAt) : null;
+        if (previewLiveTime) badges.append(previewLiveTime);
         const teams = channelPreview.querySelector("[data-raid-preview-teams]"); teams.replaceChildren();
         for (const label of channel.teams || []) {
             const badge = document.createElement("span"); badge.textContent = label; badge.title = label; teams.append(badge);
@@ -179,7 +177,6 @@
                 if (!previewStatus.textContent || previewStatus.textContent === blockedMessage) previewStatus.textContent = message;
             });
         }
-        updateLiveTimes();
         loadPreviewFollowers(channel, followers);
     }
     channelPreview?.querySelector("[data-raid-preview-back]").addEventListener("click", () => channelPreview.close());
@@ -215,6 +212,7 @@
         previewSource = null;
     });
     let showMatchValues = false;
+    const collapsedMatchCards = new Set();
     window.dashboardRaidDebug = {
         matches(enabled = !showMatchValues) {
             showMatchValues = Boolean(enabled);
@@ -369,7 +367,16 @@
     });
     const availableTags = new Map([["vtuber", "VTuber"]]);
     let channelTags = new Set();
+    let sortedTags = null;
+    const suggestionButtons = new Map();
+    const selectedTagButtons = new Map();
     let tagDropdownOpen = false;
+    function rememberTag(tag) {
+        const key = tag.toLowerCase();
+        if (availableTags.get(key) === tag) return;
+        availableTags.set(key, tag);
+        sortedTags = null;
+    }
     function closeTagDropdown() {
         tagDropdownOpen = false;
         tagOptions?.hidePopover?.();
@@ -384,46 +391,67 @@
         if (!selected.some(value => value.toLowerCase() === tag.toLowerCase())) {
             if (selected.length >= 10 || [...selected, tag].join(", ").length > 250) return;
             field.value = [...selected, tag].join(", ");
-            availableTags.set(tag.toLowerCase(), tag);
+            rememberTag(tag);
         }
         tagSearch.value = "";
         renderTags();
         updateFilters();
+    }
+    function syncTagButtons(container, buttons, entries, field, added) {
+        if (!container) return;
+        const wanted = new Set(entries.map(([key]) => key));
+        for (const [key, button] of buttons) {
+            if (wanted.has(key)) continue;
+            button.remove();
+            buttons.delete(key);
+        }
+        entries.forEach(([key, tag], index) => {
+            let button = buttons.get(key);
+            const caption = added ? `${tag} ×` : tag;
+            if (button && button.textContent !== caption) {
+                button.remove();
+                button = null;
+            }
+            if (!button) {
+                button = document.createElement("button");
+                button.type = "button";
+                button.textContent = caption;
+                button.setAttribute("aria-label", `${added ? "Remove" : "Add"} ${tag}`);
+                if (!added) {
+                    button.setAttribute("data-hover-pointer-only", "");
+                    button.addEventListener("mousedown", event => event.preventDefault());
+                }
+                button.addEventListener("click", () => {
+                    const values = field.value.split(",").map(value => value.trim()).filter(Boolean);
+                    if (!added && values.some(value => value.toLowerCase() === key)) return;
+                    const next = added ? values.filter(value => value.toLowerCase() !== key) : [...values, tag];
+                    if (next.join(", ").length > 250 || next.length > 10) return;
+                    field.value = next.join(", ");
+                    if (tagSearch && !added) tagSearch.value = "";
+                    renderTags();
+                    updateFilters();
+                });
+                buttons.set(key, button);
+            }
+            const slot = container.children[index];
+            if (slot !== button) container.insertBefore(button, slot || null);
+        });
     }
     function renderTags() {
         if (tagLimit) tagLimit.hidden = (tagSearch?.value || "").length < 25;
         if (!tagOptions) return;
         const field = search.querySelector('[name="tags"]');
         const selected = new Set(field.value.split(",").map(tag => tag.trim().toLowerCase()).filter(Boolean));
-        tagOptions.replaceChildren();
-        selectedTags?.replaceChildren();
-        const query = (tagSearch?.value || "").trim().toLowerCase();
-        const tags = [...availableTags.values()];
         for (const tag of field.value.split(",").map(value => value.trim()).filter(Boolean)) {
-            if (!availableTags.has(tag.toLowerCase())) tags.push(tag);
+            if (!availableTags.has(tag.toLowerCase())) rememberTag(tag);
         }
-        tags.sort((a, b) => (a.toLowerCase() !== "vtuber") - (b.toLowerCase() !== "vtuber")
-            || Number(channelTags.has(b.toLowerCase())) - Number(channelTags.has(a.toLowerCase()))
-            || a.localeCompare(b)).forEach(tag => {
-            const added = selected.has(tag.toLowerCase());
-            if (!added && tag.toLowerCase() !== "vtuber" && (query ? !tag.toLowerCase().includes(query) : !channelTags.has(tag.toLowerCase()))) return;
-            const button = document.createElement("button");
-            button.type = "button";
-            button.textContent = added ? `${tag} ×` : tag;
-            button.setAttribute("aria-label", `${added ? "Remove" : "Add"} ${tag}`);
-            if (!added) button.setAttribute("data-hover-pointer-only", "");
-            if (!added) button.addEventListener("mousedown", event => event.preventDefault());
-            button.addEventListener("click", () => {
-                const values = field.value.split(",").map(value => value.trim()).filter(Boolean);
-                const next = selected.has(tag.toLowerCase()) ? values.filter(value => value.toLowerCase() !== tag.toLowerCase()) : [...values, tag];
-                if (next.join(", ").length > 250 || next.length > 10) return;
-                field.value = next.join(", ");
-                if (tagSearch && !added) tagSearch.value = "";
-                renderTags();
-                updateFilters();
-            });
-            (added ? selectedTags : tagOptions)?.append(button);
-        });
+        sortedTags ||= [...availableTags].sort(([a, aLabel], [b, bLabel]) => (a !== "vtuber") - (b !== "vtuber")
+            || Number(channelTags.has(b)) - Number(channelTags.has(a)) || aLabel.localeCompare(bLabel));
+        const query = (tagSearch?.value || "").trim().toLowerCase();
+        const suggestions = sortedTags.filter(([key]) => !selected.has(key)
+            && (key === "vtuber" || (query ? key.includes(query) : channelTags.has(key))));
+        syncTagButtons(tagOptions, suggestionButtons, suggestions, field, false);
+        syncTagButtons(selectedTags, selectedTagButtons, sortedTags.filter(([key]) => selected.has(key)), field, true);
         const visible = tagDropdownOpen && tagOptions.children.length > 0;
         tagOptions.hidden = !visible;
         tagSearch?.setAttribute("aria-expanded", String(visible));
@@ -583,22 +611,38 @@
     const windowGrid = document.createElement("div");
     windowGrid.className = "raid-browser-window";
     spacer.append(windowGrid);
-    results.append(spacer);
+    const loadingIndicator = document.createElement("p");
+    loadingIndicator.className = "raid-browser-loading";
+    loadingIndicator.setAttribute("role", "status");
+    loadingIndicator.hidden = true;
+    results.append(spacer, loadingIndicator);
     let controller = null;
     let searchTimer = null;
     let liveTimer = null;
+    let previewLiveTime = null;
+    const cardLiveTimes = new WeakMap();
+    function updateLiveTime(timer, now) {
+        const seconds = Math.max(0, Math.floor((now - Number(timer.dataset.startedAt)) / 1000));
+        const text = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+        if (timer.textContent === text) return;
+        timer.textContent = text;
+        timer.title = text;
+        timer.setAttribute("aria-label", `Live for ${text}`);
+    }
+    function createLiveTime(className, startedAt) {
+        const timer = document.createElement("span");
+        timer.className = className;
+        timer.dataset.startedAt = String(startedAt);
+        updateLiveTime(timer, Date.now());
+        return timer;
+    }
     function updateLiveTimes() {
-        const timers = [...rendered.values()].map(card => card.querySelector(".raid-browser-live-time"));
-        if (channelPreview?.open) timers.push(channelPreview.querySelector(".raid-preview-live-time"));
-        for (const timer of timers) {
-            if (!timer) continue;
-            const seconds = Math.max(0, Math.floor((Date.now() - Number(timer.dataset.startedAt)) / 1000));
-            const text = `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-            if (timer.textContent === text) continue;
-            timer.textContent = text;
-            timer.title = text;
-            timer.setAttribute("aria-label", `Live for ${text}`);
+        const now = Date.now();
+        for (const card of rendered.values()) {
+            const timer = cardLiveTimes.get(card);
+            if (timer) updateLiveTime(timer, now);
         }
+        if (channelPreview?.open && previewLiveTime) updateLiveTime(previewLiveTime, now);
     }
     let cursor = "";
     let currentQuery = "";
@@ -606,6 +650,7 @@
     let rankedFavorites = new Set();
     const teamFilter = search.querySelector("[data-raid-team-filter]");
     const teamSelect = search.querySelector('[name="team"]');
+    let teamOptions = null;
     const filterNames = ["sort", "category_id", "tags", "tag_match", "follow_status", "language", "event", "team"];
     function syncTeamFilter() {
         if (teamFilter) teamFilter.hidden = activeTab !== "team";
@@ -658,13 +703,38 @@
         if (Array.isArray(saved)) favorites = new Set(saved.filter(id => typeof id === "string" && /^\d{1,25}$/.test(id)).slice(0, 100));
     } catch (_) { /* Keep browsing usable if storage is blocked or malformed. */ }
     const channels = [];
+    const channelsById = new Map();
     const rendered = new Map();
     let tabSwapWaiting = false;
     let tabCardOrigins = null;
     const cardMoves = new Set();
+    const pendingArrivals = new Set();
+    const arrivalMoves = new Map();
+    const thumbnailWaits = new Map();
+    const thumbnailWaitMs = 1000;
+    function clearThumbnailWait(card) {
+        const timer = thumbnailWaits.get(card);
+        if (timer != null) clearTimeout(timer);
+        thumbnailWaits.delete(card);
+    }
+    function thumbnailReady(card, image) {
+        if (!image || image.complete) return true;
+        if (thumbnailWaits.has(card)) return thumbnailWaits.get(card) === null;
+        thumbnailWaits.set(card, setTimeout(() => {
+            thumbnailWaits.set(card, null);
+            scheduleRender();
+        }, thumbnailWaitMs));
+        return false;
+    }
+    function trackCardMove(animation) {
+        cardMoves.add(animation);
+        animation.finished.then(() => cardMoves.delete(animation), () => cardMoves.delete(animation));
+    }
     function cancelCardMoves() {
         for (const animation of cardMoves) animation.cancel();
         cardMoves.clear();
+        for (const {animation} of arrivalMoves.values()) animation.cancel();
+        arrivalMoves.clear();
         tabCardOrigins = null;
     }
     function captureTabCards() {
@@ -672,6 +742,7 @@
         if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return positions;
         const viewport = results.getBoundingClientRect();
         for (const card of rendered.values()) {
+            if (card.classList.contains("is-waiting-for-thumbnail")) continue;
             const rect = card.getBoundingClientRect();
             if (rect.bottom > viewport.top && rect.top < viewport.bottom
                 && rect.right > viewport.left && rect.left < viewport.right)
@@ -685,7 +756,7 @@
         if (!origins || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
         for (const card of rendered.values()) {
             const previous = origins.get(card.dataset.channelId);
-            if (!previous || !card.animate) continue;
+            if (!previous || !card.animate || arrivalMoves.has(card)) continue;
             const rect = card.getBoundingClientRect();
             const x = previous.left - rect.left, y = previous.top - rect.top;
             if (Math.abs(x) < 1 && Math.abs(y) < 1) continue;
@@ -693,8 +764,38 @@
                 {transform: `translate(${x}px, ${y}px)`, zIndex: 2},
                 {transform: "translate(0px, 0px)", zIndex: 2},
             ], {duration: 260, easing: "cubic-bezier(.22,1,.36,1)"});
-            cardMoves.add(animation);
-            animation.finished.then(() => cardMoves.delete(animation), () => cardMoves.delete(animation));
+            trackCardMove(animation);
+        }
+    }
+    function animateArrivingCards(cards, firstVisibleRow, lastVisibleRow) {
+        if (!cards?.length && !arrivalMoves.size) return;
+        const timelineTime = document.timeline?.currentTime;
+        const now = timelineTime ?? Date.now();
+        let startAt = now;
+        for (const [card, {animation, endAt}] of arrivalMoves) {
+            const index = Number(card.dataset.channelIndex);
+            const row = Math.floor(index / columns);
+            if (rendered.get(index) !== card || row < firstVisibleRow || row >= lastVisibleRow) {
+                animation.cancel();
+                arrivalMoves.delete(card);
+            } else startAt = Math.max(startAt, endAt);
+        }
+        if (!cards?.length) return;
+        const duration = Math.min(100, 840 / cards.length);
+        for (const card of cards) {
+            if (!card.animate) continue;
+            const animation = card.animate([
+                {transform: "translateX(-12px)", opacity: 0},
+                {transform: "translateX(0)", opacity: 1},
+            ], {duration, delay: startAt - now, easing: "cubic-bezier(.29,.5,.36,1)", fill: "backwards"});
+            if (timelineTime != null) animation.startTime = timelineTime;
+            card.classList.remove("is-waiting-for-thumbnail");
+            startAt += duration;
+            arrivalMoves.set(card, {animation, endAt: startAt});
+            const forget = () => {
+                if (arrivalMoves.get(card)?.animation === animation) arrivalMoves.delete(card);
+            };
+            animation.finished.then(forget, forget);
         }
     }
     const pendingProfiles = new Set(), requestedProfiles = new Set(), profileControllers = new Set();
@@ -704,8 +805,7 @@
         for (const request of profileControllers) request.abort();
         profileControllers.clear(); pendingProfiles.clear(); requestedProfiles.clear();
     }
-    async function loadVisibleProfiles(ids) {
-        const batch = ids.filter(id => pendingProfiles.has(id) && !requestedProfiles.has(id)).slice(0, 100);
+    async function loadVisibleProfiles(batch) {
         if (!batch.length) return;
         batch.forEach(id => requestedProfiles.add(id));
         const request = new AbortController(), generation = profileGeneration;
@@ -718,7 +818,6 @@
             const payload = await response.json();
             if (request.signal.aborted || generation !== profileGeneration || !dialog.open) return;
             const requestedIds = new Set(batch);
-            const channelsById = new Map(channels.map(channel => [channel.id, channel]));
             const cardsById = new Map([...rendered.values()].map(card => [card.dataset.channelId, card]));
             for (const profile of payload.profiles || []) {
                 if (!requestedIds.has(profile.id)) continue;
@@ -743,9 +842,11 @@
     }
     function clearLoadedCards() {
         clearProfileRequests();
-        scrollAnchor = null;
         seen.clear();
         channels.length = 0;
+        channelsById.clear();
+        pendingArrivals.clear();
+        for (const card of thumbnailWaits.keys()) clearThumbnailWait(card);
         rendered.clear();
         windowGrid.replaceChildren();
         spacer.style.height = "0px";
@@ -754,10 +855,14 @@
     let loading = false;
     let loadError = false;
     let renderFrame = 0;
-    let scrollAnchor = null;
     let columns = 1;
     let rowStride = 1;
     let totalHeight = 0;
+    let firstRenderedVisibleRow = -1;
+    let lastRenderedVisibleRow = -1;
+    let renderedSetSize = "";
+    let measuredCards = new WeakSet();
+    let overflowLayout = "";
     function applySize() {
         size = mobileLayout() ? 2 : preferredSize;
         dialog.dataset.resultSize = String(size);
@@ -833,6 +938,7 @@
         blacklist.add(id);
         const index = channels.findIndex(channel => channel.id === id);
         if (index !== -1) channels.splice(index, 1);
+        channelsById.delete(id);
         saveLists({favoritesChanged, blacklistChanged});
         if (channelPreview?.open && previewSource?.channel.id === id) channelPreview.close();
         results.scrollTop = Math.min(results.scrollTop, Math.max(0, totalHeight - rowStride - results.clientHeight));
@@ -947,21 +1053,25 @@
         scheduleRender();
     }));
     applyView();
-    function sortChannels() {
-        channels.sort((a, b) => {
+    const channelNameOrder = new Intl.Collator(undefined, {sensitivity: "base"});
+    function sortPage(page) {
+        const {sort} = currentFilters;
+        const uptime = sort === "uptime_asc" || sort === "uptime_desc"
+            ? new Map(page.map(channel => [channel, Date.parse(channel.started_at)])) : null;
+        page.sort((a, b) => {
             const favoriteOrder = Number(rankedFavorites.has(b.id)) - Number(rankedFavorites.has(a.id));
             if (favoriteOrder) return favoriteOrder;
             const devOrder = Number(Boolean(b.dev_priority)) - Number(Boolean(a.dev_priority));
             if (devOrder) return devOrder;
             let order;
-            if (currentFilters.sort === "viewers_asc") order = a.viewers - b.viewers;
-            else if (currentFilters.sort === "viewers_desc") order = b.viewers - a.viewers;
-            else if (currentFilters.sort === "name_asc") order = (a.display_name || a.login).localeCompare(b.display_name || b.login, undefined, {sensitivity: "base"});
-            else if (currentFilters.sort === "name_desc") order = (b.display_name || b.login).localeCompare(a.display_name || a.login, undefined, {sensitivity: "base"});
-            else if (["uptime_asc", "uptime_desc"].includes(currentFilters.sort)) {
-                const first = Date.parse(a.started_at), second = Date.parse(b.started_at);
+            if (sort === "viewers_asc") order = a.viewers - b.viewers;
+            else if (sort === "viewers_desc") order = b.viewers - a.viewers;
+            else if (sort === "name_asc") order = channelNameOrder.compare(a.display_name || a.login, b.display_name || b.login);
+            else if (sort === "name_desc") order = channelNameOrder.compare(b.display_name || b.login, a.display_name || a.login);
+            else if (uptime) {
+                const first = uptime.get(a), second = uptime.get(b);
                 if (!Number.isFinite(first) || !Number.isFinite(second)) order = Number(!Number.isFinite(first)) - Number(!Number.isFinite(second));
-                else order = currentFilters.sort === "uptime_desc" ? first - second : second - first;
+                else order = sort === "uptime_desc" ? first - second : second - first;
             }
             else order = (currentQuery ? (b.search_score || 0) - (a.search_score || 0) : 0)
                 || (b.relevance || 0) - (a.relevance || 0) || b.viewers - a.viewers;
@@ -971,6 +1081,18 @@
 
     function scheduleRender() {
         if (!renderFrame) renderFrame = requestAnimationFrame(renderWindow);
+    }
+    function canLoadNextPage(viewportBottom) {
+        return !loading && !loadError && cursor && totalHeight - viewportBottom < rowStride * 2
+            && input.value.trim() === currentQuery && JSON.stringify(readFilters()) === JSON.stringify(currentFilters);
+    }
+    function onResultsScroll() {
+        if (!dialog.open || tabSwapWaiting || renderFrame) return;
+        const top = results.scrollTop;
+        const bottom = top + results.clientHeight;
+        if (Math.floor((top + 12) / rowStride) !== firstRenderedVisibleRow
+            || Math.ceil(bottom / rowStride) !== lastRenderedVisibleRow) scheduleRender();
+        else if (canLoadNextPage(bottom)) load(true);
     }
     function renderWindow() {
         renderFrame = 0;
@@ -989,92 +1111,152 @@
         rowStride = rowHeight + 12;
         const rows = Math.ceil(channels.length / columns);
         totalHeight = Math.max(0, rows * rowStride - 12);
-        spacer.style.height = `${totalHeight}px`;
-        if (scrollAnchor) {
-            const index = channels.findIndex(channel => channel.id === scrollAnchor.id);
-            if (index >= 0) results.scrollTop = Math.floor(index / columns) * rowStride + scrollAnchor.offset;
-            scrollAnchor = null;
-        } else if ((previousColumns !== columns || previousStride !== rowStride) && rendered.size) {
+        const spacerHeight = `${totalHeight}px`;
+        if (spacer.style.height !== spacerHeight) spacer.style.height = spacerHeight;
+        if ((previousColumns !== columns || previousStride !== rowStride) && rendered.size) {
             results.scrollTop = Math.floor(anchor / columns) * rowStride + anchorOffset;
         }
-        const firstRow = Math.max(0, Math.floor(results.scrollTop / rowStride) - 2);
-        const lastRow = Math.min(rows, Math.ceil((results.scrollTop + results.clientHeight) / rowStride) + 2);
-        const firstVisibleRow = Math.floor(results.scrollTop / rowStride);
-        const lastVisibleRow = Math.ceil((results.scrollTop + results.clientHeight) / rowStride);
+        const top = results.scrollTop;
+        const bottom = top + results.clientHeight;
+        const firstVisibleRow = firstRenderedVisibleRow = Math.floor((top + 12) / rowStride);
+        const lastVisibleRow = lastRenderedVisibleRow = Math.ceil(bottom / rowStride);
+        const firstRow = Math.max(0, firstVisibleRow - 2);
+        const lastRow = Math.min(rows, lastVisibleRow + 2);
         const start = Math.min(channels.length, firstRow * columns);
         const end = Math.min(channels.length, lastRow * columns);
-        windowGrid.style.top = `${firstRow * rowStride}px`;
-        windowGrid.style.gridTemplateColumns = `repeat(${columns},minmax(0,1fr))`;
-        windowGrid.style.gridAutoRows = `${rowHeight}px`;
-        windowGrid.style.setProperty("--raid-browser-row-height", `${rowHeight}px`);
+        const gridTop = `${firstRow * rowStride}px`;
+        if (windowGrid.style.top !== gridTop) windowGrid.style.top = gridTop;
+        if (columns !== previousColumns || !windowGrid.style.gridTemplateColumns) {
+            windowGrid.style.gridTemplateColumns = `repeat(${columns},minmax(0,1fr))`;
+        }
+        if (rowStride !== previousStride) {
+            windowGrid.style.gridAutoRows = `${rowHeight}px`;
+            windowGrid.style.setProperty("--raid-browser-row-height", `${rowHeight}px`);
+        }
+        const setSize = cursor ? "-1" : String(channels.length);
+        const thumbnailWidth = Math.max(1, view === "list"
+            ? Math.min(cardWidth - 190, (rowHeight - 22) * 16 / 9) : cardWidth - 22);
+        const visibleProfileIds = [];
+        const arrivingCards = pendingArrivals.size ? [] : null;
+        const allowEntrance = pendingArrivals.size && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        let waitingForEarlierCard = false;
         for (const [index, card] of rendered) {
             if (index >= start && index < end && card.dataset.channelId === channels[index].id) continue;
             if (card.contains(document.activeElement)) results.focus({preventScroll: true});
+            clearThumbnailWait(card);
             card.remove();
             rendered.delete(index);
         }
         for (let index = start; index < end; index++) {
-            const visible = Math.floor(index / columns) >= firstVisibleRow && Math.floor(index / columns) < lastVisibleRow;
+            const row = Math.floor(index / columns);
+            const visible = row >= firstVisibleRow && row < lastVisibleRow;
             let card = rendered.get(index);
             if (!card) {
                 card = channelCard(channels[index], !visible);
                 card.dataset.channelIndex = String(index);
                 card.dataset.channelId = channels[index].id;
                 card.setAttribute("role", "listitem");
+                card.setAttribute("aria-posinset", String(index + 1));
+                card.setAttribute("aria-setsize", setSize);
                 rendered.set(index, card);
-            }
-            card.setAttribute("aria-posinset", String(index + 1));
-            card.setAttribute("aria-setsize", cursor ? "-1" : String(channels.length));
+            } else if (renderedSetSize !== setSize) card.setAttribute("aria-setsize", setSize);
+            const id = card.dataset.channelId;
+            const pending = pendingArrivals.has(id);
+            const animate = pending && allowEntrance && card.animate && !tabCardOrigins?.has(id);
+            if (pending) card.classList.toggle("is-waiting-for-thumbnail", Boolean(animate));
             // Leave existing cards in place so scrolling doesn't steal link focus.
             const slot = windowGrid.children[index - start];
             if (slot !== card) windowGrid.insertBefore(card, slot || null);
+            const image = visible || row === lastVisibleRow
+                ? card.querySelector(".raid-browser-thumbnail")?.querySelector("img") : null;
+            if (image?.dataset.thumbnailSrc) {
+                if (visible) image.fetchPriority = "high";
+                else {
+                    // Only the next row bypasses native lazy loading.
+                    image.sizes = `${Math.ceil(thumbnailWidth)}px`;
+                    image.loading = "eager";
+                }
+                image.srcset = image.dataset.thumbnailSrcset;
+                image.src = image.dataset.thumbnailSrc;
+                delete image.dataset.thumbnailSrc;
+                delete image.dataset.thumbnailSrcset;
+            } else if (visible && image?.loading === "eager") {
+                image.fetchPriority = "high";
+                image.loading = "lazy";
+                image.sizes = "auto, 100vw";
+            }
             if (visible) {
-                const image = card.querySelector(".raid-browser-thumbnail")?.querySelector("img");
-                if (image?.dataset.thumbnailSrc) {
-                    image.fetchPriority = "high";
-                    image.srcset = image.dataset.thumbnailSrcset;
-                    image.src = image.dataset.thumbnailSrc;
-                    delete image.dataset.thumbnailSrc;
-                    delete image.dataset.thumbnailSrcset;
+                if (visibleProfileIds.length < 100 && pendingProfiles.has(id) && !requestedProfiles.has(id)) visibleProfileIds.push(id);
+                if (arrivingCards && pending) {
+                    const waiting = Boolean(animate && (!thumbnailReady(card, image) || waitingForEarlierCard));
+                    waitingForEarlierCard ||= waiting;
+                    if (!waiting) {
+                        clearThumbnailWait(card);
+                        pendingArrivals.delete(id);
+                        if (animate) arrivingCards.push(card);
+                    }
                 }
             }
         }
+        renderedSetSize = setSize;
+        const layout = `${view}:${size}:${cardWidth}`;
+        if (layout !== overflowLayout) {
+            overflowLayout = layout;
+            measuredCards = new WeakSet();
+        }
+        updateCardOverflow();
+        animateSharedCards();
+        animateArrivingCards(arrivingCards, firstVisibleRow, lastVisibleRow);
+        loadVisibleProfiles(visibleProfileIds);
+        if (canLoadNextPage(bottom)) load(true);
+    }
+
+    function invalidateCardOverflow() {
+        measuredCards = new WeakSet();
+        scheduleRender();
+    }
+    function updateCardOverflow() {
+        const markerWidth = view === "list" && size === 1 ? 22 : [19, 20, 22][size];
+        const measurements = [];
         for (const card of rendered.values()) {
+            if (measuredCards.has(card)) continue;
+            measuredCards.add(card);
             const title = card.querySelector(".raid-browser-stream-title");
             const tags = card.querySelector(".raid-browser-tags");
             const titleHeight = view === "list" ? title.clientHeight : [28, 36, 44][size];
             const tagsHeight = view === "list" ? tags.clientHeight : [18, 22, 24][size];
-            card.classList.toggle("has-title-overflow", title.scrollHeight > titleHeight + 1);
-            const tagsOverflow = tags.scrollHeight > tagsHeight + 1 || tags.scrollWidth > tags.clientWidth + 1;
-            card.classList.toggle("has-tags-overflow", tagsOverflow);
-            const bounds = tags.getBoundingClientRect();
-            const markerWidth = view === "list" && size === 1 ? 22 : [19, 20, 22][size];
-            const firstTop = tags.children[0]?.getBoundingClientRect().top;
-            const firstBottom = tags.children[0]?.getBoundingClientRect().bottom;
-            tags.style.setProperty("--raid-tags-more-height", `${Math.min(tagsHeight, firstBottom - firstTop || tagsHeight)}px`);
-            let end = 0;
-            let full = false;
-            for (const tag of tags.children) {
-                const rect = tag.getBoundingClientRect();
-                const fits = !full && rect.top <= firstTop + 1
-                    && rect.bottom <= firstTop + tagsHeight + 1
-                    && rect.right - bounds.left + 5 + markerWidth <= tags.clientWidth;
-                const hidden = tagsOverflow && !fits;
-                tag.classList.toggle("raid-browser-tag-overflowed", hidden);
-                if (hidden) full = true;
-                else if (tagsOverflow) end = rect.right - bounds.left + 5;
+            const titleOverflow = title.scrollHeight > titleHeight + 1;
+            const tagsWidth = tags.clientWidth;
+            const tagsOverflow = tags.scrollHeight > tagsHeight + 1 || tags.scrollWidth > tagsWidth + 1;
+            if (!tagsOverflow) {
+                measurements.push({card, tags, titleOverflow, tagsOverflow});
+                continue;
             }
-            tags.style.setProperty("--raid-tags-more-left", `${end}px`);
+            const {left} = tags.getBoundingClientRect();
+            const first = tags.children[0]?.getBoundingClientRect();
+            let end = 0;
+            let visibleCount = 0;
+            for (const tag of tags.children) {
+                const rect = visibleCount === 0 ? first : tag.getBoundingClientRect();
+                if (rect.top > first.top + 1 || rect.bottom > first.top + tagsHeight + 1
+                    || rect.right - left + 5 + markerWidth > tagsWidth) break;
+                visibleCount++;
+                end = rect.right - left + 5;
+            }
+            const height = Math.min(tagsHeight, first ? first.bottom - first.top || tagsHeight : tagsHeight);
+            measurements.push({card, tags, titleOverflow, tagsOverflow, visibleCount, end, height});
         }
-        updateLiveTimes();
-        animateSharedCards();
-        loadVisibleProfiles([...rendered.values()].filter(card => {
-            const row = Math.floor(Number(card.dataset.channelIndex) / columns);
-            return row >= firstVisibleRow && row < lastVisibleRow;
-        }).map(card => card.dataset.channelId));
-        if (!loading && !loadError && cursor && input.value.trim() === currentQuery
-            && JSON.stringify(readFilters()) === JSON.stringify(currentFilters)
-            && totalHeight - results.scrollTop - results.clientHeight < rowStride * 2) load(true);
+        for (const {card, tags, titleOverflow, tagsOverflow, visibleCount, end, height} of measurements) {
+            card.classList.toggle("has-title-overflow", titleOverflow);
+            card.classList.toggle("has-tags-overflow", tagsOverflow);
+            if (tagsOverflow) {
+                tags.style.setProperty("--raid-tags-more-height", `${height}px`);
+                tags.style.setProperty("--raid-tags-more-left", `${end}px`);
+            }
+            for (let index = 0; index < tags.children.length; index++) {
+                tags.children[index].classList.toggle("raid-browser-tag-overflowed", tagsOverflow && index >= visibleCount);
+            }
+        }
     }
 
     let statusTimer = null, statusRevision = 0, raidHintShown = false;
@@ -1101,6 +1283,10 @@
             previewStatus.classList.toggle("error", error);
         }
     }
+    function showLoadingStatus(message) {
+        loadingIndicator.hidden = false;
+        loadingIndicator.textContent = message;
+    }
     function updateCardProfile(card, channel) {
         const name = card.querySelector('.raid-browser-name');
         const heading = card.querySelector('.raid-browser-channel-heading');
@@ -1121,11 +1307,42 @@
             heading.insertBefore(badge, next || null);
         }
     }
+    // The camera placeholder has the same pattern at Twitch's supported preview sizes.
+    const blankThumbnailPattern = [
+        83, 83, 83, 83, 83, 83, 83, 83,
+        83, 83, 83, 83, 83, 83, 83, 83,
+        83, 83, 83, 104, 102, 83, 83, 83,
+        83, 83, 83, 86, 120, 83, 83, 83,
+        83, 83, 83, 93, 104, 83, 83, 83,
+        83, 83, 83, 80, 86, 83, 83, 83,
+        83, 83, 83, 83, 83, 83, 83, 83,
+        83, 83, 83, 83, 83, 83, 83, 83,
+    ];
+    let thumbnailSampleContext;
+    function isBlankTwitchThumbnail(image) {
+        if (thumbnailSampleContext === undefined) {
+            const sample = document.createElement("canvas");
+            sample.width = sample.height = 8;
+            thumbnailSampleContext = sample.getContext?.("2d", {willReadFrequently: true}) ?? null;
+        }
+        if (!thumbnailSampleContext) return false;
+        try {
+            thumbnailSampleContext.drawImage(image, 0, 0, 8, 8);
+            const pixels = thumbnailSampleContext.getImageData(0, 0, 8, 8).data;
+            return blankThumbnailPattern.every((expected, index) => {
+                const offset = index * 4;
+                const red = pixels[offset];
+                return Math.abs(red - expected) <= 8 && Math.abs(red - pixels[offset + 1]) <= 4
+                    && Math.abs(pixels[offset + 2] - red - 12) <= 6;
+            });
+        } catch (_) {
+            return false;
+        }
+    }
+
     function channelCard(channel, deferThumbnail = false) {
         const card = document.createElement("article");
         card.className = "raid-browser-channel";
-        card.classList.toggle("is-following", Boolean(channel.followed || channel.mutual));
-        card.classList.toggle("is-mutual", Boolean(channel.mutual));
         const pin = document.createElement("button");
         pin.type = "button";
         pin.className = "raid-browser-pin";
@@ -1138,7 +1355,6 @@
             pin.setAttribute("aria-label", label);
             pin.title = pinned ? "Unfavorite" : "Favorite";
         }
-        refreshPin();
         pin.addEventListener("click", async () => {
             const saved = !favorites.has(channel.id);
             if (!saved && !confirmUnfavorite(channel.id)) return;
@@ -1182,15 +1398,19 @@
         preview.className = "raid-browser-thumbnail";
         const viewers = document.createElement("span");
         viewers.className = "raid-browser-viewers";
-        viewers.textContent = `${Math.max(0, Number(channel.viewers) || 0).toLocaleString()} viewers`;
         if (/^https:\/\/static-cdn\.jtvnw\.net\//.test(channel.thumbnail_url || "")) {
             const image = document.createElement("img");
             image.alt = "";
+            image.crossOrigin = "anonymous";
+            image.classList.add("is-loading-thumbnail");
             image.loading = "lazy";
             image.decoding = "async";
             image.fetchPriority = deferThumbnail ? "low" : "high";
             image.width = 320;
             image.height = 180;
+            const refreshArrival = () => {
+                if (thumbnailWaits.has(card)) scheduleRender();
+            };
             // Lazy auto-sizing lets the browser use the actual card/row width
             // and screen density, including after layout or size changes.
             image.sizes = "auto, 100vw";
@@ -1198,19 +1418,47 @@
             for (const [url, width] of [[channel.thumbnail_url, 320], [channel.thumbnail_url_medium, 640], [channel.thumbnail_url_large, 1280]]) {
                 if (/^https:\/\/static-cdn\.jtvnw\.net\//.test(url || "") && !sources.has(url)) sources.set(url, width);
             }
+            const tried = new Set();
+            function tryAnotherThumbnail() {
+                image.classList.add("is-loading-thumbnail");
+                const failed = image.currentSrc || image.src;
+                tried.add(failed);
+                const alternatives = [...sources].filter(([url]) => !tried.has(url));
+                const next = alternatives.find(([, width]) => width > (sources.get(failed) || 0)) || alternatives[0];
+                if (next) {
+                    tried.add(next[0]);
+                    image.removeAttribute("srcset");
+                    image.src = next[0];
+                    return;
+                }
+                image.remove();
+                preview.classList.add("is-thumbnail-unavailable");
+                refreshArrival();
+            }
+            image.addEventListener("error", tryAnotherThumbnail);
+            image.addEventListener("load", () => {
+                const url = image.currentSrc || image.src;
+                const timing = window.performance?.getEntriesByName(url, "resource").at(-1);
+                // A cached placeholder can load without a visible redirect.
+                if (url.includes("/ttv-static/404_preview-") || (url.includes("/previews-ttv/")
+                    && (timing?.redirectStart > 0 || isBlankTwitchThumbnail(image)))) {
+                    tryAnotherThumbnail();
+                    return;
+                }
+                image.classList.remove("is-loading-thumbnail");
+                refreshArrival();
+            });
             const srcset = [...sources].map(([url, width]) => `${url} ${width}w`).join(", ");
             if (deferThumbnail) {
-                // Native lazy loading can fetch far beyond the viewport.
-                // Overscan cards retain their space, but get no URL until visible.
+                // The render window assigns sources as cards approach the viewport.
                 image.dataset.thumbnailSrcset = srcset;
                 image.dataset.thumbnailSrc = channel.thumbnail_url;
             } else {
                 image.srcset = srcset;
                 image.src = channel.thumbnail_url;
             }
-            image.addEventListener("error", () => image.remove(), {once: true});
             preview.append(image);
-        }
+        } else preview.classList.add("is-thumbnail-unavailable");
         preview.append(viewers);
         if ((channel.tags || []).some(tag => typeof tag === "string" && tag.trim().toLowerCase() === "vtuber")) {
             const vtuber = document.createElement("span");
@@ -1231,7 +1479,12 @@
             language.title = label;
             heading.append(language);
         }
-        if (channel.followed || channel.mutual) {
+        function refreshFollowing() {
+            const follows = Boolean(channel.followed || channel.mutual);
+            card.classList.toggle("is-following", follows);
+            card.classList.toggle("is-mutual", Boolean(channel.mutual));
+            heading.querySelector(".raid-browser-follow-badge")?.remove();
+            if (!follows) return;
             const following = document.createElement("span");
             following.className = `raid-browser-follow-badge${channel.mutual ? " is-mutual" : ""}`;
             const heart = 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z';
@@ -1241,7 +1494,7 @@
             following.title = channel.mutual ? "Mutual following" : "Following";
             following.setAttribute("role", "img");
             following.setAttribute("aria-label", following.title);
-            heading.append(following);
+            heading.insertBefore(following, name);
         }
         const name = document.createElement("a");
         name.className = "raid-browser-name";
@@ -1256,7 +1509,9 @@
         const startedAt = Date.parse(channel.started_at);
         const streamActions = document.createElement("div");
         streamActions.className = "raid-browser-stream-actions";
-        if (channel.teams?.length) {
+        function refreshTeam() {
+            streamActions.replaceChildren();
+            if (!channel.teams?.length) return;
             const team = document.createElement("span");
             team.className = "raid-browser-team";
             team.textContent = channel.teams.join(" · ");
@@ -1264,9 +1519,8 @@
             streamActions.append(team);
         }
         if (Number.isFinite(startedAt)) {
-            const timer = document.createElement("span");
-            timer.className = "raid-browser-live-time";
-            timer.dataset.startedAt = String(startedAt);
+            const timer = createLiveTime("raid-browser-live-time", startedAt);
+            cardLiveTimes.set(card, timer);
             preview.append(timer);
         }
         const raid = document.createElement("button");
@@ -1332,12 +1586,10 @@
         heading.append(streamActions, pin, more);
         const title = document.createElement("p");
         title.className = "raid-browser-stream-title";
-        title.textContent = channel.title;
         const info = document.createElement("p");
         info.className = "raid-browser-stream-info";
         const category = document.createElement("span");
         category.className = "raid-browser-category-name";
-        category.textContent = channel.category || "No category";
         info.append(category);
         const events = [...new Set((channel.events || []).filter(event => typeof event === "string" && event.trim()).map(event => event.trim()))];
         if (events.length) {
@@ -1359,41 +1611,71 @@
             if (matched) label.className = "raid-browser-tag-matched";
             tags.append(label);
         }
-        for (const tag of channel.tags || []) {
-            if (isMatchedTag(tag)) appendStreamTag(tag, true);
-        }
-        if (channel.dev_priority) {
-            const developer = document.createElement("span");
-            developer.className = "raid-browser-developer-tag";
-            developer.textContent = "Developer";
-            developer.title = "Developer";
-            tags.append(developer);
-        }
-        if (channel.suggested) {
-            const label = document.createElement("span"); label.textContent = "Suggested"; tags.append(label);
-        }
-        if (channel.recent_raider) {
-            const label = document.createElement("span"); label.textContent = "Raided you recently"; tags.append(label);
-        }
-        for (const tag of channel.tags || []) {
-            if (!isMatchedTag(tag)) appendStreamTag(tag);
+        function refreshTags() {
+            tags.replaceChildren();
+            for (const tag of channel.tags || []) {
+                if (isMatchedTag(tag)) appendStreamTag(tag, true);
+            }
+            if (channel.dev_priority) {
+                const developer = document.createElement("span");
+                developer.className = "raid-browser-developer-tag";
+                developer.textContent = "Developer";
+                developer.title = "Developer";
+                tags.append(developer);
+            }
+            if (channel.suggested) {
+                const label = document.createElement("span"); label.textContent = "Suggested"; tags.append(label);
+            }
+            if (channel.recent_raider) {
+                const label = document.createElement("span"); label.textContent = "Raided you recently"; tags.append(label);
+            }
+            for (const tag of channel.tags || []) {
+                if (!isMatchedTag(tag)) appendStreamTag(tag);
+            }
         }
         const footer = document.createElement("div");
         footer.className = "raid-browser-channel-footer";
         footer.append(tags, raid);
         card.append(preview, heading, title, info, footer, menu);
-        const matchInfo = document.createElement("pre");
+        const matchInfo = document.createElement("button");
+        matchInfo.type = "button";
         matchInfo.className = "raid-browser-match-debug";
-        const lines = [`Match score: ${channel.relevance || 0}`];
-        for (const [label, points] of Object.entries(channel.match_breakdown || {})) lines.push(`${label}: +${points}`);
-        if (!channel.match_breakdown) lines.push("Refresh for breakdown");
-        if (channel.search_score) lines.push(`Search score: ${channel.search_score} (separate)`);
-        if (rankedFavorites.has(channel.id)) lines.push("Favorite: priority placement");
-        if (channel.dev_priority) lines.push("Developer: priority placement");
-        if (channel.mutual === null) lines.push("Mutual following: unverified");
-        matchInfo.textContent = lines.join("\n");
+        function renderMatchInfo() {
+            const expanded = !collapsedMatchCards.has(channel.id);
+            const lines = [`Match score: ${channel.relevance || 0}`];
+            for (const [label, points] of Object.entries(channel.match_breakdown || {})) {
+                const categoryMatched = points > 0 && channel.category && label === "Same category";
+                const detail = categoryMatched ? `${label} (${channel.category})` : label;
+                lines.push(`${detail}: +${points}`);
+            }
+            if (!channel.match_breakdown) lines.push("Refresh for breakdown");
+            if (channel.search_score) lines.push(`Search score: ${channel.search_score} (separate)`);
+            if (rankedFavorites.has(channel.id)) lines.push("Favorite: priority placement");
+            if (channel.dev_priority) lines.push("Developer: priority placement");
+            if (channel.mutual === null) lines.push("Mutual following: unverified");
+            const breakdown = lines.join("\n");
+            matchInfo.setAttribute("aria-expanded", String(expanded));
+            matchInfo.setAttribute("aria-label", `${expanded ? "Hide" : "Show"} ranking details for ${display}`);
+            matchInfo.setAttribute("aria-description", expanded ? breakdown : "");
+            matchInfo.textContent = expanded ? breakdown : "";
+        }
+        matchInfo.addEventListener("click", () => {
+            if (!collapsedMatchCards.delete(channel.id)) collapsedMatchCards.add(channel.id);
+            renderMatchInfo();
+        });
         card.append(matchInfo);
-        updateCardProfile(card, channel);
+        function refreshDetails() {
+            viewers.textContent = `${Math.max(0, Number(channel.viewers) || 0).toLocaleString()} viewers`;
+            title.textContent = channel.title;
+            category.textContent = channel.category || "No category";
+            refreshPin();
+            refreshFollowing();
+            refreshTeam();
+            refreshTags();
+            renderMatchInfo();
+            updateCardProfile(card, channel);
+        }
+        refreshDetails();
         return card;
     }
     let prefetchedRequest = null;
@@ -1410,7 +1692,7 @@
         if (query) url.searchParams.set('query', query);
         for (const [name, value] of Object.entries(filters)) url.searchParams.set(name, value);
         if (activeTab === 'favorites') url.searchParams.set('favorites_only', 'true');
-        if (favorites.size) url.searchParams.set('favorites', [...favorites].join(','));
+        if (favorites.size) url.searchParams.set('favorites', [...favorites].sort().join(','));
         if (blacklist.size) url.searchParams.set('blocked', [...blacklist].join(','));
         if (after) url.searchParams.set('after', after);
         return url;
@@ -1419,9 +1701,20 @@
         const response = await fetch(url, {signal, cache: 'no-store', headers: {Accept: 'application/json'}});
         return {ok: response.ok, payload: await response.json()};
     }
+    let thumbnailConnectionWarmed = false;
+    function warmThumbnailConnection() {
+        if (thumbnailConnectionWarmed) return;
+        thumbnailConnectionWarmed = true;
+        const link = document.createElement('link');
+        link.rel = 'preconnect';
+        link.href = 'https://static-cdn.jtvnw.net';
+        link.crossOrigin = 'anonymous';
+        document.head.append(link);
+    }
     function prefetchInitialResults(event) {
         if (dialog.open || event.pointerType === 'touch') return;
         if (hasOversizedTag()) return;
+        warmThumbnailConnection();
         const url = browserRequestUrl(input.value.trim(), readFilters());
         if (matchesPrefetch(prefetchedRequest, url)) return;
         prefetchedRequest?.controller.abort();
@@ -1440,6 +1733,7 @@
         tagField?.setCustomValidity?.(tagTooLong ? "Each tag must be 25 characters or fewer." : "");
         if (tagTooLong) {
             loading = false;
+            loadingIndicator.hidden = true;
             showStatus("Each tag must be 25 characters or fewer.", true);
             tagField?.reportValidity?.();
             return;
@@ -1458,7 +1752,8 @@
             cursor = "";
             if (!tabSwapWaiting) clearLoadedCards();
         }
-        showStatus("Loading live channels...");
+        showStatus("");
+        showLoadingStatus(append ? "Loading more live channels" : "Loading live channels");
         results.setAttribute("aria-busy", "true");
         const requestedFavorites = [...favorites].join(",");
         const previousCursor = cursor;
@@ -1484,7 +1779,9 @@
                 for (const id of payload.live_favorite_ids) knownLiveChannels.add(id);
             }
             for (const channel of payload.channels || []) knownLiveChannels.add(channel.id);
-            if (teamSelect && Array.isArray(payload.teams)) {
+            if (teamSelect && Array.isArray(payload.teams)
+                && (teamOptions?.length !== payload.teams.length || payload.teams.some((label, index) => label !== teamOptions[index]))) {
+                teamOptions = payload.teams;
                 const selected = teamSelect.value;
                 teamSelect.replaceChildren();
                 for (const label of ["", ...payload.teams]) {
@@ -1516,34 +1813,38 @@
                 tabCardOrigins = origins;
             }
             for (const id of payload.profile_pending_ids || []) pendingProfiles.add(id);
-            const anchor = append ? {
-                id: channels[Math.floor(results.scrollTop / rowStride) * columns]?.id,
-                offset: results.scrollTop % rowStride,
-            } : null;
             if (Array.isArray(payload.channel_tags)) {
-                channelTags = new Set();
+                const nextChannelTags = new Set();
                 for (const tag of payload.channel_tags) {
                     if (typeof tag !== "string" || !tag.trim() || Array.from(tag.trim()).length > 25) continue;
-                    channelTags.add(tag.trim().toLowerCase());
-                    availableTags.set(tag.trim().toLowerCase(), tag.trim());
+                    nextChannelTags.add(tag.trim().toLowerCase());
+                    rememberTag(tag.trim());
                 }
+                if (nextChannelTags.size !== channelTags.size || [...nextChannelTags].some(tag => !channelTags.has(tag))) sortedTags = null;
+                channelTags = nextChannelTags;
             }
+            const page = [];
             for (const channel of payload.channels || []) {
                 identities.set(channel.id, channel);
                 if (!/^[A-Za-z0-9_]{1,25}$/.test(channel.login) || seen.has(channel.id) || blacklist.has(channel.id)
                     || (activeTab === "favorites" && !favorites.has(channel.id))
                     || (activeTab === "developer" && !channel.dev_priority)) continue;
                 seen.add(channel.id);
-                channels.push(channel);
+                const result = {...channel};
+                identities.set(channel.id, result);
+                channelsById.set(channel.id, result);
+                page.push(result);
             }
             syncTabIndicator();
-            sortChannels();
-            if (anchor?.id) scrollAnchor = anchor;
+            // Keep earlier pages in place when a new page contains higher-ranked channels.
+            sortPage(page);
+            for (const channel of page) pendingArrivals.add(channel.id);
+            channels.push(...page);
             cursor = payload.cursor && payload.cursor !== previousCursor ? payload.cursor : "";
             for (const channel of payload.channels || []) {
                 for (const tag of channel.tags || []) {
                     if (typeof tag === "string" && tag.trim() && Array.from(tag.trim()).length <= 25)
-                        availableTags.set(tag.trim().toLowerCase(), tag.trim());
+                        rememberTag(tag.trim());
                 }
             }
             renderTags();
@@ -1563,7 +1864,7 @@
         } catch (error) {
             if (error.name !== "AbortError" && !request.signal.aborted && dialog.open) {
                 loadError = true;
-                showStatus(append && seen.size
+                showStatus(seen.size
                     ? "Couldn't load more channels. Existing results are still available. Change a filter to retry."
                     : error.message, true);
             }
@@ -1571,6 +1872,7 @@
             if (controller === request) {
                 tabSwapWaiting = false;
                 loading = false;
+                loadingIndicator.hidden = true;
                 results.setAttribute("aria-busy", "false");
                 scheduleRender();
             }
@@ -1616,6 +1918,7 @@
     }
     function openRaidBrowser() {
         if (dialog.open) return;
+        warmThumbnailConnection();
         dialog.showModal();
         raidHintShown = false;
         syncTabIndicator();
@@ -1637,6 +1940,7 @@
         clearProfileRequests();
         clearTimeout(statusTimer); statusTimer = null; statusRevision++;
         status.classList.remove("is-fading");
+        loadingIndicator.hidden = true;
         previewLinkController?.abort(); previewLinkController = null; previewLinkLogin = "";
         if (channelPreview?.open) channelPreview.close();
         cancelCardMoves();
@@ -1652,8 +1956,10 @@
         clearTimeout(searchTimer);
         cancelAnimationFrame(renderFrame);
         renderFrame = 0;
-        scrollAnchor = null;
         rendered.clear();
+        pendingArrivals.clear();
+        for (const card of thumbnailWaits.keys()) clearThumbnailWait(card);
+        collapsedMatchCards.clear();
         windowGrid.replaceChildren();
         document.documentElement.classList.remove("raid-browser-open");
         if (raidBrowserRoute()) {
@@ -1719,13 +2025,15 @@
         renderTags();
         updateFilters();
     });
-    results.addEventListener("scroll", scheduleRender, {passive: true});
-    new ResizeObserver(scheduleRender).observe(results);
+    results.addEventListener("scroll", onResultsScroll, {passive: true});
+    new ResizeObserver(invalidateCardOverflow).observe(results);
+    document.fonts?.addEventListener("loadingdone", invalidateCardOverflow);
     windowGrid.addEventListener("keydown", event => {
         if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
         const card = event.target.closest("[data-channel-index]");
         if (!card) return;
         const lastControl = item => {
+            if (showMatchValues) return item?.querySelector(".raid-browser-match-debug");
             const raid = item?.querySelector(".raid-browser-start-raid");
             return raid && !raid.disabled ? raid : item?.querySelector(".raid-browser-more");
         };

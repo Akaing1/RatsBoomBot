@@ -88,16 +88,20 @@ RAID_BROWSER_LIVE_CACHE_SECONDS = 60
 RAID_BROWSER_SIZE_BUDGET_SECONDS = 0.65
 
 
-def raid_channel_search_score(query, login, display_name="", category=""):
-    def normalize(value):
-        return "".join(char for char in unicodedata.normalize("NFKC", str(value)).casefold() if char.isalnum())
+def normalize_raid_search(value):
+    return "".join(char for char in unicodedata.normalize("NFKC", str(value)).casefold() if char.isalnum())
 
-    needle = normalize(query)
+
+def raid_channel_search_score(query, login, display_name="", category=""):
+    return score_raid_search(normalize_raid_search(query), login, display_name, category)
+
+
+def score_raid_search(needle, login, display_name, category):
     if not needle:
         return 0
 
     def match(value):
-        value = normalize(value)[:128]
+        value = normalize_raid_search(value)[:128]
         if not value:
             return 0
         if needle == value:
@@ -878,6 +882,7 @@ async def channel_raid_browser(
     if broadcaster_id not in runtime_bot.services.broadcasters.get_broadcasters():
         return JSONResponse({"detail": "Connected channel not found."}, status_code=404)
     query = query.strip()
+    normalized_query = normalize_raid_search(query)
     language = language.strip().lower()
     if event not in {"", "drops_enabled"}:
         return JSONResponse({"detail": "Select a valid event."}, status_code=400)
@@ -1191,7 +1196,7 @@ async def channel_raid_browser(
                 continue
             if same_team and team and team not in team_members.get(user_id, []):
                 continue
-            search_score = raid_channel_search_score(query, login, stream.get("user_name") or "", stream.get("game_name") or "") if query else 0
+            search_score = score_raid_search(normalized_query, login, stream.get("user_name") or "", stream.get("game_name") or "") if query else 0
             if query and not search_score:
                 continue
             emitted.add(user_id)
@@ -1291,13 +1296,14 @@ async def channel_raid_browser(
         elif sort in {"name_asc", "name_desc"}:
             channels.sort(key=lambda item: (item["display_name"].casefold(), item["login"]), reverse=sort == "name_desc")
         elif sort in {"uptime_asc", "uptime_desc"}:
-            def started_at(item):
+            def uptime_key(item):
                 try:
-                    return datetime.fromisoformat(item["started_at"].replace("Z", "+00:00")).timestamp()
+                    started_at = datetime.fromisoformat(item["started_at"].replace("Z", "+00:00")).timestamp()
                 except (ValueError, TypeError, OverflowError):
-                    return 0
-            channels.sort(key=lambda item: (started_at(item) == 0,
-                started_at(item) if sort == "uptime_desc" else -started_at(item)))
+                    started_at = 0
+                return started_at == 0, started_at if sort == "uptime_desc" else -started_at
+
+            channels.sort(key=uptime_key)
         else:
             channels.sort(key=lambda item: item["viewers"], reverse=True)
         channels.sort(key=lambda item: (item["id"] not in favorite_id_set, not item["dev_priority"]))

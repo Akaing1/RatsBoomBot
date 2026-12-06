@@ -17,7 +17,7 @@
 
     <link
         rel="stylesheet"
-        href="{{ url_for('static', path='/css/style.css') }}?v={{ deployment_stamp() }}-sidebar-points"
+        href="{{ url_for('static', path='/css/style.css') }}?v={{ deployment_stamp() }}-raid-ranked-favorites"
     >
     {% if setup_tour and not moderator_mode %}<link rel="stylesheet" href="/static/css/streamer-setup.css?v={{ deployment_stamp() }}">{% endif %}
     {% block page_styles %}{% endblock %}
@@ -163,7 +163,7 @@
     <script src="/static/js/streamer-setup.js?v={{ deployment_stamp() }}" defer></script>
     {% endif %}
     <script src="{{ url_for('static', path='/js/channel-sidebar.js') }}?v={{ deployment_stamp() }}-stream-together-navigation" defer></script>
-    <script src="{{ url_for('static', path='/js/hover-labels.js') }}?v={{ deployment_stamp() }}-points-lost-tooltip" defer></script>
+    <script src="{{ url_for('static', path='/js/hover-labels.js') }}?v={{ deployment_stamp() }}-raid-card-tooltip" defer></script>
     <script src="{{ url_for('static', path='/js/state-toggle.js') }}?v={{ deployment_stamp() }}" defer></script>
     <script src="{{ url_for('static', path='/js/overlay-scrollbars.js') }}?v={{ deployment_stamp() }}-command-panel-scrollbar-fixes" defer></script>
 
