@@ -8,10 +8,12 @@ import unicodedata
 import httpx
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
+from functools import lru_cache
+from hashlib import blake2s
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from twitchio import HTTPException
 from twitchio.http import Route
 
@@ -20,6 +22,7 @@ from bot.command_registry import build_command_help_groups
 from bot.shared.pending_raids import raid_lock, raid_state, raid_viewer_count, remember_raid
 from bot.profiles import FeatureName, GlobalCommandGroup, GlobalCommandName, ProfileFeatureName, get_active_profile
 from bot.services.channels.profile_settings import LOYALTY_GROUP
+from bot.services.channels.stream_together import StreamTogetherError
 from bot.services.channels.broadcaster_settings import SOCIAL_SETTING_PLATFORMS
 from bot.services.channels.stream_metadata import (
     StreamCategoryNotFoundError, clear_stream_category, update_stream_game, update_stream_title
@@ -30,7 +33,7 @@ from web.channel.chat_commands import chat_command_catalog
 from web.admin.auth import get_csrf_token, validate_csrf_token
 from web.channel.auth import CHANNEL_USER_ID_KEY, logout_channel_user, current_channel_id, settings_actor
 from web.channel.api_context import resolve_channel_api_context
-from web.shared.common import templates
+from web.shared.common import can_customize_channel, templates
 from web.shared.category_relevance import low_relevance_category_ids
 from web.shared.raid_suggestions import get_suggested_streamers
 from web.shared.raid_directory import get_sorted_directory
@@ -45,8 +48,11 @@ from web.shared.protected_users import (
     search_protected_users,
     remove_protected_user
 )
-from web.state import get_bot
+from storage.streamer_setup import get_setup
+from web.channel.routers.streamer_setup import tour_context
+from web.state import get_bot, get_db
 from storage.incoming_raids import recent_incoming_raids
+from storage.stream_together_recency import STREAM_TOGETHER_INITIAL_BOOST, recent_stream_together_participants
 
 router = APIRouter()
 
@@ -125,7 +131,7 @@ def raid_size_bonus(own, candidate, maximum):
 
 def raid_relevance_breakdown(*, same_category=False, shared_tags=(), same_team=False,
                          both_vtubers=False, followed=False, mutual=False, suggested=False, same_language=False, recent_raid=0,
-                         own_viewers=None, viewers=None, own_followers=None, followers=None):
+                         recent_stream_together=0, own_viewers=None, viewers=None, own_followers=None, followers=None):
     # Compatibility outweighs simply being followed/suggested. Treat VTuber
     # separately so it isn't counted again among generic shared tags.
     other_tags = {str(tag).strip().casefold() for tag in shared_tags} - {"vtuber", ""}
@@ -140,6 +146,7 @@ def raid_relevance_breakdown(*, same_category=False, shared_tags=(), same_team=F
         "Suggested": 120 * suggested,
         "Same language": 20 * same_language,
         "Recent raid": round(300 * max(0, min(1, recent_raid))),
+        "Recent Stream Together": round(STREAM_TOGETHER_INITIAL_BOOST * max(0, min(1, recent_stream_together))),
         "Similar viewer count": raid_size_bonus(own_viewers, viewers, 180),
         "Similar channel size": raid_size_bonus(own_followers, followers, 120),
     }
@@ -247,6 +254,11 @@ async def execute_twitch_slash_command(runtime_bot, broadcaster_id: str, message
     return f"/{command} completed."
 
 
+def dashboard_points_lost_stat(points_lost: int) -> dict[str, object]:
+    value = int(points_lost or 0)
+    return {"key": "points_lost", "label": "Points Lost", "value": value, "display_value": f"{value:,}"}
+
+
 async def get_dashboard_header_stats(runtime_bot, broadcaster, *, refresh_viewers: bool = False, points_lost: int = 0) -> list[dict[str, object]]:
     broadcaster_id = str(broadcaster.id)
     user = runtime_bot.create_partialuser(broadcaster_id)
@@ -295,7 +307,6 @@ async def get_dashboard_header_stats(runtime_bot, broadcaster, *, refresh_viewer
         ("viewers", "Viewers", viewers),
         ("followers", "Followers", followers),
         ("subscribers", "Subs", subscribers, subscriber_display),
-        ("points_lost", "Lost to RatsBoomBot", int(points_lost or 0))
     )
     return [
         {
@@ -305,7 +316,7 @@ async def get_dashboard_header_stats(runtime_bot, broadcaster, *, refresh_viewer
             "display_value": item[3] if len(item) > 3 else (f"{item[2]:,}" if item[2] is not None else "—")
         }
         for item in values
-    ]
+    ] + [dashboard_points_lost_stat(points_lost)]
 
 
 async def get_twitch_channel_metadata(runtime_bot, broadcaster_id: str) -> dict[str, str]:
@@ -464,26 +475,73 @@ def get_queue_members(services, broadcaster_id: str) -> list[dict[str, str]]:
 
 
 def dashboard_activity_time(value: object) -> datetime:
+    return parse_dashboard_activity_time(str(value))
+
+
+@lru_cache(maxsize=2048)
+def parse_dashboard_activity_time(value: str) -> datetime:
     try:
-        timestamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return datetime.min.replace(tzinfo=UTC)
     return timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp.astimezone(UTC)
 
 
-async def get_redemption_dashboard_data(services, broadcaster_id: str) -> dict[str, object]:
+def stream_event_text(entry: dict[str, object]) -> str:
+    name = entry.get("user_label") or entry.get("username") or "A viewer"
+    kind = str(entry.get("kind") or "")
+    label = entry.get("label")
+    detail = entry.get("detail")
+    if kind == "follow":
+        return f"{name} followed."
+    if kind == "raid":
+        viewers = entry.get("viewer_count")
+        if viewers is None:
+            return f"{name} raided."
+        return f"{name} raided with {viewers} {'viewer' if viewers == 1 else 'viewers'}."
+    if kind == "bits":
+        return f"{name} cheered {label or 'Bits'}."
+    if detail and detail != label:
+        return str(detail)
+    action = {
+        "sub": "subscribed", "resub": "resubscribed", "sub_gift": "gifted a sub", "community_sub_gift": "gifted subs",
+    }.get(kind, "triggered a stream event")
+    return f"{name} {action}."
+
+
+async def get_redemption_dashboard_data(services, broadcaster_id: str, *, combined_only: bool = False) -> dict[str, object]:
     activity = await services.redeems.get_dashboard_activity(broadcaster_id=broadcaster_id)
+    user_labels = {}
     for collection in (activity.get("checkins", []), activity.get("redemptions", [])):
         for entry in collection:
-            entry["user_label"] = format_dashboard_username(services, broadcaster_id, entry.get("username", ""))
-    activity["feed"] = sorted(
-        [{**entry, "kind": kind} for kind, entries in (
+            username = entry.get("username", "")
+            if username not in user_labels:
+                user_labels[username] = format_dashboard_username(services, broadcaster_id, username)
+            entry["user_label"] = user_labels[username]
+    get_community_activity = getattr(services.live_chat, "get_community_activity", None)
+    community_events = [{**entry, "event_text": stream_event_text(entry)}
+                        for entry in (get_community_activity(broadcaster_id) if get_community_activity else [])]
+    feed = [{**entry, "kind": kind} for kind, entries in (
             ("checkin", activity.get("checkins", [])),
             ("redemption", activity.get("redemptions", []))
-        ) for entry in entries],
-        key=lambda entry: dashboard_activity_time(entry.get("redeemed_at")),
-        reverse=True
+        ) for entry in entries]
+    history = getattr(services.live_chat, "history", None)
+    commands = [
+        {"id": message["id"], "kind": "command", "label": "Command",
+         "user_label": message.get("display_name") or message.get("username"),
+         "occurred_at": message["timestamp"], "detail": message.get("message", ""), "chat_message": message}
+        for message in (history(broadcaster_id, "commands") if history else [])
+    ]
+    all_events = sorted(
+        [*community_events, *feed, *commands],
+        key=lambda entry: dashboard_activity_time(entry.get("occurred_at") or entry.get("redeemed_at")),
+        reverse=True,
     )
+    if combined_only:
+        return {"all_events": all_events, **services.live_chat.get_moderation_activity(broadcaster_id)}
+    activity["all_events"] = all_events
+    activity["community_events"] = [entry for entry in all_events if entry.get("event_text")]
+    activity["feed"] = [entry for entry in all_events if entry["kind"] in {"checkin", "redemption"}]
     activity.update(services.live_chat.get_moderation_activity(broadcaster_id))
 
     return activity
@@ -559,9 +617,10 @@ async def channel_dashboard_stats(request: Request):
     broadcaster = context.broadcaster
 
     points_lost = await runtime_bot.services.points.get_gambling_loss_total(broadcaster_id)
-    stats = await get_dashboard_header_stats(runtime_bot, broadcaster, refresh_viewers=True, points_lost=points_lost)
     if getattr(request.state, "channel_access", None):
-        stats = [stat for stat in stats if stat["key"] == "points_lost"]
+        stats = [dashboard_points_lost_stat(points_lost)]
+    else:
+        stats = await get_dashboard_header_stats(runtime_bot, broadcaster, refresh_viewers=True, points_lost=points_lost)
     started_at = getattr(broadcaster, "stream_started_at", None)
     return JSONResponse({
         "stats": stats,
@@ -578,7 +637,15 @@ async def channel_redemption_activity(request: Request):
     broadcaster_id = context.broadcaster_id
     services = context.services
 
-    return JSONResponse(await get_redemption_dashboard_data(services, broadcaster_id))
+    combined_only = request.query_params.get("view") == "activity"
+    response = JSONResponse(await get_redemption_dashboard_data(services, broadcaster_id, combined_only=combined_only))
+    if combined_only:
+        etag = f'"{blake2s(response.body, digest_size=16).hexdigest()}"'
+        headers = {"ETag": etag, "Cache-Control": "private, no-store"}
+        if request.headers.get("If-None-Match") == etag:
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+    return response
 
 
 @router.get("/channel/api/viewer-queue", response_class=JSONResponse)
@@ -590,13 +657,13 @@ async def channel_viewer_queue_state(request: Request):
     services = context.services
 
     viewer_queue = services.viewer_queue
-    queue_users = viewer_queue.list_queue(broadcaster_id)
+    members = get_queue_members(services, broadcaster_id)
 
     return JSONResponse({
         "open": viewer_queue.is_queue_open(broadcaster_id),
         "commands_enabled": services.features.is_global_group_enabled(broadcaster_id, GlobalCommandGroup.VIEWER_QUEUE),
-        "size": len(queue_users),
-        "users": get_queue_members(services, broadcaster_id)
+        "size": len(members),
+        "users": members
     })
 
 
@@ -648,7 +715,10 @@ async def channel_viewer_queue_action(
     elif action == "clear":
         message = await queue.clear(broadcaster_id)
     elif action == "remove":
-        _, _, message = await queue.remove_position(broadcaster_id, position)
+        expected_username = expected_users if isinstance(expected_users, str) else None
+        removed, _, message = await queue.remove_position(broadcaster_id, position, expected_username=expected_username)
+        if expected_username and not removed:
+            return JSONResponse({"detail": message}, status_code=409)
     elif action == "top":
         _, message = await queue.requeue(broadcaster_id, position, 1)
     elif action == "bottom":
@@ -903,16 +973,23 @@ async def channel_raid_browser(
         (suggested_streams, suggested_ids, suggested_status), (team_streams, team_members), followed_streams = sources
         favorite_availability = None
         recent_raiders = {}
+        recent_participants = {}
         if recommended:
             try:
                 recent_raiders = await recent_incoming_raids(getattr(runtime_bot.services, "db", None), broadcaster_id)
             except Exception:
                 LOGGER.warning("[Dashboard] Recent incoming raids unavailable for %s.", broadcaster_id)
-        recent_raid_streams = []
-        if recent_raiders and not after and not (following or mutual or same_team or suggested or favorites_only):
-            recent_page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {
-                "user_id": list(recent_raiders), "first": 100})
-            recent_raid_streams = recent_page.get("data", [])
+            try:
+                recent_participants = await recent_stream_together_participants(getattr(runtime_bot.services, "db", None), broadcaster_id)
+            except Exception:
+                LOGGER.warning("[Dashboard] Recent Stream Together participants unavailable for %s.", broadcaster_id)
+        recent_streams = []
+        recent_ids = list(dict.fromkeys([*recent_raiders, *recent_participants]))
+        if recent_ids and not after and not (following or mutual or same_team or suggested or favorites_only):
+            for offset in range(0, len(recent_ids), 100):
+                recent_page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {
+                    "user_id": recent_ids[offset:offset + 100], "first": 100})
+                recent_streams.extend(recent_page.get("data", []))
         discovery_prefix = "fy-discovery:"
         dev_streams = await raid_browser_dev_streams(runtime_bot, broadcaster_id) if not after else []
         broad_for_you = (sort == "for_you" and not (developer_only or favorites_only or following or mutual or same_team or suggested or query or category_id or same_category)
@@ -1039,7 +1116,7 @@ async def channel_raid_browser(
             favorite_page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": favorite_ids, "first": 100})
             favorite_streams = favorite_page.get("data", [])
             favorite_availability = favorite_streams
-        candidates = [*dev_streams, *favorite_streams, *recent_raid_streams, *(followed_streams if not after else []),
+        candidates = [*dev_streams, *favorite_streams, *recent_streams, *(followed_streams if not after else []),
                       *(suggested_streams if recommended and not after else []),
                       *(team_streams if recommended and not after and not (following or mutual) else []), *streams.get("data", [])]
         if favorites_only:
@@ -1096,7 +1173,8 @@ async def channel_raid_browser(
             match_breakdown = raid_relevance_breakdown(same_category=category_match, shared_tags=shared_tags,
                 same_team=bool(teams), both_vtubers=both_vtubers, followed=is_followed,
                 suggested=user_id in suggested_ids, same_language=language_match,
-                recent_raid=recent_raiders.get(user_id, 0)) if recommended else {}
+                recent_raid=recent_raiders.get(user_id, 0),
+                recent_stream_together=recent_participants.get(user_id, 0)) if recommended else {}
             channels.append({
                 "id": str(stream.get("user_id", "")), "login": login,
                 "display_name": str(stream.get("user_name") or login),
@@ -1117,7 +1195,8 @@ async def channel_raid_browser(
                 "reasons": [label for active, label in ((category_match, "Same category"), (both_vtubers, "Both VTubers"),
                            (bool(teams), "Same stream team"), (bool(shared_tags), "Shared tags"),
                            (is_followed, "Following"), (user_id in suggested_ids, "Suggested streamer"),
-                           (user_id in recent_raiders, "Raided you recently"), (language_match, "Same language")) if active],
+                           (user_id in recent_raiders, "Raided you recently"),
+                           (user_id in recent_participants, "Recent Stream Together"), (language_match, "Same language")) if active],
                 "language": str(stream.get("language") or ""),
                 "tags": sorted((str(tag) for tag in (stream.get("tags") or [])),
                                key=lambda tag: (tag.casefold() != "vtuber", tag.casefold())),
@@ -1886,8 +1965,13 @@ async def channel_chat_stream(request: Request, view: str = "both"):
         logout_channel_user(request)
         return JSONResponse({"detail": "Connected channel not found."}, status_code=404)
 
+    access = getattr(request.state, "channel_access", None)
+    notice_settings_root = None
+    if can_customize_channel(access):
+        notice_settings_root = f"/me/mod/{broadcaster_id}" if access else "/channel"
     return StreamingResponse(
-        stream_chat_events(request, runtime_bot.services.live_chat, str(broadcaster_id), view),
+        stream_chat_events(request, runtime_bot.services.live_chat, str(broadcaster_id), view,
+                           include_dashboard_notices=True, notice_settings_root=notice_settings_root),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
@@ -1978,6 +2062,181 @@ async def channel_chat_users(request: Request):
         "commands": chat_command_catalog(runtime_bot.services.features, str(broadcaster_id),
             get_active_profile(str(broadcaster_id)), moderator=bool(getattr(request.state, 'channel_access', None)))
     })
+
+
+def stream_together_error(error):
+    status = getattr(error, "status", 502)
+    if status in {401, 403}:
+        return JSONResponse({"detail": "Reconnect Twitch to allow Stream Together controls. Your account must also be eligible for Stream Together.",
+                             "reconnect": True}, status_code=403)
+    if isinstance(error, StreamTogetherError):
+        return JSONResponse({"detail": str(error)}, status_code=409)
+    return JSONResponse({"detail": "Twitch could not complete this request. Refresh the session before trying again."}, status_code=status if status in {400, 404, 409, 429} else 502)
+
+
+@router.get("/channel/api/stream-together/participants", response_class=JSONResponse)
+async def channel_stream_together_participants(request: Request):
+    context = resolve_channel_api_context(request, get_bot)
+    if isinstance(context, JSONResponse):
+        return context
+    live_chat = context.services.live_chat
+    try:
+        async with asyncio.timeout(8):
+            call, shared = await asyncio.gather(
+                asyncio.wait_for(live_chat.stream_together.state(context.broadcaster_id), timeout=3),
+                live_chat.shared_chat_participants(context.broadcaster_id), return_exceptions=True)
+            if isinstance(shared, Exception):
+                shared = []
+            shared_active = bool(shared or getattr(live_chat, "shared_chat_active", {}).get(context.broadcaster_id))
+            if isinstance(call, Exception):
+                if not shared_active and getattr(call, "status", None) not in {401, 403}:
+                    raise call
+                call = {}
+            session = call.get("session")
+            is_host = bool(session)
+            ids = {str(guest.get("user_id", "")) for guest in (session or {}).get("guests", [])}
+            ids.update(str(guest.get("id", "")) for guest in shared)
+            ids = {value for value in ids if re.fullmatch(r"[0-9]{1,25}", value)}
+            own = context.broadcaster_id
+            ids.discard(own)
+            participants = []
+            active = bool(session) or shared_active
+            if active:
+                participant_ids = [own, *sorted(ids)]
+                profiles, streams = await asyncio.gather(
+                    raid_browser_profiles(context.runtime_bot, own, [{"id": value} for value in participant_ids]),
+                    raid_browser_cached_request(context.runtime_bot, own, "streams", {"user_id": participant_ids, "first": 100}),
+                    return_exceptions=True,
+                )
+                if isinstance(profiles, Exception):
+                    raise profiles
+                live_ids = None if isinstance(streams, Exception) else {str(stream["user_id"]) for stream in streams.get("data", [])}
+                for value in participant_ids:
+                    profile = profiles.get(value, {})
+                    login = profile.get("login") or (context.broadcaster.login if value == own else "")
+                    if login:
+                        participants.append({"id": value, "login": login,
+                            "display_name": profile.get("display_name") or login,
+                            "profile_image_url": profile.get("profile_image_url") or "",
+                            "is_streaming": value in live_ids if live_ids is not None else None})
+        return JSONResponse(
+            {"participants": participants, "active": active, "is_host": is_host, "shared_chat_active": shared_active},
+            headers={"Cache-Control": "no-store"},
+        )
+    except (HTTPException, TimeoutError) as error:
+        return stream_together_error(error)
+
+
+@router.get("/channel/api/stream-together/guests", response_class=JSONResponse)
+async def channel_stream_together_guests(request: Request, refresh: bool = False, guest_host: str = ""):
+    context = resolve_channel_api_context(request, get_bot)
+    if isinstance(context, JSONResponse):
+        return context
+    if getattr(request.state, "channel_access", None):
+        return JSONResponse({"detail": "Only the channel owner can manage Stream Together."}, status_code=403)
+    try:
+        async with asyncio.timeout(8):
+            live_chat = context.services.live_chat
+            own = context.broadcaster_id
+            own_lookup = asyncio.wait_for(live_chat.stream_together.state(own), timeout=3)
+            shared_lookup = getattr(live_chat, "shared_chat_participants", None)
+            shared_options = {"refresh": True} if refresh else {}
+            shared_request = asyncio.wait_for(shared_lookup(own, **shared_options), timeout=3) if shared_lookup else asyncio.sleep(0, result=[])
+            state, shared = await asyncio.gather(own_lookup, shared_request, return_exceptions=True)
+            lookup_error = None
+            if isinstance(state, (HTTPException, TimeoutError)):
+                lookup_error = state
+                state = {"session": None, "invites": [], "slot_count": 0}
+            elif isinstance(state, Exception):
+                raise state
+            if isinstance(shared, Exception):
+                shared = []
+            shared_active = bool(shared or getattr(live_chat, "shared_chat_active", {}).get(own))
+            if not state.get("session") and guest_host:
+                login = guest_host.strip().lower()
+                if not re.fullmatch(r"[a-z0-9_]{1,25}", login):
+                    raise StreamTogetherError("Enter a valid Twitch host username.")
+                users = await raid_browser_cached_request(context.runtime_bot, own, "users", {"login": [login]})
+                host_id = next((str(user["id"]) for user in users.get("data", []) if user.get("login") == login), None)
+                if not host_id or host_id == own:
+                    raise StreamTogetherError("Choose another Twitch channel as the host.")
+                connected = await live_chat.stream_together.connected_state(own, host_id)
+                if connected:
+                    state = {**connected, "host_id": host_id, "host_login": login}
+                    lookup_error = None
+            if not state.get("session") and shared_active:
+                host_id = getattr(live_chat, "shared_chat_hosts", {}).get(own)
+                connected = None
+                if host_id and host_id != own:
+                    try:
+                        connected = await asyncio.wait_for(live_chat.stream_together.connected_state(own, host_id), timeout=2)
+                    except (HTTPException, TimeoutError):
+                        pass  # Use the Shared Chat roster if Twitch cannot return the full call.
+                if connected:
+                    state = {**connected, "host_id": host_id}
+                else:
+                    own_login = getattr(context.broadcaster, "login", "")
+                    members = {guest["id"]: guest.get("name", "") for guest in shared}
+                    members[own] = getattr(context.broadcaster, "name", "") or own_login
+                    if host_id:
+                        members.setdefault(host_id, "")
+                    state = {
+                        "state": "active", "session": {"guests": [
+                            {"user_id": user_id, "user_display_name": name} for user_id, name in members.items()
+                        ]},
+                        "invites": [], "slot_count": 0, "is_host": False,
+                        "host_id": host_id, "host_login": own_login if host_id == own else "", "shared_chat_only": True,
+                    }
+                lookup_error = None
+            if lookup_error:
+                raise lookup_error
+            state = {"is_host": True, **state, "shared_chat_active": shared_active}
+            if state.get("session"):
+                guests = state["session"].get("guests", [])
+                ids = sorted({str(guest.get("user_id", "")) for guest in guests if re.fullmatch(r"[0-9]{1,25}", str(guest.get("user_id", "")))})
+                if ids:
+                    profiles, streams = await asyncio.gather(
+                        raid_browser_profiles(context.runtime_bot, context.broadcaster_id, [{"id": value} for value in ids]),
+                        raid_browser_cached_request(context.runtime_bot, context.broadcaster_id, "streams", {"user_id": ids, "first": 100}),
+                        return_exceptions=True)
+                    profiles = {} if isinstance(profiles, Exception) else profiles
+                    live = None if isinstance(streams, Exception) else {str(stream["user_id"]): stream for stream in streams.get("data", [])}
+                    entries = []
+                    for guest in guests:
+                        user_id = str(guest.get("user_id", ""))
+                        profile = profiles.get(user_id, {})
+                        stream = (live or {}).get(user_id)
+                        thumbnail = str((stream or {}).get("thumbnail_url") or "").replace("{width}", "640").replace("{height}", "360")
+                        entries.append({**guest, "user_login": guest.get("user_login") or profile.get("login") or "",
+                            "user_display_name": guest.get("user_display_name") or profile.get("display_name") or "",
+                            "profile_image_url": profile.get("profile_image_url") or "",
+                            "is_streaming": user_id in live if live is not None else None,
+                            "thumbnail_url": f"{thumbnail}?t={int(time.time() // 60)}" if thumbnail else ""})
+                    state = {**state, "session": {**state["session"], "guests": entries}}
+            host = next((guest for guest in (state.get("session") or {}).get("guests", [])
+                         if str(guest.get("user_id")) == state.get("host_id")), {})
+            login = (state.get("host_login") or host.get("user_login")) if state["is_host"] is False else getattr(context.broadcaster, "login", "")
+            state = {**state, "call_url": f"https://www.twitch.tv/popout/{login}/guest-star" if re.fullmatch(r"[A-Za-z0-9_]{1,25}", login or "") else ""}
+        return JSONResponse(state, headers={"Cache-Control": "no-store"})
+    except (HTTPException, TimeoutError, StreamTogetherError) as error:
+        return stream_together_error(error)
+
+
+@router.post("/channel/api/stream-together/control", response_class=JSONResponse)
+async def channel_stream_together_control(request: Request, action: str = Form(...), csrf_token: str = Form(...)):
+    context = resolve_channel_api_context(request, get_bot)
+    if isinstance(context, JSONResponse):
+        return context
+    if getattr(request.state, "channel_access", None):
+        return JSONResponse({"detail": "Only the channel owner can manage Stream Together."}, status_code=403)
+    validate_csrf_token(request, csrf_token)
+    values = dict(await request.form())
+    try:
+        async with asyncio.timeout(8):
+            await context.services.live_chat.stream_together.action(context.broadcaster_id, action, values)
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+    except (HTTPException, TimeoutError, StreamTogetherError) as error:
+        return stream_together_error(error)
 
 
 @router.get("/channel/api/ad-status", response_class=JSONResponse)
@@ -2190,8 +2449,19 @@ async def channel_send_chat_message(
     return JSONResponse(payload, status_code=status_code)
 
 
+@router.get("/channel/stream-together", response_class=HTMLResponse)
+async def channel_stream_together_page(request: Request):
+    if getattr(request.state, "channel_access", None):
+        return RedirectResponse(url="/channel", status_code=303)
+    return await render_channel_dashboard(request, stream_together_page=True)
+
+
 @router.get("/channel", response_class=HTMLResponse)
 async def channel_dashboard(request: Request):
+    return await render_channel_dashboard(request)
+
+
+async def render_channel_dashboard(request: Request, *, stream_together_page: bool = False):
     broadcaster_id = current_channel_id(request)
 
     if not broadcaster_id:
@@ -2222,7 +2492,7 @@ async def channel_dashboard(request: Request):
 
     ensure_user_search_names(runtime_bot, broadcaster_id)
 
-    await broadcaster_service.refresh_live_statuses()
+    await broadcaster_service.refresh_live_statuses(broadcaster_id=str(broadcaster_id))
     clear_stale_chat_on_refresh(services.live_chat, broadcaster)
 
     channel_settings = await services.broadcaster_settings.get_settings(broadcaster_id)
@@ -2231,17 +2501,31 @@ async def channel_dashboard(request: Request):
     gambling_loss_total = await services.points.get_gambling_loss_total(broadcaster_id)
     raid_enabled = services.features.is_enabled(broadcaster_id, FeatureName.RAID_BOSSES)
     raid_metrics = await services.raid_bosses.get_dashboard_metrics(broadcaster_id) if raid_enabled else None
-    ad_status = await get_ad_status(broadcaster, runtime_bot.create_partialuser(str(broadcaster_id)))
-    dashboard_header_stats = await get_dashboard_header_stats(runtime_bot, broadcaster, points_lost=gambling_loss_total)
-    if getattr(request.state, "channel_access", None):
-        dashboard_header_stats = [stat for stat in dashboard_header_stats if stat["key"] == "points_lost"]
-    twitch_channel_metadata = await get_twitch_channel_metadata(runtime_bot, broadcaster_id)
+    channel_access = getattr(request.state, "channel_access", None)
+    async with asyncio.TaskGroup() as tasks:
+        metadata_task = tasks.create_task(get_twitch_channel_metadata(runtime_bot, broadcaster_id))
+        setup_task = tasks.create_task(get_setup(get_db(), str(broadcaster_id)))
+        ad_task = None
+        if can_customize_channel(channel_access):
+            ad_task = tasks.create_task(get_ad_status(broadcaster, runtime_bot.create_partialuser(str(broadcaster_id))))
+        stats_task = None
+        if not channel_access:
+            stats_task = tasks.create_task(get_dashboard_header_stats(runtime_bot, broadcaster, points_lost=gambling_loss_total))
+
+    ad_status = ad_task.result() if ad_task else None
+    dashboard_header_stats = stats_task.result() if stats_task else [dashboard_points_lost_stat(gambling_loss_total)]
+    twitch_channel_metadata = metadata_task.result()
+    setup_progress = setup_task.result()
+    setup_tour = await tour_context(request, str(broadcaster_id), runtime_bot, setup_progress)
 
     return templates.TemplateResponse(
         request=request,
-        name="channel/dashboard.html",
+        name="channel/stream_together.html" if stream_together_page else "channel/dashboard.html",
         context={
-            "active_page": "overview",
+            "active_page": "stream-together" if stream_together_page else "overview",
+            "stream_together_page": stream_together_page,
+            "streamer_setup": setup_progress,
+            "setup_tour": setup_tour,
             "broadcaster": broadcaster,
             "runtime_unavailable": False,
             "channel_settings": channel_settings,
@@ -2482,6 +2766,7 @@ async def channel_customization_page(request: Request):
         request=request,
         name="channel/settings.html",
         context={
+            "setup_tour": await tour_context(request, str(broadcaster_id), runtime_bot),
             "active_page": "settings",
             "customization_action": f"/me/mod/{broadcaster_id}/customization" if getattr(getattr(request, "state", None), "channel_access", None) else "/channel/customization",
             "timers_active": services.features.is_enabled(broadcaster_id, FeatureName.TIMERS) and (await services.broadcaster_settings.get_settings(broadcaster_id)).timers_enabled,
@@ -2564,7 +2849,7 @@ async def update_channel_customization(request: Request, setting_name: str = For
         else:
             definition = services.profile_settings.get_definition(setting_name)
 
-            if action == "save" and not value.strip() and setting_name != "timer_messages":
+            if action == "save" and not value.strip() and not definition.preserve_empty and setting_name != "timer_messages":
                 await services.profile_settings.clear_override(broadcaster_id, setting_name, settings_actor(request))
                 message = f"{definition.label} now uses its channel default."
             elif action == "save":
@@ -2745,7 +3030,9 @@ async def update_channel_feature(request: Request, toggle_type: str = Form(...),
 
 
 @router.post("/channel/viewer-queue/remove")
-async def remove_viewer_from_channel_queue(request: Request, position: int = Form(...), csrf_token: str = Form(...)):
+async def remove_viewer_from_channel_queue(
+    request: Request, position: int = Form(...), csrf_token: str = Form(...), expected_username: str | None = Form(None)
+):
     broadcaster_id = current_channel_id(request)
 
     if not broadcaster_id:
@@ -2766,7 +3053,9 @@ async def remove_viewer_from_channel_queue(request: Request, position: int = For
         logout_channel_user(request)
         return RedirectResponse(url="/connect", status_code=303)
 
-    removed, _, message = await services.viewer_queue.remove_position(broadcaster_id, position)
+    removed, _, message = await services.viewer_queue.remove_position(
+        broadcaster_id, position, expected_username=expected_username if isinstance(expected_username, str) else None
+    )
 
     result = "removed" if removed else "remove_failed"
 

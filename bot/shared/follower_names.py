@@ -88,20 +88,26 @@ def ensure_follower_names(bot, channel_id):
     state["task"] = asyncio.create_task(load(), name=f"follower-names-{channel_id}")
 
 
-def ensure_following_names(bot, channel_id, request):
-    """Preload followed-channel names once, using the caller's shared request cache."""
+def following_names_state(bot, channel_id):
     channel_id = str(channel_id)
     cache = getattr(bot, '_following_names_cache', None)
     if cache is None:
         cache = bot._following_names_cache = {}
-    state = cache.setdefault(channel_id, {'users': {}, 'loaded': False, 'task': None, 'retry_at': 0})
-    if state['loaded'] or (state['task'] and not state['task'].done()) or time.monotonic() < state['retry_at']:
+    return cache.setdefault(channel_id, {'users': {}, 'loaded': False, 'task': None, 'retry_at': 0})
+
+
+def ensure_following_names(bot, channel_id, request, *, refresh=False):
+    """Preload followed-channel names using the caller's shared request cache."""
+    channel_id = str(channel_id)
+    state = following_names_state(bot, channel_id)
+    if (state['loaded'] and not refresh) or (state['task'] and not state['task'].done()) or time.monotonic() < state['retry_at']:
         return
 
     async def load():
         try:
             cursor = None
             cursors = set()
+            users = {} if state['loaded'] else state['users']
             while True:
                 params = {'user_id': channel_id, 'first': 100}
                 if cursor:
@@ -110,17 +116,20 @@ def ensure_following_names(bot, channel_id, request):
                 if payload.get('total') and not payload.get('data') and not cursor:
                     raise ValueError('Twitch did not return followed channels; reconnect with following access.')
                 for row in payload.get('data', []):
-                    state['users'][str(row['broadcaster_id'])] = row
+                    users[str(row['broadcaster_id'])] = row
                 cursor = payload.get('pagination', {}).get('cursor')
                 if not cursor:
-                    state['loaded'] = True
+                    state.update(users=users, loaded=True, refreshed=time.monotonic(), error='')
                     break
                 if cursor in cursors:
                     raise ValueError('Twitch returned a repeated following page.')
                 cursors.add(cursor)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
             state['retry_at'] = time.monotonic() + 60
+            state['error'] = ('Reconnect Twitch to grant access to the channels you follow.'
+                if getattr(error, 'status', None) in {401, 403} else str(error) if isinstance(error, ValueError)
+                else 'Following could not be refreshed. Please try again shortly.')
             LOGGER.warning('[Followers] Could not preload followed-channel names for %s.', channel_id, exc_info=True)
     state['task'] = asyncio.create_task(load(), name=f'following-names-{channel_id}')

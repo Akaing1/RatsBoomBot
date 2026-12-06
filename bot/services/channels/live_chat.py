@@ -17,6 +17,7 @@ from bot.profiles import get_active_profile
 from bot.shared_chat import is_shared_message
 from bot.services.channels.chat_notices import notification_details
 from bot.services.channels.dashboard_activity import DashboardActivityHistory
+from bot.services.channels.stream_together import StreamTogetherService
 from bot.services.channels import youtube_live_chat_pb2
 from config.settings import settings
 from web.shared.youtube_oauth import YOUTUBE_API_URL, YOUTUBE_TOKEN_URL, YouTubeChannel, YouTubeTokenResponse, fetch_youtube_channel
@@ -69,6 +70,7 @@ class UnifiedChatMessage:
     mentioned: bool = False
     is_bot: bool = False
     is_redeem: bool = False
+    reward_id: str = ""
     user_id: str = ""
     notice: str = ""
     notice_type: str = ""
@@ -84,8 +86,8 @@ class UnifiedChatMessage:
 
     def as_dict(self) -> dict[str, object]:
         payload = asdict(self)
-        payload["badges"] = [asdict(badge) if isinstance(badge, ChatBadge) else badge for badge in self.badges]
-        payload["segments"] = [asdict(segment) for segment in self.segments]
+        payload["badges"] = list(payload["badges"])
+        payload["segments"] = list(payload["segments"])
         return payload
 
 
@@ -130,6 +132,9 @@ class LiveChatService:
         self.bot = bot
         self.chat_preferences: dict[str, dict] = {}
         self.shared_chat_rosters: dict[str, tuple[float, list[dict]]] = {}
+        self.shared_chat_active: dict[str, bool] = {}
+        self.shared_chat_hosts: dict[str, str] = {}
+        self.stream_together = StreamTogetherService(bot, db=db)
         self._shared_chat_roster_locks: dict[str, asyncio.Lock] = {}
         self._preferences_lock = asyncio.Lock()
         self.connections: dict[str, YouTubeConnection] = {}
@@ -276,6 +281,7 @@ class LiveChatService:
         timestamp_value = timestamp.isoformat() if hasattr(timestamp, "isoformat") else datetime.now(UTC).isoformat()
         message_id = str(getattr(payload, "id", None) or secrets.token_urlsafe(12))
         color = getattr(payload, "color", None)
+        reward_id = getattr(payload, "channel_points_id", None)
         message = UnifiedChatMessage(
             id=f"twitch:{message_id}",
             is_shared=shared,
@@ -303,10 +309,24 @@ class LiveChatService:
                 for fragment in (getattr(payload, "fragments", None) or ())
             ),
             is_bot=self._has_chat_bot_badge(payload, badges) or self._is_chat_bot(getattr(chatter, "id", None)),
-            is_redeem=bool(getattr(payload, "channel_points_id", None))
+            reward_id=str(reward_id or "") if not notice else "",
+            is_redeem=bool(reward_id)
             or str(getattr(payload, "type", "")) in {"channel_points_highlighted", "channel_points_sub_only"}
         )
-        self.publish(broadcaster_id, message)
+        published = self.publish(broadcaster_id, message)
+        if published and not shared and (message.notice_type or message.bits):
+            kind = message.notice_type
+            bundled_gift = kind == "sub_gift" and getattr(getattr(payload, "sub_gift", None), "community_gift_id", None)
+            if kind in {"sub", "resub", "sub_gift", "community_sub_gift"} and not bundled_gift:
+                self._save_community_activity(broadcaster_id, {
+                    "id": message.id, "kind": kind, "username": username, "user_label": display_name,
+                    "occurred_at": timestamp_value, "label": message.notice_label, "detail": message.notice,
+                })
+            elif message.bits and not notice:
+                self._save_community_activity(broadcaster_id, {
+                    "id": message.id, "kind": "bits", "username": username, "user_label": display_name,
+                    "occurred_at": timestamp_value, "label": f"{message.bits:,} {'Bit' if message.bits == 1 else 'Bits'}",
+                })
         return message
 
     def publish_twitch_notification(self, payload):
@@ -320,12 +340,12 @@ class LiveChatService:
         return self.publish_twitch(payload, notice=details)
 
     def publish_redemption(self, *, broadcaster_id, redemption_id, user_id, username,
-                           reward_title, user_input=None, redeemed_at=None, cost=None):
+                           reward_title, user_input=None, redeemed_at=None, cost=None, reward_id=None):
         cost_text = f" · {cost:,} points" if isinstance(cost, int) else ""
         message = UnifiedChatMessage(
             id=f"twitch:redeem:{redemption_id or secrets.token_urlsafe(12)}", platform="twitch", kind="chat",
             user_id=str(user_id), username=str(username), display_name=str(username),
-            message=str(user_input or ""), is_redeem=True,
+            message=str(user_input or ""), is_redeem=True, reward_id=str(reward_id or ""),
             notice=f"Redeemed {reward_title}{cost_text}", notice_type="redemption", notice_label="Redeem",
             timestamp=redeemed_at.isoformat() if hasattr(redeemed_at, "isoformat") else datetime.now(UTC).isoformat()
         )
@@ -624,12 +644,12 @@ class LiveChatService:
 
         return emotes
 
-    async def shared_chat_participants(self, broadcaster_id: str):
+    async def shared_chat_participants(self, broadcaster_id: str, *, refresh: bool = False):
         """Cache Twitch's session roster across dashboard and dock connections."""
         async with self._shared_chat_roster_locks.setdefault(broadcaster_id, asyncio.Lock()):
             now = time.monotonic()
             cached_at, previous = self.shared_chat_rosters.get(broadcaster_id, (0, []))
-            if now - cached_at < 30:
+            if not refresh and now - cached_at < 30:
                 return previous
             token = (getattr(self.bot, "tokens", {}).get(broadcaster_id) or {}).get("token")
             if not token or self.client is None:
@@ -639,6 +659,12 @@ class LiveChatService:
                     payload = await self._fetch_twitch_emote_page(
                         str(token), "/shared_chat/session", {"broadcaster_id": broadcaster_id})
                     sessions = payload.get("data", [])
+                    self.shared_chat_active[broadcaster_id] = bool(sessions)
+                    host = str(sessions[0].get("host_broadcaster_id") or "") if sessions else ""
+                    if re.fullmatch(r"[0-9]{1,25}", host):
+                        self.shared_chat_hosts[broadcaster_id] = host
+                    else:
+                        self.shared_chat_hosts.pop(broadcaster_id, None)
                     ids = {str(entry["broadcaster_id"]) for entry in sessions[0].get("participants", [])} if sessions else set()
                     ids.discard(broadcaster_id)
                     names = {entry["id"]: entry["name"] for entry in previous}
@@ -646,6 +672,7 @@ class LiveChatService:
                     if missing:
                         names.update(await self._fetch_twitch_owner_names(str(token), missing))
                     roster = [{"id": key, "name": names.get(key, key)} for key in sorted(ids)]
+                    await self.stream_together.remember_participants(broadcaster_id, ids)
             except (httpx.HTTPError, TimeoutError, RuntimeError):
                 # A transient failure must not remove the user's channel toggles.
                 roster = previous
@@ -1045,6 +1072,12 @@ class LiveChatService:
         return [message.as_dict() for message in self.messages.get(str(broadcaster_id), ())
                 if not message.deleted and message_matches_view(message, view)]
 
+    def publish_dashboard_notice(self, broadcaster_id: str, message: str, *, settings_path: str) -> None:
+        notice = {"event": "dashboard-chat-notice", "message": message, "settings_path": settings_path}
+        for queue in self.subscribers.get(str(broadcaster_id), ()):
+            if not queue.full():
+                queue.put_nowait(notice)
+
     def clear_chat(self, broadcaster_id: str, *, platform: str = "twitch") -> None:
         """Clear selected chat history and notify open dashboards."""
         broadcaster_id = str(broadcaster_id)
@@ -1131,6 +1164,7 @@ class LiveChatService:
             return
         action_key = str(getattr(payload, "action", None) or "moderation")
         action_labels = {
+            "vip": "VIP",
             "emoteonly": "Enabled emote-only mode", "emoteonlyoff": "Disabled emote-only mode",
             "followers": "Enabled followers-only mode", "followersoff": "Disabled followers-only mode",
             "uniquechat": "Enabled unique-chat mode", "uniquechatoff": "Disabled unique-chat mode",
@@ -1173,7 +1207,10 @@ class LiveChatService:
             user_id = getattr(user, "id", None)
             return label, str(login) if login else None, str(user_id) if user_id is not None else None
 
-        target = getattr(detail, "user", None) or detail
+        target = getattr(detail, "user", None)
+        # Some actions supply a PartialUser directly, whose user() method fetches the full profile.
+        if target is None or callable(target):
+            target = detail
         target_name, target_login, _ = user_summary(target)
         moderator_name, moderator_login, _ = user_summary(moderator)
         reason = getattr(detail, "reason", None)
@@ -1220,6 +1257,29 @@ class LiveChatService:
 
     def resolve_automod_message(self, broadcaster_id: str, message_id: str) -> None:
         self.automod_messages[str(broadcaster_id)].pop(str(message_id), None)
+
+    def record_community_activity(self, broadcaster_id, kind, user, *, occurred_at=None, viewer_count=None):
+        broadcaster_id = str(broadcaster_id)
+        timestamp = (occurred_at or datetime.now(UTC)).isoformat()
+        username = str(user.name)
+        self._save_community_activity(broadcaster_id, {
+            "id": f"{kind}:{user.id}:{timestamp}",
+            "kind": kind,
+            "username": username,
+            "user_label": str(getattr(user, "display_name", None) or username),
+            "occurred_at": timestamp,
+            "viewer_count": viewer_count,
+        })
+
+    def _save_community_activity(self, broadcaster_id, entry):
+        history = self.activity_history.community_events[broadcaster_id]
+        if any(saved["id"] == entry["id"] for saved in history):
+            return
+        history.append(entry)
+        self.activity_history.changed(broadcaster_id, "community_events")
+
+    def get_community_activity(self, broadcaster_id: str) -> list[dict[str, object]]:
+        return list(self.activity_history.community_events.get(str(broadcaster_id), ()))
 
     def get_moderation_activity(self, broadcaster_id: str) -> dict[str, list[dict[str, object]]]:
         broadcaster_id = str(broadcaster_id)

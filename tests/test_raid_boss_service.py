@@ -760,7 +760,7 @@ async def test_weapon_durability_disables_bonus_until_repaired(tmp_path) -> None
         assert broken.damage == 100
         assert broken.weapon is None
         assert broken.broken_weapon == "basic_sword"
-        assert repair == "repaired"
+        assert repair == 150
         assert repaired.damage == 180
         assert await points.get_points("channel-1", "user-1") == 1650  # includes first repair reward
 
@@ -1380,8 +1380,8 @@ async def test_overclocked_weapon_purchase_and_repair_use_tier_values(tmp_path) 
             await connection.execute("UPDATE raid_boss_inventory SET durability = 1 WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?", ("channel-1", "user-1", "overclocked_sword"))
 
         assert item["durability"] == 25
-        assert await service.repair("channel-1", "user-1", "overclocked sword", config) == "repaired"
-        assert await points.get_points("channel-1", "user-1") == 1750  # includes first repair reward
+        assert await service.repair("channel-1", "user-1", "overclocked sword", config) == 240
+        assert await points.get_points("channel-1", "user-1") == 1760  # includes first repair reward
 
 
 @pytest.mark.asyncio
@@ -1584,7 +1584,7 @@ def test_weapon_sale_values_are_half_of_each_tiers_total_value() -> None:
 
 
 @pytest.mark.asyncio
-async def test_selling_ignores_durability_and_preserves_an_equipped_copy(tmp_path) -> None:
+async def test_selling_removes_worn_copy_and_equips_full_spare(tmp_path) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
         points = PointsService(bot=None, db=database)
         service = RaidBossService(bot=None, db=database)
@@ -1600,11 +1600,12 @@ async def test_selling_ignores_durability_and_preserves_an_equipped_copy(tmp_pat
         await service.equip("channel-1", "user-1", "alice", "basic_sword")
         sold = await service.sell("channel-1", "user-1", "alice", "basic_sword", config)
         blocked = await service.sell("channel-1", "user-1", "alice", "basic_sword", config)
-        weapons, equipped, _, _ = await service.get_inventory("channel-1", "user-1")
+        weapons, equipped, durability, _ = await service.get_inventory("channel-1", "user-1")
 
         assert sold == "sold:basic_sword:2500:2500"
         assert blocked == "equipped"
         assert weapons == [("basic_sword", 1)]
+        assert durability == config.weapon_durability
         assert equipped == "basic_sword"
         assert await points.get_points("channel-1", "user-1") == 2500
 

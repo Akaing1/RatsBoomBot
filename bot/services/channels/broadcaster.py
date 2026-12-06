@@ -176,8 +176,12 @@ class BroadcasterService:
             broadcaster.name or "Unknown"
         )
 
-    async def refresh_live_statuses(self) -> None:
-        if not self.broadcasters:
+    async def refresh_live_statuses(self, *, broadcaster_id: str | None = None) -> None:
+        broadcasters = self.broadcasters
+        if broadcaster_id is not None:
+            broadcaster = broadcasters.get(broadcaster_id)
+            broadcasters = {broadcaster_id: broadcaster} if broadcaster is not None else {}
+        if not broadcasters:
             LOGGER.debug(
                 "[Broadcasters] No broadcasters are available for live-status refresh."
             )
@@ -185,12 +189,12 @@ class BroadcasterService:
 
         LOGGER.debug(
             "[Broadcasters] Refreshing live status for %d broadcasters.",
-            len(self.broadcasters)
+            len(broadcasters)
         )
 
         live_count = 0
 
-        for broadcaster_id, broadcaster in self.broadcasters.items():
+        for broadcaster_id, broadcaster in broadcasters.items():
             try:
                 user = self.bot.create_partialuser(broadcaster_id)
                 stream = await user.fetch_stream()
@@ -223,7 +227,7 @@ class BroadcasterService:
         LOGGER.debug(
             "[Broadcasters] Live-status refresh complete. %d of %d broadcasters are live.",
             live_count,
-            len(self.broadcasters)
+            len(broadcasters)
         )
 
     def update_live_state(self, broadcaster_id: str, is_live: bool) -> None:

@@ -3,10 +3,75 @@ from types import SimpleNamespace
 
 import asqlite
 import pytest
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 from bot.services.channels.live_chat import LiveChatService, UnifiedChatMessage
+from bot.shared.events.community import CommunityEvents
+from bot.shared.events.raids import RaidEvents
 from storage.migration_runner import run_migrations
+from web.channel.routers.dashboard import get_redemption_dashboard_data
+
+
+@pytest.mark.asyncio
+async def test_stream_events_restore_in_separate_dashboard_feed(tmp_path, monkeypatch):
+    monkeypatch.setattr("bot.shared.events.raids.automatic_shoutout", AsyncMock())
+    async with asqlite.create_pool(str(tmp_path / "community.db")) as db:
+        await run_migrations(db)
+        service = LiveChatService(db)
+        await service.setup()
+        owner = SimpleNamespace(id="1", name="owner")
+        services = SimpleNamespace(
+            db=db, live_chat=service, stream_logs=Mock(), features=SimpleNamespace(is_enabled=lambda *_: False),
+            broadcasters=SimpleNamespace(get_broadcasters=lambda: {"1": owner}),
+            redeems=SimpleNamespace(get_dashboard_activity=AsyncMock(return_value={
+                "redemptions": [{"username": "viewer", "redeemed_at": "2026-01-02T00:00:00+00:00"}],
+            })),
+        )
+        bot = SimpleNamespace(services=services)
+        follower = SimpleNamespace(id="2", name="viewer", display_name="Viewer")
+        follow = SimpleNamespace(broadcaster=owner, user=follower, followed_at=datetime(2026, 1, 1, tzinfo=UTC))
+        await CommunityEvents(bot).event_follow(follow)
+        await CommunityEvents(bot).event_follow(follow)
+        raids = RaidEvents(bot)
+        await raids.handle_raid(SimpleNamespace(from_broadcaster=follower, to_broadcaster=owner, viewer_count=7))
+        await raids.handle_raid(SimpleNamespace(from_broadcaster=owner, to_broadcaster=follower, viewer_count=10))
+        chat = {"broadcaster": owner, "chatter": follower, "text": "", "timestamp": datetime(2026, 1, 3, tzinfo=UTC)}
+        for kind in ("sub", "resub", "sub_gift", "community_sub_gift"):
+            notice = SimpleNamespace(**chat, id=kind, notice_type=kind,
+                                     system_message="Viewer subscribed at Tier 1." if kind == "sub" else "")
+            service.publish_twitch_notification(notice)
+            service.publish_twitch_notification(notice)
+        service.publish_twitch_notification(SimpleNamespace(**chat, id="bundled", notice_type="sub_gift",
+            sub_gift=SimpleNamespace(community_gift_id="batch")))
+        service.publish_twitch(SimpleNamespace(**chat, id="cheer", cheer=SimpleNamespace(bits=100)))
+        service.publish_twitch(SimpleNamespace(**chat, id="shared-cheer", cheer=SimpleNamespace(bits=500),
+            source_broadcaster=SimpleNamespace(id="3", name="other")))
+        service.publish("1", UnifiedChatMessage(id="command", platform="twitch", kind="command",
+            username="viewer", display_name="Viewer", message="!points", timestamp="2026-01-02T12:00:00+00:00"))
+        await service.activity_history.flush()
+
+        restored = LiveChatService(db)
+        await restored.setup()
+        services.live_chat = restored
+        activity = await get_redemption_dashboard_data(services, "1")
+        assert [entry["kind"] for entry in activity["feed"]] == ["redemption"]
+        events = activity["community_events"]
+        assert [entry["kind"] for entry in events] == ["raid", "sub", "resub", "sub_gift", "community_sub_gift", "bits", "follow"]
+        assert events[0]["viewer_count"] == 7
+        assert events[0]["event_text"] == "Viewer raided with 7 viewers."
+        assert events[1]["event_text"] == "Viewer subscribed at Tier 1."
+        assert events[-2]["label"] == "100 Bits"
+        assert events[-2]["event_text"] == "Viewer cheered 100 Bits."
+        assert events[-1]["user_label"] == "Viewer"
+        assert [entry["kind"] for entry in activity["all_events"]] == [
+            "raid", "sub", "resub", "sub_gift", "community_sub_gift", "bits", "command", "redemption", "follow",
+        ]
+        assert activity["all_events"][6]["detail"] == "!points"
+        assert activity["all_events"][6]["chat_message"] == restored.history("1", "commands")[0]
+        assert restored.get_community_activity("2") == []
+        combined = await get_redemption_dashboard_data(services, "1", combined_only=True)
+        assert set(combined) == {"all_events", "mod_actions", "automod"}
+        assert combined["all_events"] == activity["all_events"]
 
 
 @pytest.mark.asyncio

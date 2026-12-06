@@ -31,7 +31,8 @@
     }
     function positionTooltip() {
         if (!activeElement) return;
-        const rect = activeElement.getBoundingClientRect();
+        const buttonTrack = activeElement.closest('.stream-hangup-track');
+        const rect = (buttonTrack || activeElement).getBoundingClientRect();
         const section = activeElement.closest('.engagement-sidebar section');
         const horizontalAnchor = section ? section.getBoundingClientRect() : rect;
         const size = tooltip.getBoundingClientRect();
@@ -42,7 +43,7 @@
         const height = viewport?.height || window.innerHeight;
         let textLeft = horizontalAnchor.left;
         let textRight = horizontalAnchor.right;
-        if (!section && document.createRange && document.createTreeWalker) {
+        if (!buttonTrack && !section && document.createRange && document.createTreeWalker) {
             const anchor = activeElement.querySelector('.nav-link-label, .sidebar-button-label, .chat-filter-button-label') || activeElement;
             const walker = document.createTreeWalker(anchor, NodeFilter.SHOW_TEXT);
             const bounds = [];
@@ -105,6 +106,10 @@
             text(element.querySelector('strong')?.textContent), text(element.querySelector('small')?.textContent)
         ].filter(Boolean).join('\n');
         if (element.matches('.chat-filter-row')) return text(element.textContent);
+        if (element.matches('[data-dashboard-points-lost]')) {
+            const value = text(element.querySelector('[data-dashboard-stat-value]')?.textContent);
+            if (value) return `Points lost to RatsBoomBot\n${value}`;
+        }
         if (element.matches(values)) return text(element.textContent);
         if (element.dataset.channelField) return text(element.textContent);
         if (element.dataset.dashboardStat !== undefined) {

@@ -3,6 +3,7 @@ import time
 
 from twitchio.ext import commands
 
+from bot.profiles import FeatureName, get_active_profile
 from bot.services.stream.automatic_shoutouts import automatic_shoutout
 from storage.incoming_raids import record_incoming_raid
 
@@ -53,10 +54,6 @@ class RaidEvents(commands.Component):
                 and viewer_count >= 0 else None
             )
             pending["completed"] = True
-        # Outgoing subscriptions must not trigger responses in unrelated channels.
-        connected = getattr(services, "broadcasters", None)
-        if connected is not None and broadcaster_id not in connected.get_broadcasters():
-            return
         recent = getattr(self, "_recent_raids", {})
         key = (raider_id, broadcaster_id)
         now = time.monotonic()
@@ -64,6 +61,13 @@ class RaidEvents(commands.Component):
             return
         self._recent_raids = {key_: at for key_, at in recent.items() if now - at < 10}
         self._recent_raids[key] = now
+
+        self.remind_raider_to_configure_message(services, raider_id)
+
+        # Outgoing subscriptions must not trigger responses in unrelated channels.
+        connected = getattr(services, "broadcasters", None)
+        if connected is not None and broadcaster_id not in connected.get_broadcasters():
+            return
 
         try:
             viewer_count = int(viewer_count)
@@ -92,6 +96,10 @@ class RaidEvents(commands.Component):
             )
             return
 
+        record_activity = getattr(getattr(services, "live_chat", None), "record_community_activity", None)
+        if record_activity:
+            record_activity(broadcaster_id, "raid", raider, viewer_count=viewer_count)
+
         try:
             await record_incoming_raid(services.db, broadcaster_id, raider_id)
         except Exception:
@@ -104,3 +112,17 @@ class RaidEvents(commands.Component):
         )
 
         await automatic_shoutout(self.bot, broadcaster_id, raider_id, raider_name, "raid", viewer_count)
+
+    @staticmethod
+    def remind_raider_to_configure_message(services, raider_id: str) -> None:
+        profile = get_active_profile(raider_id)
+        if profile is None or (profile.raid_messages.outgoing or "").strip():
+            return
+        live_chat = getattr(services, "live_chat", None)
+        features = getattr(services, "features", None)
+        if live_chat is not None and features is not None and features.is_enabled(raider_id, FeatureName.RAID_RESPONSES):
+            live_chat.publish_dashboard_notice(
+                raider_id,
+                "Add a custom outgoing raid message in Settings.",
+                settings_path="/settings?section=events#setting-raid_messages-outgoing",
+            )

@@ -23,12 +23,14 @@
 
     function category(message) {
         const isNotice = Boolean(message.notice_type);
+        const redeemMessage = Boolean(message.redeemNoticeId || (!isNotice && message.reward_id && message.message?.trim()));
         const source = {origin: message.is_shared ? 'shared' : 'local', channel: message.is_shared ? String(message.source_channel_id || '') : 'local',
+            ...(redeemMessage ? {redeemMessage: true} : {}),
             ...(message.gigantified_emote ? {gigantified: true} : {})};
         const type = message.notice_type === 'watch_streak' ? 'watch_streaks' : message.bits > 0 ? 'bits'
             : (message.segments || []).some(segment => segment.type === 'gif') ? 'gifs' : message.is_redeem || isNotice || message.kind === 'redeem' || message.kind === 'redemption'
             ? 'redeems' : message.kind === 'command' ? 'commands' : 'messages';
-        if (message.is_bot || isNotice) {
+        if (message.is_bot || (isNotice && !redeemMessage)) {
             return {user: message.platform === 'youtube' ? 'youtube_bots' : 'bots', type, ...source};
         }
         const badges = new Set((message.badges || []).map(badge =>
@@ -41,6 +43,11 @@
             : badges.has('subscriber') || badges.has('founder') || message.accent === 'subscriber' ? 'subs'
             : 'non_subs';
         return {user, type, ...source};
+    }
+
+    function typeAllowed(category, enabled) {
+        if (category.redeemMessage && (enabled('messages') || enabled('redeems'))) return true;
+        return category.gigantified ? enabled('gigantified_emotes') || enabled('messages') : enabled(category.type);
     }
 
     function attach(element, onChange) {
@@ -335,7 +342,7 @@
         persistSelection();
         if (syncUrl) Promise.resolve().then(loadRemote);
         return {participants, gigantified: () => enabled.types.has('gigantified_emotes'), allows: category => allowsChannel(category) && enabled.users.has(category.user)
-            && (category.gigantified ? enabled.types.has('gigantified_emotes') || enabled.types.has('messages') : enabled.types.has(category.type))};
+            && typeAllowed(category, type => enabled.types.has(type))};
     }
     function channelAllowed(saved, {origin = 'local', channel = 'local'}) {
         if (origin === 'local') return true;
@@ -348,7 +355,7 @@
         return {
             gigantified: () => !enabled || enabled.types.includes('gigantified_emotes'),
             allows: category => !enabled || channelAllowed(enabled, category) && enabled.users.includes(category.user)
-                && (category.gigantified ? enabled.types.includes('gigantified_emotes') || enabled.types.includes('messages') : enabled.types.includes(category.type)),
+                && typeAllowed(category, type => enabled.types.includes(type)),
             update(saved) {
                 const types = saved?.types?.length ? migrateTypes(saved.types, saved.version) : messageTypes;
                 enabled = saved ? {

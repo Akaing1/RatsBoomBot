@@ -6,6 +6,7 @@
     const progressRing = container.querySelector("[data-ad-progress-ring]");
     const completionCheck = container.querySelector(".dashboard-ad-progress-check");
     const stickyMirror = document.querySelector("[data-ad-status-mirror]");
+    const stickyLabel = stickyMirror?.querySelector("[data-ad-status-mirror-text]");
     const stickyProgressRing = stickyMirror?.querySelector("[data-ad-progress-mirror-ring]");
     const stickyMedia = window.matchMedia("(min-width: 1101px) and (max-width: 1600px) and (min-height: 781px)");
     const mobileMedia = window.matchMedia("(max-width: 1100px)");
@@ -61,12 +62,13 @@
         if (stickyMirror.classList.length !== classes.length || classes.some(name => !stickyMirror.classList.contains(name))) {
             stickyMirror.className = classes.join(" ");
         }
-        stickyMirror.querySelector("[data-ad-status-mirror-text]").textContent = label.textContent;
+        if (stickyLabel && stickyLabel.textContent !== label.textContent) stickyLabel.textContent = label.textContent;
     }
 
     function updateStickyVisibility() {
         if (!stickyMirror) return;
-        const visible = mobileMedia.matches || (stickyMedia.matches && window.scrollY > 32);
+        const visible = Boolean(stickyMirror.closest("[data-stream-together-layout]")) ||
+            mobileMedia.matches || (stickyMedia.matches && window.scrollY > 32);
         stickyMirror.classList.toggle("is-visible", visible);
         stickyMirror.setAttribute("aria-hidden", String(!visible));
     }
@@ -332,10 +334,15 @@
     if (container.dataset.state === "running") beginRingIntro();
     updateStickyVisibility();
     window.addEventListener("scroll", updateStickyVisibility, {passive: true});
+    document.addEventListener("dashboard-view-changed", updateStickyVisibility);
     stickyMedia.addEventListener("change", updateStickyVisibility);
     mobileMedia.addEventListener("change", updateStickyVisibility);
     actionButtons.forEach(button => button.addEventListener("click", () => runAction(button.dataset.adAction)));
-    window.setInterval(render, 1000);
+    window.setInterval(() => {
+        const {state} = container.dataset;
+        if (state === "running" || state === "scheduled") render();
+    }, 1000);
     window.setInterval(refresh, 30000);
+    if (container.dataset.state === "loading") void refresh();
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 })();

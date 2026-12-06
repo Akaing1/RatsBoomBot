@@ -17,7 +17,8 @@ def clear_stale_chat_on_refresh(service, broadcaster, *, now=None):
     return True
 
 
-async def stream_chat_events(request, service, broadcaster_id: str, view: str, *, mirror_preferences=False):
+async def stream_chat_events(request, service, broadcaster_id: str, view: str, *, mirror_preferences=False,
+                             include_dashboard_notices=False, notice_settings_root=None):
     broadcaster_id = str(broadcaster_id)
     view = normalize_chat_view(view)
     check_access = getattr(getattr(request, "state", None), "check_channel_access", None)
@@ -40,19 +41,22 @@ async def stream_chat_events(request, service, broadcaster_id: str, view: str, *
             youtube_state = current
             return f"event: youtube-status\ndata: {json.dumps(current)}\n\n"
 
-        roster = None
+        participants_snapshot = None
         roster_checked = 0
         async def participant_event():
-            nonlocal roster, roster_checked
+            nonlocal participants_snapshot, roster_checked
             fetch = getattr(service, "shared_chat_participants", None)
             if mirror_preferences or view == "commands" or not fetch or time.monotonic() - roster_checked < 30:
                 return None
             roster_checked = time.monotonic()
             current = await fetch(broadcaster_id)
-            if current == roster:
+            active = getattr(service, "shared_chat_active", {}).get(broadcaster_id, bool(current))
+            host = getattr(service, "shared_chat_hosts", {}).get(broadcaster_id)
+            snapshot = current, active, host
+            if snapshot == participants_snapshot:
                 return None
-            roster = current
-            return f"event: chat-participants\ndata: {json.dumps(roster)}\n\n"
+            participants_snapshot = snapshot
+            return f"event: chat-participants\ndata: {json.dumps(current)}\n\n"
 
         event = await participant_event()
         if event:
@@ -97,10 +101,15 @@ async def stream_chat_events(request, service, broadcaster_id: str, view: str, *
                 except Exception:
                     yield "event: access-revoked\ndata: {}\n\n"
                     return
-            if isinstance(message, dict) and message.get("event") == "chat-preferences":
-                continue
-            if isinstance(message, dict) and message.get("event") == "chat-clear":
-                yield f"event: chat-clear\ndata: {json.dumps(message, separators=(',', ':'))}\n\n"
+            if isinstance(message, dict):
+                event_type = message.get("event")
+                if event_type == "chat-clear":
+                    yield f"event: chat-clear\ndata: {json.dumps(message, separators=(',', ':'))}\n\n"
+                elif event_type == "dashboard-chat-notice" and include_dashboard_notices and view == "both":
+                    notice = {"message": message["message"]}
+                    if notice_settings_root:
+                        notice["action"] = {"label": "Settings", "url": notice_settings_root + message["settings_path"]}
+                    yield f"event: dashboard-chat-notice\ndata: {json.dumps(notice, separators=(',', ':'))}\n\n"
             elif message_matches_view(message, view):
                 yield f"data: {json.dumps(message.as_dict(), separators=(',', ':'))}\n\n"
     finally:

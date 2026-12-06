@@ -125,9 +125,9 @@
                                     <code>!raid buy {{ item.item_id }}</code>
                                 </article>
                             {% endfor %}
-                            <article><span class="public-raid-item-type">Melee</span><h3>{{ config.weapon_names.overclocked_sword }}</h3><strong>{{ "{:,}".format(config.overclocked_weapon_cost) }} points</strong><p>+{{ config.overclocked_weapon_attack }} attack and {{ config.overclocked_weapon_durability }} durability. Once per stream, Overdrive has a {{ "{:.0%}".format(config.overdrive_chance) }} chance to consume and activate another owned non-{{ config.item_names.berserk }} consumable. Repairs cost {{ "{:,}".format(config.overclocked_repair_cost) }} points.</p><code>!raid buy overclocked sword</code></article>
-                            <article><span class="public-raid-item-type">Ranged</span><h3>{{ config.weapon_names.overclocked_bow }}</h3><strong>{{ "{:,}".format(config.overclocked_weapon_cost) }} points</strong><p>+{{ config.overclocked_weapon_attack }} attack and {{ config.overclocked_weapon_durability }} durability. Once per stream, Overdrive has a {{ "{:.0%}".format(config.overdrive_chance) }} chance to consume and activate another owned non-{{ config.item_names.berserk }} consumable. Repairs cost {{ "{:,}".format(config.overclocked_repair_cost) }} points.</p><code>!raid buy overclocked bow</code></article>
-                            <article><span class="public-raid-item-type">Magic</span><h3>{{ config.weapon_names.overclocked_tome }}</h3><strong>{{ "{:,}".format(config.overclocked_weapon_cost) }} points</strong><p>+{{ config.overclocked_weapon_attack }} attack and {{ config.overclocked_weapon_durability }} durability. Once per stream, Overdrive has a {{ "{:.0%}".format(config.overdrive_chance) }} chance to consume and activate another owned non-{{ config.item_names.berserk }} consumable. Repairs cost {{ "{:,}".format(config.overclocked_repair_cost) }} points.</p><code>!raid buy overclocked tome</code></article>
+                            <article><span class="public-raid-item-type">Melee</span><h3>{{ config.weapon_names.overclocked_sword }}</h3><strong>{{ "{:,}".format(config.overclocked_weapon_cost) }} points</strong><p>+{{ config.overclocked_weapon_attack }} attack and {{ config.overclocked_weapon_durability }} durability. Once per stream, Overdrive has a {{ "{:.0%}".format(config.overdrive_chance) }} chance to consume and activate another owned non-{{ config.item_names.berserk }} consumable. Repairs scale with missing durability, up to {{ "{:,}".format(config.overclocked_repair_cost) }} points.</p><code>!raid buy overclocked sword</code></article>
+                            <article><span class="public-raid-item-type">Ranged</span><h3>{{ config.weapon_names.overclocked_bow }}</h3><strong>{{ "{:,}".format(config.overclocked_weapon_cost) }} points</strong><p>+{{ config.overclocked_weapon_attack }} attack and {{ config.overclocked_weapon_durability }} durability. Once per stream, Overdrive has a {{ "{:.0%}".format(config.overdrive_chance) }} chance to consume and activate another owned non-{{ config.item_names.berserk }} consumable. Repairs scale with missing durability, up to {{ "{:,}".format(config.overclocked_repair_cost) }} points.</p><code>!raid buy overclocked bow</code></article>
+                            <article><span class="public-raid-item-type">Magic</span><h3>{{ config.weapon_names.overclocked_tome }}</h3><strong>{{ "{:,}".format(config.overclocked_weapon_cost) }} points</strong><p>+{{ config.overclocked_weapon_attack }} attack and {{ config.overclocked_weapon_durability }} durability. Once per stream, Overdrive has a {{ "{:.0%}".format(config.overdrive_chance) }} chance to consume and activate another owned non-{{ config.item_names.berserk }} consumable. Repairs scale with missing durability, up to {{ "{:,}".format(config.overclocked_repair_cost) }} points.</p><code>!raid buy overclocked tome</code></article>
                         </div>
                     </section>
 
@@ -152,9 +152,24 @@
                     </section>
 
                     <section class="public-raid-shop-category">
+                        <h3>Weapon prices</h3>
+                        <p>Prices are in loyalty points. Partial repairs cost less based on missing durability. Durability does not affect the sell price.</p>
+                        <div style="overflow-x: auto">
+                            <table>
+                                <thead><tr><th scope="col">Tier</th><th scope="col">Buy or craft</th><th scope="col">Sell</th><th scope="col">Repair from broken</th></tr></thead>
+                                <tbody>
+                                {% for tier, acquisition, sale, repair in weapon_prices %}
+                                    <tr><th scope="row">{{ tier }}</th><td>{{ acquisition }}</td><td>{{ "{:,}".format(sale) if sale is not none else "Cannot sell" }}</td><td>{{ "{:,}".format(repair) }}</td></tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+
+                    <section class="public-raid-shop-category">
                         <h3>Services</h3>
                         <div class="public-raid-shop-grid">
-                            <article><span class="public-raid-item-type">Service</span><h3>Full repair</h3><strong>{{ "{:,}".format(config.repair_cost) }} points</strong><p>Restores one owned weapon to its full {{ config.weapon_durability }} durability.</p><code>!raid repair &lt;weapon&gt;</code></article>
+                            <article><span class="public-raid-item-type">Service</span><h3>Full repair</h3><strong>Up to {{ "{:,}".format(config.repair_cost) }} points</strong><p>Restores all missing durability. The price scales with the fraction missing and the weapon tier. The listed maximum applies to standard weapons.</p><code>!raid repair &lt;weapon&gt;</code></article>
                         </div>
                     </section>
                 </div>
@@ -175,9 +190,9 @@
                     </div>
 
                     <div class="public-crafting-mythical"><strong>Mythical weapons</strong><span>{{ config.weapon_names.mythical_blade }}, {{ config.weapon_names.mythical_longbow }}, and {{ config.weapon_names.mythical_grimoire }} deal +{{ config.unique_weapon_attack }} damage and are raid drops only.</span></div>
-                    <div class="public-crafting-mythical"><strong>Blessed Unique weapons</strong><span>Main-boss-only 1% drops with [ALL] typing, 35 durability, and 5,000-point repairs: Heaven's Judgement (+200; +50% damage above half HP), The Fool's Dagger (+80; +50 percentage-point crit chance and 10–50% damage as points), Obsidian Brutalizer (+150; gains +25 weapon damage after each attack for the encounter), Forgotten Daggers of the Faithless (+50; adds 0.25% boss max HP), and Branch of Yggdrasil (+100; +2 per live chatter capped at +200 and doubled against magic bosses).</span></div>
+                    <div class="public-crafting-mythical"><strong>Blessed Unique weapons</strong><span>Main-boss-only 1% drops with [ALL] typing, 35 durability, and repairs costing up to {{ "{:,}".format(config.blessed_unique_repair_cost) }} points: Heaven's Judgement (+200; +50% damage above half HP), The Fool's Dagger (+80; +50 percentage-point crit chance and 10–50% damage as points), Obsidian Brutalizer (+150; gains +25 weapon damage after each attack for the encounter), Forgotten Daggers of the Faithless (+50; adds 0.25% boss max HP), and Branch of Yggdrasil (+100; +2 per live chatter capped at +200 and doubled against magic bosses).</span></div>
                     <div class="public-crafting-mythical"><strong>Participant drops</strong><span>Every participant has an independent 5% chance to find a random Basic weapon after a successful mini or main boss. This roll is separate from Mythical and Blessed Unique drops.</span></div>
-                    <div class="public-crafting-mythical"><strong>Weapon selling</strong><span>Basic, Refined, Masterwork, and Overclocked weapons sell for 50% of their value regardless of durability. Mythical and Blessed Unique weapons cannot be sold, and an equipped last copy must be unequipped first.</span></div>
+                    <div class="public-crafting-mythical"><strong>Weapon selling</strong><span>Basic, Refined, Masterwork, and Overclocked weapons sell for 50% of their value regardless of durability. Spare copies start at full durability. Selling takes the lowest-durability copy first. If it was equipped, a remaining copy stays equipped. Mythical and Blessed Unique weapons cannot be sold, and an equipped last copy must be unequipped first.</span></div>
                     <p class="public-crafting-command">Use <code>!raid craft sword</code>, <code>!raid craft bow</code>, or <code>!raid craft tome</code>. Sell one copy with <code>!raid sell &lt;weapon&gt;</code>.</p>
                 </div>
             </details>

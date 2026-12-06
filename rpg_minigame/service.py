@@ -8,6 +8,8 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from rpg_minigame.live_mimic import LiveMimic
+from rpg_minigame import mistletoe
 from rpg_minigame.config import RaidBossConfig
 from rpg_minigame.difficulty import HP_TIERS, load_difficulty, save_difficulty
 from storage.transactions import immediate_transaction
@@ -139,7 +141,7 @@ class RaidAttackResult:
     boss_tier: str | None = None
 
 
-class RaidBossService:
+class RaidBossService(LiveMimic):
 
     PRE_SPAWN_SECONDS = 10 * 60
     AUTOMATIC_WARNING_SECONDS = 20 * 60
@@ -156,6 +158,7 @@ class RaidBossService:
         self.config_provider = config_provider
         self.enabled_provider = enabled_provider
         self._shared_inventory_lock = asyncio.Lock()
+        self.holiday_clock = None
         self.spawn_tasks: dict[str, asyncio.Task] = {}
         self.reminder_tasks: dict[str, asyncio.Task] = {}
         self.reminder_message_counts: dict[str, int] = {}
@@ -236,6 +239,9 @@ class RaidBossService:
 
     async def stop(self) -> None:
         tasks = tuple(self.spawn_tasks.values()) + tuple(self.reminder_tasks.values())
+        if self.holiday_clock is not None:
+            tasks += (self.holiday_clock,)
+            self.holiday_clock = None
         self.spawn_tasks.clear()
         self.reminder_tasks.clear()
         self.reminder_message_counts.clear()
@@ -338,6 +344,8 @@ class RaidBossService:
                 await self.cancel_announcements(broadcaster_id)
             return
 
+        if mistletoe.START <= datetime.now(UTC) < mistletoe.END and self._active_stream_id(broadcaster_id):
+            await self.gift_mimic_supplies(broadcaster_id, str(payload.chatter.id), payload.chatter.name)
         if broadcaster_id not in self.reminder_tasks:
             return
 
@@ -549,6 +557,8 @@ class RaidBossService:
 
     @staticmethod
     def _reminder_message(event: RaidBossEvent) -> str:
+        if event.boss_tier == "mimic":
+            return f"Holiday Boss Hunt: Mistletoe Mimic has {event.current_hp:,} HP shared across channels! Chat for two Power Potion uses and a Second Wind, then use !raid attack."
         percent = event.current_hp / event.max_hp * 100
         return f"Boss Hunt reminder: {event.boss_name} has {event.current_hp:,}/{event.max_hp:,} HP remaining ({percent:.1f}%). Use !raid attack before the stream ends!"
 
@@ -558,13 +568,13 @@ class RaidBossService:
                stream_limit,
                (SELECT COUNT(*) FROM raid_boss_streams WHERE event_id = raid_boss_events.id) AS streams_used
         FROM raid_boss_events
-        WHERE broadcaster_id = ?
+        WHERE (broadcaster_id = ? OR id=(SELECT event_id FROM mimic_channels WHERE broadcaster_id=?))
           AND status = 'active'
         LIMIT 1
         """
 
         async with self.db.acquire() as connection:
-            row = await connection.fetchone(query, (str(broadcaster_id),))
+            row = await connection.fetchone(query, (str(broadcaster_id), str(broadcaster_id)))
 
         return self._event_from_row(row) if row else None
 
@@ -691,6 +701,10 @@ class RaidBossService:
             return RaidAttackResult(0, 0, "", None, False, False, error="There is no active boss.")
 
         stream_id = str(stream_id)
+        if event.boss_tier == "mimic":
+            if datetime.now(UTC) >= mistletoe.END:
+                return RaidAttackResult(0, event.current_hp, event.boss_name, None, False, False, error="The holiday hunt has ended.")
+            await self.gift_mimic_supplies(broadcaster_id, user_id, username)
         player = await self._get_player(broadcaster_id, user_id)
         weapon = player["equipped_weapon"] if player else None
         weapon_durability = int(player["weapon_durability"]) if player else 0
@@ -919,6 +933,16 @@ class RaidBossService:
                 if flag_weapon:
                     await connection.execute("UPDATE raid_boss_inventory SET durability = MAX(durability - 1, 0) WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?", (self.inventory_scope(broadcaster_id, str(flag_weapon)), str(flag_bearer["user_id"]), str(flag_weapon)))
 
+            if event.boss_tier == "mimic":
+                await self.mimic_hit(connection, broadcaster_id, user_id, credited_damage)
+                if flag_bearer_bonus_damage:
+                    await self.mimic_hit(connection, broadcaster_id, flag_bearer["user_id"], flag_bearer_bonus_damage)
+                crossed = mistletoe.milestones(row["current_hp"]) - mistletoe.milestones(before["current_hp"])
+                if crossed:
+                    await self.pay_mimic_channels(connection, event.id, crossed * 10_000)
+                if row["current_hp"] == 0:
+                    await self.settle_mimic(connection, event.id, 0)
+
             if potion_uses:
                 await connection.execute("UPDATE raid_boss_players SET potion_attacks_remaining = MAX(potion_attacks_remaining - ?, 0) WHERE broadcaster_id = ? AND user_id = ?", (potion_uses, broadcaster_id, user_id))
 
@@ -961,7 +985,13 @@ class RaidBossService:
         if checkpoint is not None and current_hp > 0:
             await self.send_announcement(broadcaster_id, HEALTH_CHECKPOINT_MESSAGES[checkpoint].format(boss_name=event.boss_name), "purple")
 
-        if current_hp == 0:
+        if event.boss_tier == "mimic" and crossed:
+            message = f"Mistletoe Mimic milestone! {current_hp:,} HP remains. Attackers earned {crossed * 10000:,} points in each channel where they fought."
+            if current_hp == 0:
+                message += " The Mimic is defeated! Finale points, global weapons and tickets have been delivered."
+            await self.announce_mimic(message)
+
+        if current_hp == 0 and event.boss_tier != "mimic":
             reward = await self.resolve(broadcaster_id, defeated=True, final_hitter_id=user_id, final_hitter_name=username)
 
             if reward > 0:
@@ -1026,11 +1056,32 @@ class RaidBossService:
 
         streams_used = int(row["streams_used"])
 
-        if event.boss_tier != "tutorial" and streams_used > event.stream_limit:
+        if event.boss_tier not in {"tutorial", "mimic"} and streams_used > event.stream_limit:
             reward = await self.resolve(broadcaster_id, defeated=False)
             return None, reward
 
         return await self.get_active_event(broadcaster_id), 0
+
+    @staticmethod
+    async def _add_weapon_copy(connection, channel, user, weapon, max_durability):
+        # Only the current copy takes wear. All other copies in the stack are pristine.
+        await connection.execute(
+            """INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability)
+               VALUES (?, ?, ?, 1, ?)
+               ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET
+                   quantity = quantity + 1,
+                   durability = CASE WHEN quantity = 0 THEN excluded.durability ELSE durability END""",
+            (channel, user, weapon, max_durability)
+        )
+
+    @staticmethod
+    async def _consume_lowest_copies(connection, channel, user, weapon, count, max_durability):
+        await connection.execute(
+            """UPDATE raid_boss_inventory
+               SET quantity = quantity - ?, durability = MAX(durability, ?)
+               WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?""",
+            (count, max_durability, channel, user, weapon)
+        )
 
     async def buy(self, broadcaster_id: str, user_id: str, username: str, item_id: str, config: RaidBossConfig, stream_id: str | None = None) -> str | None:
         item_id = self.normalize_item(item_id, config)
@@ -1138,14 +1189,8 @@ class RaidBossService:
                     prefix = "out_of_stock" if item_id == "blessing" else "ancient_out_of_stock"
                     return f"{prefix}:{existing['username']}"
             else:
-                await connection.execute(
-                    """
-                    INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability)
-                    VALUES (?, ?, ?, 1, ?)
-                    ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET quantity = quantity + 1
-                    """,
-                    (str(broadcaster_id), str(user_id), item_id, self.weapon_max_durability(item_id, config))
-                )
+                await self._add_weapon_copy(connection, str(broadcaster_id), str(user_id), item_id,
+                                            self.weapon_max_durability(item_id, config))
 
             category = "weapons" if item_id in (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES) else "buffs" if item_id in {"blessing", "ancient_pact", "flag_bearer"} else "consumables"
             await connection.execute("""
@@ -1198,8 +1243,10 @@ class RaidBossService:
             await self._ensure_player(connection, broadcaster_id, user_id, username)
             player = await connection.fetchone("SELECT equipped_weapon FROM raid_boss_players WHERE broadcaster_id = ? AND user_id = ?", (str(broadcaster_id), str(user_id)))
             await connection.execute("UPDATE viewers SET points = points - ? WHERE broadcaster_id = ? AND user_id = ?", (cost, str(broadcaster_id), str(user_id)))
-            await connection.execute("UPDATE raid_boss_inventory SET quantity = quantity - 2 WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?", (str(broadcaster_id), str(user_id), ingredient))
-            await connection.execute("INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability) VALUES (?, ?, ?, 1, ?) ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET quantity = quantity + 1", (str(broadcaster_id), str(user_id), item_id, config.weapon_durability))
+            await self._consume_lowest_copies(connection, str(broadcaster_id), str(user_id), ingredient, 2,
+                                              self.weapon_max_durability(ingredient, config))
+            await self._add_weapon_copy(connection, str(broadcaster_id), str(user_id), item_id,
+                                        self.weapon_max_durability(item_id, config))
 
             if player and player["equipped_weapon"] == ingredient and int(owned["quantity"]) == 2:
                 await connection.execute("UPDATE raid_boss_players SET equipped_weapon = ? WHERE broadcaster_id = ? AND user_id = ?", (item_id, str(broadcaster_id), str(user_id)))
@@ -1304,10 +1351,8 @@ class RaidBossService:
             if owned["equipped_weapon"] == weapon and int(owned["quantity"]) == 1:
                 return "equipped"
 
-            await connection.execute(
-                "UPDATE raid_boss_inventory SET quantity = quantity - 1 WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?",
-                (str(broadcaster_id), str(user_id), weapon)
-            )
+            await self._consume_lowest_copies(connection, str(broadcaster_id), str(user_id), weapon, 1,
+                                              self.weapon_max_durability(weapon, config))
             await self._add_points(connection, broadcaster_id, user_id, username, sale_value)
             balance = await connection.fetchone(
                 "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
@@ -1339,11 +1384,11 @@ class RaidBossService:
         }
         return weapons, equipped, equipped_durability, potions
 
-    async def repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> str:
+    async def repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> int | str:
         async with self._shared_inventory_lock:
             return await self._repair(broadcaster_id, user_id, weapon, config)
 
-    async def _repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> str:
+    async def _repair(self, broadcaster_id: str, user_id: str, weapon: str, config: RaidBossConfig) -> int | str:
         weapon = self.normalize_item(weapon, config)
 
         if weapon not in WEAPON_TYPES:
@@ -1359,10 +1404,14 @@ class RaidBossService:
                 return "not_owned"
 
             max_durability = self.weapon_max_durability(weapon, config)
-            repair_cost = self.weapon_repair_cost(weapon, config)
+            durability = max(0, int(owned["durability"]))
 
-            if int(owned["durability"]) >= max_durability:
+            if durability >= max_durability:
                 return "full"
+
+            missing = max_durability - durability
+            full_cost = self.weapon_repair_cost(weapon, config)
+            repair_cost = (full_cost * missing + max_durability - 1) // max_durability
 
             balance = await connection.fetchone(
                 "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
@@ -1383,7 +1432,7 @@ class RaidBossService:
 
             await self._record_community_progress(connection, broadcaster_id, user_id, "repairs")
 
-        return "repaired"
+        return repair_cost
 
     async def get_dashboard_metrics(self, broadcaster_id: str) -> dict[str, object] | None:
         query = """
@@ -1554,20 +1603,22 @@ class RaidBossService:
             "items": tuple(str(item["item_id"]) for item in items)
         }
 
-    async def resolve(self, broadcaster_id: str, defeated: bool, final_hitter_id: str | None = None, final_hitter_name: str | None = None) -> int:
+    async def resolve(self, broadcaster_id: str, defeated: bool, final_hitter_id: str | None = None, final_hitter_name: str | None = None, *, takeover: bool = False) -> int:
         event = await self.get_active_event(broadcaster_id)
 
         if event is None:
             return 0
 
-        damage_dealt = event.max_hp - event.current_hp
+        if event.boss_tier == "mimic":
+            return 0
+        damage_dealt = event.max_hp if takeover else event.max_hp - event.current_hp
         payout_pool = round(event.reward_pool * damage_dealt / event.max_hp)
         payout_pool = minimum_main_boss_pool(event.boss_tier, defeated, damage_dealt, event.max_hp, payout_pool)
         status = "defeated" if defeated else "failed"
 
         async with self.db.acquire() as connection:
             async with immediate_transaction(connection):
-                difficulty = await load_difficulty(connection, broadcaster_id) if event.boss_tier == "mini" else None
+                difficulty = await load_difficulty(connection, broadcaster_id) if event.boss_tier == "mini" and not takeover else None
                 resolution = await connection.fetchone(
                     """
                     UPDATE raid_boss_events
@@ -1724,16 +1775,8 @@ class RaidBossService:
                 await self._ensure_player(connection, broadcaster_id, recipient_id, recipient_name)
 
                 if item_id in BASIC_WEAPON_TYPES:
-                    await connection.execute(
-                        """
-                        INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability)
-                        VALUES (?, ?, ?, 1, ?)
-                        ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET
-                            quantity = quantity + 1,
-                            durability = MAX(durability, excluded.durability)
-                        """,
-                        (self.inventory_scope(broadcaster_id, item_id), recipient_id, item_id, self.weapon_max_durability(item_id, config))
-                    )
+                    await self._add_weapon_copy(connection, self.inventory_scope(broadcaster_id, item_id),
+                                                recipient_id, item_id, self.weapon_max_durability(item_id, config))
                 else:
                     await connection.execute(
                         """

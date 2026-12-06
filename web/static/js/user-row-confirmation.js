@@ -14,7 +14,7 @@
         if (focus && button.isConnected) button.focus({preventScroll: true});
     }
     function open(button) {
-        const row = button.closest('.user-list-row');
+        const row = button.closest('.user-list-row, .queue-list-item');
         if (!row) return;
         let wrapper = button.closest('.user-row-remove-action');
         if (!wrapper) {

@@ -95,10 +95,15 @@ jobs:
             exit 0
           fi
 
+          notes_args=(--generate-notes)
+          if [[ -s "docs/releases/$tag.md" ]]; then
+            notes_args+=(--notes-file "docs/releases/$tag.md")
+          fi
+
           gh release create "$tag" \
             --target "$GITHUB_SHA" \
             --title "RatsBoomBot ${tag}" \
-            --generate-notes
+            "${notes_args[@]}"
 
   deploy-production:
     name: Deploy production

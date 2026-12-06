@@ -36,7 +36,7 @@ test('timestamps reserve a compact gutter only when present, not space for the h
     const styles = fs.readFileSync('web/static/css/style.css', 'utf8');
     const content = styles.split('.live-chat-message-content {')[1].split('}')[0];
     assert.ok(!content.includes('padding-right'));
-    assert.match(styles, /\.live-chat-message-content:has\(> \.live-chat-time\) \{ padding-right: 48px;/);
+    assert.match(styles, /\.live-chat-message-content:has\(> \.live-chat-time\) \{ padding-inline-end: 54px;/);
 });
 const source = fs.readFileSync('web/static/js/live-chat-feed.js', 'utf8');
 
@@ -58,7 +58,8 @@ class Element {
     set textContent(value) { this._text = String(value); this.children = []; }
     get textContent() { return (this._text || '') + this.children.map(child => child.textContent || '').join(''); }
     get scrollHeight() { return this.children.length * 20; }
-    appendChild(child) { child.parentNode = this; this.children.push(child); }
+    appendChild(child) { child.remove(); child.parentNode = this; this.children.push(child); }
+    insertBefore(child, next) { child.parentNode = this; this.children.splice(this.children.indexOf(next), 0, child); }
     append(...children) { children.forEach(child => this.appendChild(child)); }
     prepend(child) { child.parentNode = this; this.children.unshift(child); }
     remove() {
@@ -84,7 +85,7 @@ class Element {
     querySelector(selector) { return this.querySelectorAll(selector)[0]; }
 }
 
-function setup(debug = false) {
+function setup(debug = false, combined = false, storage = new Map(), channelId = 'first-channel') {
     const frames = new Map(), observers = []; let nextFrame = 0;
     const documentHandlers = {};
     class ResizeObserver {
@@ -92,21 +93,91 @@ function setup(debug = false) {
         observe(row) { this.observed.push(row); }
         disconnect() { this.disconnected = true; }
     }
-    const window = {ResizeObserver,
+    const shell = new Element(), element = new Element(); shell.appendChild(element);
+    if (combined) {
+        element.classList.add('dashboard-chat-feed');
+        element.dataset.channelId = channelId;
+    }
+    let stream;
+    class EventSource extends EventTarget { constructor() { super(); stream = this; } }
+    const window = {ResizeObserver, addEventListener() {},
+        localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
         requestAnimationFrame(callback) { frames.set(++nextFrame, callback); return nextFrame; },
         cancelAnimationFrame(id) { frames.delete(id); }};
     if (debug) window.dashboardChatDebug = {};
-    vm.runInNewContext(source, {window, ResizeObserver, URL,
-        document: {querySelectorAll: () => [], createElement: tag => new Element(tag), createTextNode: text => Object.assign(new Element('#text'), {textContent: text}),
+    vm.runInNewContext(source, {window, ResizeObserver, URL, EventSource,
+        document: {querySelectorAll: () => combined ? [element] : [], createElement: tag => new Element(tag), createTextNode: text => Object.assign(new Element('#text'), {textContent: text}),
             addEventListener: (type, handler) => { documentHandlers[type] = handler; },
             removeEventListener: type => { delete documentHandlers[type]; }}});
-    const shell = new Element(), element = new Element(); shell.appendChild(element);
-    const feed = window.createTwitchPreviewFeed(element);
-    return {feed, element, shell, frames, observers, documentHandlers,
+    const feed = combined ? null : window.createTwitchPreviewFeed(element);
+    return {feed, element, shell, frames, observers, documentHandlers, stream, renderCommandRow: window.renderDashboardCommandRow,
+        receiveCombined(message) { stream.onmessage({data: JSON.stringify(message)}); },
         receive(id) { feed.receive({type: 'message', message: {id: String(id), user_id: 'user',
             platform: 'twitch', kind: 'message', username: 'chatter', message: 'hello'}}); },
         flush() { const pending = [...frames.values()]; frames.clear(); pending.forEach(callback => callback()); }};
 }
+
+test('local clear removes both platforms and skips old history on reconnect while keeping live messages', () => {
+    const storage = new Map();
+    const app = setup(false, true, storage);
+    const before = {timestamp: '2000-01-02T12:00:00Z', kind: 'chat', username: 'viewer', message: 'Old message'};
+    app.receiveCombined({...before, platform: 'twitch', id: 'twitch:old'});
+    app.receiveCombined({...before, platform: 'youtube', id: 'youtube:old'});
+    app.stream.dispatchEvent(new Event('history-complete'));
+    app.documentHandlers['dashboard-chat-clear-local']();
+    assert.equal(app.element.querySelectorAll('.live-chat-message').length, 0);
+    app.stream.dispatchEvent(new Event('open'));
+    app.receiveCombined({...before, platform: 'twitch', id: 'twitch:older-history'});
+    app.receiveCombined({...before, platform: 'youtube', id: 'youtube:old'});
+    assert.equal(app.element.querySelectorAll('.live-chat-message').length, 0);
+    app.stream.dispatchEvent(new Event('history-complete'));
+    app.receiveCombined({...before, platform: 'twitch', id: 'twitch:live', message: 'Live message'});
+    assert.equal(app.element.querySelector('.live-chat-text').textContent, 'Live message');
+
+    const reloaded = setup(false, true, storage);
+    reloaded.receiveCombined({...before, platform: 'twitch', id: 'twitch:old'});
+    const after = new Date(Number([...storage.values()][0]) + 1).toISOString();
+    reloaded.receiveCombined({...before, timestamp: after, platform: 'youtube', id: 'youtube:new', message: 'After clear'});
+    assert.deepEqual(reloaded.element.querySelectorAll('.live-chat-text').map(row => row.textContent), ['After clear']);
+    const otherChannel = setup(false, true, storage, 'other-channel');
+    otherChannel.receiveCombined({...before, platform: 'twitch', id: 'twitch:old'});
+    assert.equal(otherChannel.element.querySelector('.live-chat-text').textContent, 'Old message');
+});
+
+test('Combined Chat merges a custom reward and its Twitch chat message in either order', () => {
+    const chat = {id: 'twitch:message', platform: 'twitch', kind: 'chat', user_id: 'viewer', username: 'viewer',
+        display_name: 'Real viewer', reward_id: 'hydrate', is_redeem: true, message: 'hello', timestamp: '2026-01-02T12:00:00Z'};
+    const notice = {...chat, id: 'twitch:redeem:reward', display_name: 'viewer', notice_type: 'redemption',
+        notice_label: 'Redeem', notice: 'Redeemed Hydrate · 1,000 points'};
+    for (const messages of [[chat, notice], [notice, chat]]) {
+        const app = setup(false, true);
+        messages.forEach(message => app.receiveCombined(message));
+        app.receiveCombined(notice);
+        const [row, ...others] = app.element.querySelectorAll('.live-chat-message');
+        assert.equal(others.length, 0);
+        assert.equal(row.dataset.messageId, chat.id);
+        assert.equal(row.querySelector('.live-chat-name').textContent, 'Real viewer (viewer)');
+        assert.equal(row.querySelector('.live-chat-text').textContent, 'hello');
+        assert.equal(row.querySelector('.live-chat-notice-text').textContent, notice.notice);
+        assert.equal(row.classList.contains('is-bot'), false);
+    }
+    const app = setup(false, true);
+    app.receiveCombined({...chat, reward_id: 'different-reward'});
+    app.receiveCombined({...chat, id: 'twitch:older', timestamp: '2026-01-02T11:59:00Z'});
+    app.receiveCombined(notice);
+    assert.equal(app.element.querySelectorAll('.live-chat-message').length, 3);
+});
+
+test('All activity uses the chat renderer for command rows', () => {
+    const {renderCommandRow} = setup();
+    const row = renderCommandRow({id: 'command', platform: 'twitch', kind: 'command', username: 'viewer',
+        display_name: 'Viewer', message: '!points', color: '#aabbcc', timestamp: '2026-01-02T12:00:00Z'});
+    assert.equal(row.classList.contains('kind-command'), true);
+    assert.equal(row.querySelector('.live-chat-platform').textContent, 'TW');
+    assert.equal(row.querySelector('.live-chat-name').dataset.chatNameColor, '#aabbcc');
+    assert.equal(row.querySelector('.live-chat-text').textContent, '!points');
+    assert.ok(row.querySelector('.live-chat-time'));
+});
 
 test('chat links open safely and preserve surrounding punctuation and balanced URL parentheses', () => {
     const app = setup();
@@ -363,22 +434,24 @@ test('pinned-message polling never overlaps requests and releases its guard afte
     assert.equal(feed.refreshingPinned, false);
 });
 
+const refreshFiltersScript = `(() => {${source.match(/    function rowAllowed\(feed, row\) \{[\s\S]*?\n    \}/)[0]}
+${source.match(/const refreshFilters = \(\) => \{[\s\S]*?\n        \};/)[0]}
+refreshFilters();})()`;
+
 test('filtering queries rows and viewport once while retaining filtering and follow behavior', () => {
-    const callback = source.match(/const refreshFilters = \(\) => \{([\s\S]*?)\n        \};/)[1];
     const rows = ['allowed', 'blocked'].map(user => ({hidden: false,
         dataset: {chatUser: user, chatType: 'messages'}, getBoundingClientRect: () => ({top: 10, bottom: 30})}));
     let queries = 0, measurements = 0, scrolls = 0;
     const element = {querySelectorAll() { queries++; return rows; },
         getBoundingClientRect() { measurements++; return {top: 0}; }};
     const feed = {followNewest: true, filters: {allows: category => category.user === 'allowed'}};
-    vm.runInNewContext(`(() => {${callback}\n})()`, {element, feed,
+    vm.runInNewContext(refreshFiltersScript, {element, feed,
         scrollToNewest: () => { scrolls++; }, updateJumpButton() {}});
     assert.equal(queries, 1); assert.equal(measurements, 0); assert.equal(scrolls, 1);
     assert.equal(rows[0].hidden, false); assert.equal(rows[1].hidden, true);
 });
 
 test('filtering preserves the visible anchor when not following new messages', () => {
-    const callback = source.match(/const refreshFilters = \(\) => \{([\s\S]*?)\n        \};/)[1];
     const before = {hidden: false, dataset: {chatUser: 'blocked', chatType: 'messages'},
         getBoundingClientRect: () => ({top: -20, bottom: -1})};
     const anchor = {hidden: false, dataset: {chatUser: 'allowed', chatType: 'messages'},
@@ -387,7 +460,7 @@ test('filtering preserves the visible anchor when not following new messages', (
     const element = {scrollTop: 100, querySelectorAll: () => [before, anchor],
         getBoundingClientRect() { measurements++; return {top: 0}; }};
     const feed = {followNewest: false, filters: {allows: category => category.user === 'allowed'}};
-    vm.runInNewContext(`(() => {${callback}})()`, {element, feed,
+    vm.runInNewContext(refreshFiltersScript, {element, feed,
         scrollToNewest() { throw new Error('Must preserve scrolled position'); }, updateJumpButton() {}});
     assert.equal(measurements, 1);
     assert.equal(element.scrollTop, 70);
@@ -396,21 +469,24 @@ test('filtering preserves the visible anchor when not following new messages', (
 });
 
 test('dashboard notices render as private bot messages without sending to Twitch', () => {
-    const app = setup();
-    const handler = source.match(/const onNotice = event => renderMessage\(feed, \{[\s\S]*?\n            \}\);/)[0];
-    vm.runInNewContext(`${handler}\nonNotice({detail: {message: '@streamer, viewer queue commands are disabled.'}});`, {
-        feed: {}, localErrorSequence: 0,
-        renderMessage: (_feed, message) => {
-            assert.equal(message.local_only, true);
-            assert.equal(message.is_bot, true);
-            app.feed.receive({type: 'message', message});
-        },
-    });
+    const app = setup(false, true);
+    app.documentHandlers['dashboard-chat-notice']({detail: {message: '@streamer, viewer queue commands are disabled.'}});
     const row = app.element.children.at(-1);
     assert.equal(row.querySelector('.live-chat-text').textContent, '@streamer, viewer queue commands are disabled.');
     assert.match(row.querySelector('.live-chat-name').textContent, /Only you/);
     assert.equal(row.classList.contains('is-bot'), true);
     assert.equal(row.querySelector('.live-chat-message-actions'), undefined);
+});
+
+test('a dashboard chat notice renders a private link to the outgoing raid message setting', () => {
+    const app = setup(false, true);
+    const detail = {message: 'Add a custom outgoing raid message in Settings.',
+        action: {label: 'Settings', url: '/channel/settings?section=events#setting-raid_messages-outgoing'}};
+    app.stream.dispatchEvent(new MessageEvent('dashboard-chat-notice', {data: JSON.stringify(detail)}));
+    const row = app.element.children.at(-1);
+    assert.match(row.querySelector('.live-chat-name').textContent, /Dashboard only/);
+    assert.equal(row.querySelector('.live-chat-text').textContent, detail.message);
+    assert.equal(row.querySelector('.live-chat-link').href, detail.action.url);
 });
 
 test('private notices link only Settings without changing their text', () => {
@@ -446,39 +522,41 @@ test('private send failures are bot messages for the affected platform and obey 
     vm.runInContext(`${handler}\nonSendError({detail:{platform:'twitch',message:'Failed'}}); onSendError({detail:{platform:'youtube',message:'Failed'}});`, context);
     assert.deepEqual(rows.map(row => row.dataset.chatUser), ['bots', 'youtube_bots']);
     assert.ok(rows.every(row => row.dataset.chatType === 'messages'));
-    const callback = source.match(/const refreshFilters = \(\) => \{([\s\S]*?)\n        \};/)[1];
     const allowed = new Set(['bots']);
     context.feed = {followNewest: true, filters: {allows: category => allowed.has(category.user)}};
     context.element = {querySelectorAll: () => rows, getBoundingClientRect: () => ({top: 0})};
     context.scrollToNewest = context.updateJumpButton = () => {};
-    vm.runInContext(`(() => {${callback}})()`, context);
+    vm.runInContext(refreshFiltersScript, context);
     assert.deepEqual(rows.map(row => row.hidden), [false, true]);
     allowed.delete('bots'); allowed.add('youtube_bots');
-    vm.runInContext(`(() => {${callback}})()`, context);
+    vm.runInContext(refreshFiltersScript, context);
     assert.deepEqual(rows.map(row => row.hidden), [true, false]);
 });
 
 test('gigantified preference resizes existing emotes without hiding their messages', () => {
-    const callback = source.match(/const refreshFilters = \(\) => \{([\s\S]*?)\n        \};/)[1];
-    let large = false, applied;
+    let large = false, applied, emoteQueries = 0;
     const emote = {classList: {toggle: (name, enabled) => { applied = enabled; }}};
-    const row = {hidden: false, dataset: {chatUser: 'non_subs', chatType: 'messages'}, querySelectorAll: () => [emote]};
-    const context = {element: {querySelectorAll: () => [row], getBoundingClientRect: () => ({top: 0})},
+    const row = {hidden: false, dataset: {chatUser: 'non_subs', chatType: 'messages', chatGigantified: 'true'},
+        querySelectorAll() { emoteQueries++; return [emote]; }};
+    const regularRow = {hidden: false, dataset: {chatUser: 'non_subs', chatType: 'messages'},
+        querySelectorAll() { assert.fail('Regular messages have no gigantified emotes to resize'); }};
+    const context = {element: {querySelectorAll: () => [row, regularRow], getBoundingClientRect: () => ({top: 0})},
         feed: {followNewest: true, filters: {allows: () => true, gigantified: () => large}}, scrollToNewest() {}, updateJumpButton() {}};
-    vm.runInNewContext(`(() => {${callback}})()`, context);
+    vm.runInNewContext(refreshFiltersScript, context);
     assert.equal(applied, false); assert.equal(row.hidden, false);
     large = true;
-    vm.runInNewContext(`(() => {${callback}})()`, context);
+    vm.runInNewContext(refreshFiltersScript, context);
     assert.equal(applied, true); assert.equal(row.hidden, false);
+    vm.runInNewContext(refreshFiltersScript, context);
+    assert.equal(emoteQueries, 2);
 });
 
 test('local display previews remain visible when chat filters exclude their category', () => {
-    const callback = source.match(/const refreshFilters = \(\) => \{([\s\S]*?)\n        \};/)[1];
     const rows = [
         {hidden: false, dataset: {localPreview: 'true', chatUser: 'bots', chatType: 'redeems'}},
         {hidden: false, dataset: {chatUser: 'bots', chatType: 'redeems'}},
     ];
-    vm.runInNewContext(`(() => {${callback}})()`, {
+    vm.runInNewContext(refreshFiltersScript, {
         element: {querySelectorAll: () => rows, getBoundingClientRect: () => ({top: 0})},
         feed: {followNewest: true, filters: {allows: () => false}}, scrollToNewest() {}, updateJumpButton() {},
     });

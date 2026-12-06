@@ -1,7 +1,7 @@
 (() => {
     'use strict';
-    const localLists = {raidFavorites: 'raid-favorites', raidBlacklist: 'raid-blacklist'};
-    const serverLists = ['automaticShoutouts', 'incomingRaidBlacklist', 'queueBlacklist'];
+    const localLists = {raidBlacklist: 'raid-blacklist'};
+    const serverLists = ['raidFavorites', 'automaticShoutouts', 'incomingRaidBlacklist', 'queueBlacklist'];
     const labels = {raidFavorites: 'Raid favorites', raidBlacklist: 'Raid browser blacklist', automaticShoutouts: 'Automatic shoutouts',
         incomingRaidBlacklist: 'Incoming raid blacklist', queueBlacklist: 'Queue blacklist'};
     const status = message => console.info(`[User lists] ${message}`);
@@ -19,7 +19,7 @@
         return result;
     }
     function normalize(name, users) {
-        const ids = name in localLists, maximum = name === 'queueBlacklist' ? 1000 : 100;
+        const ids = name === 'raidFavorites' || name in localLists, maximum = name === 'queueBlacklist' ? 1000 : 100;
         if (!Array.isArray(users) || users.length > maximum || users.some(user => typeof user !== 'string' || !(ids ? /^\d{1,25}$/ : /^[a-zA-Z0-9_]{1,25}$/).test(user))) {
             throw new Error(`${name} must contain up to ${maximum} valid Twitch ${ids ? 'IDs' : 'usernames'}.`);
         }
@@ -27,12 +27,17 @@
     }
     function storageKey(name, channelId) { return `ratsboombot:${localLists[name]}:${channelId}`; }
     function readLocal(name, channelId) { return normalize(name, JSON.parse(localStorage.getItem(storageKey(name, channelId)) || '[]')); }
+    function raidFavorites(channelId) {
+        return window.createRaidFavorites(channelId, document.querySelector('.sidebar-logout [name=csrf_token]')?.value || '');
+    }
     window.ratsLists = Object.freeze({
         async export() {
             try {
                 status('Export: fetching saved lists…');
                 const result = await request();
-                status('Export: reading raid favorites and blacklist from this browser…');
+                const migrated = await raidFavorites(result.channelId).migrate();
+                if (migrated) result.lists.raidFavorites = migrated;
+                status('Export: reading raid blacklist from this browser…');
                 for (const name of Object.keys(localLists)) result.lists[name] = readLocal(name, result.channelId);
                 reportCounts(Object.fromEntries(Object.entries(result.lists).map(([name, users]) => [name, users.length])));
                 status('Export data ready.');
@@ -56,6 +61,11 @@
                 status('Import: checking the destination channel and existing lists…');
                 const current = await request();
                 if (data.channelId !== current.channelId) throw new Error('This export belongs to a different Twitch channel.');
+                const favorites = names.includes('raidFavorites') ? raidFavorites(current.channelId) : null;
+                if (favorites) {
+                    const migrated = await favorites.migrate();
+                    if (migrated) current.lists.raidFavorites = migrated;
+                }
                 const updates = {};
                 for (const name of names) {
                     const existing = replace ? [] : name in localLists ? readLocal(name, current.channelId) : current.lists[name];
@@ -63,8 +73,9 @@
                 }
                 const server = Object.fromEntries(names.filter(name => serverLists.includes(name)).map(name => [name, incoming[name]]));
                 if (Object.keys(server).length) {
-                    status('Import: saving shoutout and blacklist settings on the server…');
+                    status('Import: saving channel lists on the server…');
                     await request('POST', {version: 1, channelId: current.channelId, lists: server, replace});
+                    favorites?.notifyImport();
                     status('Import: server settings saved.');
                 }
                 if (names.some(name => name in localLists)) status('Import: saving raid lists in this browser…');

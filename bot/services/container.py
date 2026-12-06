@@ -143,6 +143,7 @@ class ServiceContainer:
 
             LOGGER.info("[Services] %s started.", name)
 
+        self.raid_bosses.start_holiday_clock()
         self._start_command_cleanup()
         LOGGER.info("[Services] Background services started.")
 

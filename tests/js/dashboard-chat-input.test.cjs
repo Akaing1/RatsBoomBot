@@ -123,16 +123,27 @@ test('picker groups matches once while preserving alphabetical items and group o
 
 
 function localCommands(unavailable = false) {
-    const clicked = [], warnings = [];
-    const context = {document: {querySelector: selector => unavailable ? null : {disabled: false, click() { clicked.push(selector); }}},
+    const clicked = [], warnings = [], events = [];
+    const context = {Event, document: {dispatchEvent: event => events.push(event.type),
+            querySelector: selector => unavailable ? null : {disabled: false, click() { clicked.push(selector); }}},
         emotePicker: {hidden: false}, emoteToggle: {setAttribute() {}}, showStatus: message => warnings.push(message)};
     const declarations = source.slice(source.indexOf('    const overlayCommands = ['), source.indexOf('    function showStatus('));
     vm.createContext(context);
     vm.runInContext(declarations + '\nthis.commands = twitchCommands;', context);
     const handler = source.slice(source.indexOf('        handleLocal(message) {'), source.indexOf('        async send(outgoingMessage, signal) {')).trim().replace(/,$/, '');
     const handle = vm.runInContext(`({${handler}}).handleLocal`, context);
-    return {handle, clicked, warnings, commands: context.commands, context};
+    return {handle, clicked, warnings, events, commands: context.commands, context};
 }
+
+test('/clearchat is suggested and handled locally without intercepting /clear', () => {
+    const app = localCommands(true);
+    assert.ok(app.commands.some(item => item.value === '/clearchat'));
+    assert.equal(app.handle('/ClearChat'), true);
+    assert.equal(app.handle('/clearchat extra'), true);
+    assert.equal(app.handle('/clear'), false);
+    assert.deepEqual(app.events, ['dashboard-chat-clear-local']);
+    assert.deepEqual(app.warnings, ['Dashboard chat cleared.', 'Use /clearchat without arguments.']);
+});
 
 test('dashboard slash commands open the matching overlays and appear in autocomplete', () => {
     const app = localCommands();

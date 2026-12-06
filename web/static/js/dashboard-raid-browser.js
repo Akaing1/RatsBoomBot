@@ -633,6 +633,7 @@
     const seen = new Set();
     const knownLiveChannels = new Set();
     const favoriteKey = `ratsboombot:raid-favorites:${dialog.dataset.channelId}`;
+    const favoriteSync = window.createRaidFavorites?.(dialog.dataset.channelId, dialog.dataset.csrfToken);
     const blacklistKey = `ratsboombot:raid-blacklist:${dialog.dataset.channelId}`;
     let blacklist = new Set();
     try {
@@ -773,11 +774,14 @@
         scheduleRender();
     });
     applySize();
-    function saveLists() {
+    function saveLists({favoritesChanged, blacklistChanged}) {
         try {
-            window.localStorage.setItem(favoriteKey, JSON.stringify([...favorites]));
-            window.localStorage.setItem(blacklistKey, JSON.stringify([...blacklist]));
+            if (favoritesChanged && !favoriteSync) window.localStorage.setItem(favoriteKey, JSON.stringify([...favorites]));
+            if (blacklistChanged) window.localStorage.setItem(blacklistKey, JSON.stringify([...blacklist]));
         } catch (_) { showStatus("Lists updated for this visit, but browser storage could not save them.", true); }
+        updateFavoriteTab();
+    }
+    function updateFavoriteTab() {
         const hasLiveFavorite = [...favorites].some(id => knownLiveChannels.has(id) && !blacklist.has(id));
         collectionButtons.forEach(button => {
             if (button.dataset.raidBrowserTab === "favorites") button.hidden = !hasLiveFavorite;
@@ -787,15 +791,49 @@
         }
         syncCollectionSelect();
     }
-    function blacklistChannel(id) {
-        if (favorites.has(id) && !window.confirm(`Stop recommending ${channelLabel(id)} and remove them from favorites?`)) return false;
-        if (!blacklist.has(id) && blacklist.size >= 100) {
+    function setFavorite(id, saved) {
+        if (!favoriteSync) {
+            if (saved) favorites.add(id);
+            else favorites.delete(id);
+            return null;
+        }
+        return favoriteSync.set(id, saved).then(ids => {
+            favorites = new Set(ids);
+            return true;
+        }).catch(error => {
+            showStatus(error.message, true);
+            return false;
+        });
+    }
+    async function refreshFavorites(reload = true) {
+        if (!favoriteSync) return;
+        try {
+            const saved = await favoriteSync.refresh(error => {
+                if (dialog.open) showStatus(error.message, true);
+            });
+            if (saved.length === favorites.size && saved.every(id => favorites.has(id))) return;
+            favorites = new Set(saved);
+            updateFavoriteTab();
+            if (manager?.open) renderManager();
+            if (reload && dialog.open) load();
+            refreshPreviewFavorite();
+        } catch (error) { if (dialog.open) showStatus(error.message, true); }
+    }
+    favoriteSync?.subscribe(() => refreshFavorites());
+    window.addEventListener("focus", () => { if (dialog.open) refreshFavorites(); });
+    async function blacklistChannel(id) {
+        const favoritesChanged = favorites.has(id);
+        const blacklistChanged = !blacklist.has(id);
+        if (favoritesChanged && !window.confirm(`Stop recommending ${channelLabel(id)} and remove them from favorites?`)) return false;
+        if (blacklistChanged && blacklist.size >= 100) {
             showStatus("You can block up to 100 recommended channels.", true); return false;
         }
-        favorites.delete(id); blacklist.add(id);
+        const saving = favoritesChanged && setFavorite(id, false);
+        if (saving && !await saving) return false;
+        blacklist.add(id);
         const index = channels.findIndex(channel => channel.id === id);
         if (index !== -1) channels.splice(index, 1);
-        saveLists();
+        saveLists({favoritesChanged, blacklistChanged});
         if (channelPreview?.open && previewSource?.channel.id === id) channelPreview.close();
         results.scrollTop = Math.min(results.scrollTop, Math.max(0, totalHeight - rowStride - results.clientHeight));
         renderWindow();
@@ -850,9 +888,15 @@
                 button.type = "button"; button.className = "button secondary"; button.textContent = label;
                 button.setAttribute("aria-label", `${label}: ${channelLabel(id)}`);
                 button.dataset.userRowRemove = "";
-                button.addEventListener("click", () => {
-                    list.delete(id); saveLists(); renderManager();
-                    if (dialog.open && list !== favorites) load();
+                button.addEventListener("click", async () => {
+                    const favoriteList = selector === "[data-raid-favorite-list]";
+                    if (favoriteList) {
+                        const saving = setFavorite(id, false);
+                        if (saving && !await saving) return;
+                    } else list.delete(id);
+                    saveLists({favoritesChanged: favoriteList, blacklistChanged: !favoriteList});
+                    renderManager(); refreshPreviewFavorite();
+                    if (dialog.open && (!favoriteList || favoriteSync)) load();
                 });
                 row.append(avatar, name, button); container.append(row);
             }
@@ -1095,18 +1139,16 @@
             pin.title = pinned ? "Unfavorite" : "Favorite";
         }
         refreshPin();
-        pin.addEventListener("click", () => {
-            if (favorites.has(channel.id)) {
-                if (!confirmUnfavorite(channel.id)) return;
-                favorites.delete(channel.id);
-            }
-            else {
-                if (favorites.size >= 100) { showStatus("You can pin up to 100 favorite channels.", true); return; }
-                favorites.add(channel.id);
-                blacklist.delete(channel.id);
-            }
+        pin.addEventListener("click", async () => {
+            const saved = !favorites.has(channel.id);
+            if (!saved && !confirmUnfavorite(channel.id)) return;
+            if (saved && favorites.size >= 100) { showStatus("You can pin up to 100 favorite channels.", true); return; }
+            const saving = setFavorite(channel.id, saved);
+            if (saving && !await saving) return;
+            const blacklistChanged = saved && blacklist.delete(channel.id);
             refreshPin();
-            saveLists();
+            refreshPreviewFavorite();
+            saveLists({favoritesChanged: true, blacklistChanged});
         });
         const more = document.createElement("button");
         more.type = "button"; more.className = "raid-browser-more"; more.textContent = "⋮";
@@ -1128,8 +1170,8 @@
             menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, (window.innerHeight || 768) - 60))}px`;
             more.setAttribute("aria-expanded", "true"); block.focus({preventScroll: true});
         });
-        block.addEventListener("click", () => {
-            if (blacklistChannel(channel.id)) closeMenu();
+        block.addEventListener("click", async () => {
+            if (await blacklistChannel(channel.id)) closeMenu();
         });
         menu.append(block);
         const preview = document.createElement("button");
@@ -1581,7 +1623,8 @@
         document.documentElement.classList.add("raid-browser-open");
         if (!mobileLayout()) input.focus();
         renderTags();
-        load();
+        if (favoriteSync) refreshFavorites(false).then(() => { if (dialog.open) load(); });
+        else load();
     }
     opener.addEventListener("click", () => {
         if (window.location.hash !== raidBrowserHash) window.history.pushState(null, "", raidBrowserHash);

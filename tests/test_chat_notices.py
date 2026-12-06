@@ -168,9 +168,10 @@ async def test_redemption_listener_publishes_unmanaged_rewards_without_public_re
         redeems=SimpleNamespace(record_activity=AsyncMock(), handle_redemption=AsyncMock(return_value=SimpleNamespace(handled=False))))
     events = RedeemEvents(SimpleNamespace(services=services))
     payload = SimpleNamespace(id="r1", broadcaster=SimpleNamespace(id="1", name="channel"),
-        user=SimpleNamespace(id="2", name="viewer"), reward=SimpleNamespace(title="Hydrate", cost=100), user_input="")
+        user=SimpleNamespace(id="2", name="viewer"), reward=SimpleNamespace(id="hydrate", title="Hydrate", cost=100), user_input="")
     await events.event_custom_redemption_add(payload)
     assert service.history("1")[0]["notice"] == "Redeemed Hydrate · 100 points"
+    assert service.history("1")[0]["reward_id"] == "hydrate"
     services.redeems.record_activity.assert_awaited_once()
 
 

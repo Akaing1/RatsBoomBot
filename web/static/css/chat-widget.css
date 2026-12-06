@@ -3,7 +3,7 @@ html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background:
 .chat-widget-body { color: var(--text); display: flex; flex-direction: column; }
 .chat-widget-body [hidden] { display: none !important; }
 .chat-widget-body .live-chat-feed-shell { width: 100%; flex: 1; min-height: 0; }
-.widget-chat-feed { width: 100%; height: 100%; gap: 4px; padding: 12px; overflow-y: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #8b5cf6 transparent; }
+.widget-chat-feed { width: 100%; height: 100%; padding: 12px; overflow-y: auto; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #8b5cf6 transparent; }
 .widget-chat-feed::before { content: ""; margin-top: auto; }
 .widget-chat-feed::-webkit-scrollbar { width: 8px; }
 .widget-chat-feed::-webkit-scrollbar-track { background: transparent; }

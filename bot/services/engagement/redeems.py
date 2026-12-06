@@ -332,13 +332,16 @@ class RedeemService:
             if row["reward_title"].strip().lower() not in excluded_titles
         ]
 
-        icons = await self.reward_icons(broadcaster_id) if checkins or redemptions else {}
+        checkin_titles = {
+            kind: getattr(config, f"{kind}_title", "").strip().casefold()
+            for kind in {entry["type"] for entry in checkins}
+        } if config else {}
+        icons = await self.reward_icons(broadcaster_id) if redemptions or any(checkin_titles.values()) else {}
         for entry in redemptions:
             if url := icons.get(entry['reward_title'].strip().casefold()):
                 entry['reward_icon_url'] = url
         for entry in checkins:
-            title = getattr(config, f"{entry['type']}_title", '') if config else ''
-            if url := icons.get(title.strip().casefold()):
+            if url := icons.get(checkin_titles.get(entry["type"], "")):
                 entry['reward_icon_url'] = url
 
         return {
