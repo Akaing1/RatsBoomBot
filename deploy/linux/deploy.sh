@@ -33,7 +33,11 @@ wait_for_health() {
 
 echo "[Deploy] Starting RatsBoomBot deployment."
 
+# This script and its helper come from the workflow checkout.
+SCHEMA_HELPER="$(cd "$(dirname "$0")" && pwd)/rollback_schema.py"
 cd "$APP_DIR"
+ROLLBACK_MANIFEST="$(mktemp)"
+trap 'rm -f "$ROLLBACK_MANIFEST"' EXIT
 
 PREVIOUS_COMMIT="$(git rev-parse HEAD)"
 PREVIOUS_DEPLOYMENT_STAMP=""
@@ -52,6 +56,7 @@ if [ -f "$DATABASE_PATH" ]; then
     sqlite3 "$DATABASE_PATH" ".backup '$BACKUP_DIR/tokens-$TIMESTAMP.db'"
     echo "[Deploy] Database backup created: tokens-$TIMESTAMP.db"
 
+    "$VENV_DIR/bin/python" "$SCHEMA_HELPER" snapshot "$DATABASE_PATH" "$ROLLBACK_MANIFEST"
     echo "[Deploy] Pruning old database backups."
 
     find "$BACKUP_DIR" \
@@ -100,15 +105,40 @@ echo "[Deploy] Application version: v$APP_VERSION"
 echo "[Deploy] Deployment stamp: $DEPLOYMENT_STAMP"
 
 echo "[Deploy] Restarting systemd service."
-sudo systemctl restart "$SERVICE_NAME"
-
-echo "[Deploy] Waiting up to 180 seconds for production health."
-if wait_for_health; then
+STARTED_AT="$(date +%s)"
+if sudo systemctl restart "$SERVICE_NAME" && wait_for_health; then
     echo "[Deploy] RatsBoomBot deployment completed successfully."
     exit 0
 fi
 
 echo "[Deploy] ERROR: RatsBoomBot did not become healthy."
+# Keep potentially sensitive application logs on the Pi.
+JOURNAL_PATH="$APP_DIR/.data/deploy-failure-$TIMESTAMP.log"
+if (umask 077; journalctl -u "$SERVICE_NAME" --since "@$STARTED_AT" --no-pager -n 2000 > "$JOURNAL_PATH"); then
+    echo "[Deploy] Startup journal saved to $JOURNAL_PATH"
+else
+    echo "[Deploy] Could not capture startup journal; inspect journalctl -u $SERVICE_NAME on the host."
+fi
+
+check_rollback_schema() {
+    if [[ -s "$ROLLBACK_MANIFEST" ]]; then
+        "$VENV_DIR/bin/python" "$SCHEMA_HELPER" check "$DATABASE_PATH" "$ROLLBACK_MANIFEST"
+    else
+        [[ ! -e "$DATABASE_PATH" ]]
+    fi
+}
+
+if ! check_rollback_schema; then
+    echo "[Deploy] Rollback blocked by database compatibility check. Current code and database retained."
+    exit 2
+fi
+# Quiesce the service so startup migrations cannot race the final check.
+sudo systemctl stop "$SERVICE_NAME"
+if ! check_rollback_schema; then
+    echo "[Deploy] Schema changed during shutdown. Restarting the current release."
+    sudo systemctl start "$SERVICE_NAME"
+    exit 2
+fi
 echo "[Deploy] Rolling back to commit $PREVIOUS_COMMIT."
 
 git reset --hard "$PREVIOUS_COMMIT"
