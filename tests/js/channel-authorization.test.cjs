@@ -26,8 +26,8 @@ async function setup(fetch) {
     const youtube = banner({authPlatform: 'YouTube', authEndpoint: '/channel/api/youtube/authorization'});
     const listeners = [];
     vm.runInNewContext(source, {
-        document: {querySelectorAll: () => [twitch, youtube]},
-        window: {addEventListener: (name, callback) => listeners.push([name, callback])},
+        document: {querySelectorAll: () => [twitch, youtube], addEventListener: (name, callback) => listeners.push([name, callback])},
+        window: {addEventListener: (name, callback) => listeners.push([name, callback]), setInterval() {}},
         fetch, AbortController, setTimeout, clearTimeout,
     });
     await new Promise(resolve => setImmediate(resolve));
@@ -46,7 +46,7 @@ test('YouTube reauth is independent of healthy Twitch and clears after reconnect
     assert.equal(twitch.hidden, true);
     assert.equal(youtube.hidden, false);
     assert.equal(youtube.connect.hidden, false);
-    assert.match(youtube.message.textContent, /YouTube authorization/);
+    assert.match(youtube.message.textContent, /YouTube chat is disconnected/);
     assert.deepEqual(calls, ['/channel/api/authorization', '/channel/api/youtube/authorization']);
     required = false;
     await youtube.retry.listeners.click();

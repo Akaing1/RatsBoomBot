@@ -111,7 +111,7 @@ async def test_craft_repair_success_failure_and_transaction_rollback(tmp_path):
         assert await raid.repair('a','u','refined_sword',config)=='full'
         async with db.acquire() as c:
             await c.execute("UPDATE raid_boss_inventory SET durability=1 WHERE item_id='refined_sword'")
-        assert await raid.repair('a','u','refined_sword',config)=='repaired'
+        assert await raid.repair('a','u','refined_sword',config)==1400
         assert await raid.repair('a','u','refined_sword',config)=='full'
         async with db.acquire() as c:
             rows = await c.fetchall("SELECT achievement_id,progress FROM community_achievement_progress")

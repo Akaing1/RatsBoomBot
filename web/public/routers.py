@@ -3,7 +3,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 
 from bot.command_registry import build_enabled_command_help_groups
 from bot.profiles import FeatureName, get_active_profile
-from rpg_minigame import CRAFTING_RECIPES, OVERCLOCKED_WEAPON_TYPES, SELLABLE_WEAPON_TYPES
+from rpg_minigame import CRAFTING_RECIPES, OVERCLOCKED_WEAPON_TYPES, SELLABLE_WEAPON_TYPES, RaidBossService
 from config.settings import settings
 from storage.patch_notes_repository import get_note, list_notes
 from storage.viewer_sessions import valid_viewer_session
@@ -381,6 +381,18 @@ async def public_channel_raid_page(request: Request, channel_name: str):
         {"name": config.weapon_names.basic_bow, "item_id": "bow", "type": "Ranged", "cost": config.weapon_cost},
         {"name": config.weapon_names.apprentice_tome, "item_id": "tome", "type": "Magic", "cost": config.weapon_cost}
     )
+    weapon_prices = [
+        (tier, acquisition, RaidBossService.weapon_sale_value(weapon, config),
+         RaidBossService.weapon_repair_cost(weapon, config))
+        for tier, weapon, acquisition in (
+            ("Basic", "basic_sword", f"{config.weapon_cost:,}"),
+            ("Refined", "refined_sword", f"2 matching Basic + {config.refined_crafting_cost:,}"),
+            ("Masterwork", "masterwork_sword", f"2 matching Refined + {config.masterwork_crafting_cost:,}"),
+            ("Overclocked", "overclocked_sword", f"{config.overclocked_weapon_cost:,}"),
+            ("Mythical", "mythical_blade", "Boss drop"),
+            ("Blessed Unique", "heavens_judgement", "Boss drop"),
+        )
+    ]
     raid_commands = (
         {"syntax": "!raid", "description": "Show the current encounter status."},
         {"syntax": "!raid attack", "description": "Attack once during the current stream."},
@@ -412,6 +424,7 @@ async def public_channel_raid_page(request: Request, channel_name: str):
             "raid_contributors": raid_state["contributors"],
             "recent_events": recent_events,
             "shop_items": shop_items,
+            "weapon_prices": weapon_prices,
             "raid_commands": raid_commands,
             "public_base_url": settings.PUBLIC_BASE_URL.rstrip("/")
         }

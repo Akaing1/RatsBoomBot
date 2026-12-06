@@ -55,6 +55,8 @@ class RaidBossCommands(commands.Component):
 
         percent = event.current_hp / event.max_hp * 100
         duration = "Remains active until defeated." if event.boss_tier == "tutorial" else f"{event.stream_limit - event.streams_used + 1} raid stream(s) remain."
+        if event.boss_tier == "mimic":
+            duration = "Shared across channels until midnight Eastern on New Year’s Day."
         await ctx.send(f"{event.boss_name} [{event.boss_tier.title()} Boss / {event.boss_type.title()}] — {event.current_hp:,}/{event.max_hp:,} HP ({percent:.1f}%). {duration} Use !raid attack once this stream!")
 
     @raid.command(name="loot")
@@ -179,6 +181,10 @@ class RaidBossCommands(commands.Component):
 
         if result.flag_bearer_activated:
             await self.bot.services.raid_bosses.send_announcement(broadcaster_id, f"@{chatter.name} sacrificed their attack and raised {config.item_names.flag_bearer}! The next {config.flag_bearer_charges} eligible attacks from other players gain +{(config.flag_bearer_multiplier - 1):.0%} damage credited to @{chatter.name}.", "purple")
+            return
+
+        if result.defeated and result.boss_tier == "mimic":
+            await ctx.send(f"@{chatter.name} landed the final hit! The Mistletoe Mimic is defeated across all channels. Holiday rewards have been delivered!")
             return
 
         if result.defeated:
@@ -405,8 +411,7 @@ class RaidBossCommands(commands.Component):
             weapon_id = self.bot.services.raid_bosses.normalize_item(weapon, context[1])
             repaired_item = context[1].weapon_names.display(weapon_id)
             durability = self.bot.services.raid_bosses.weapon_max_durability(weapon_id, context[1])
-            repair_cost = self.bot.services.raid_bosses.weapon_repair_cost(weapon_id, context[1])
-            await ctx.reply(f"Your {repaired_item} was repaired to {durability} durability for {repair_cost:,} points.")
+            await ctx.reply(f"Your {repaired_item} was repaired to {durability} durability for {result:,} points.")
 
     @raid.command(name="leaderboard")
     async def leaderboard(self, ctx: commands.Context) -> None:
@@ -489,6 +494,10 @@ class RaidBossCommands(commands.Component):
             await ctx.reply("There is no active boss to end.")
             return
 
+        if event.boss_tier == "mimic":
+            await ctx.reply("The shared holiday hunt ends on victory or New Year’s Day.")
+            return
+
         reward = await self.bot.services.raid_bosses.resolve(context[0], defeated=False)
         damage_dealt = event.max_hp - event.current_hp
         await ctx.send(raid_conclusion_message(event, damage_dealt, reward))
@@ -502,6 +511,9 @@ class RaidBossCommands(commands.Component):
         event = await self.bot.services.raid_bosses.get_active_event(broadcaster_id)
 
         if event is None:
+            return None
+
+        if event.boss_tier == "mimic":
             return None
 
         return self.get_offline_stream_id(event.id, max(event.streams_used, 1))

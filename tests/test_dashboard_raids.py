@@ -8,9 +8,13 @@ from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
+from bot.profiles import ChannelProfile, FeatureName, RaidMessages
+from bot.services.channels.live_chat import LiveChatService
+from bot.shared.events.raids import RaidEvents
 from web.admin.auth import CSRF_SESSION_KEY
 from web.channel.auth import CHANNEL_USER_ID_KEY
 from web.channel.routers import dashboard
+from web.shared.live_chat import stream_chat_events
 
 
 def request(user="1"):
@@ -26,7 +30,6 @@ def runtime(monkeypatch):
             profile_image=SimpleNamespace(url="https://static-cdn.jtvnw.net/jtv_user_pictures/target.png"))))
     bot.services.features = SimpleNamespace(is_enabled=Mock(return_value=True))
     bot.services.chat_identity = SimpleNamespace(send_message=AsyncMock())
-    from bot.profiles import ChannelProfile, RaidMessages
     monkeypatch.setattr(dashboard, "get_active_profile", lambda _: ChannelProfile(channel_name="streamer",
         raid_messages=RaidMessages(outgoing="Raid @{target_name}!", outgoing_subscriber="Sub raid @{target_name}!")))
     monkeypatch.setattr(dashboard, "get_bot", lambda: bot)
@@ -106,8 +109,6 @@ async def test_cancel_failure_retains_pending_status(runtime):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream_count", [0, 42, None])
 async def test_raid_count_refreshes_stream_viewers_then_uses_confirmation(runtime, stream_count):
-    from bot.shared.events.raids import RaidEvents
-
     bot, broadcaster = runtime
     own = SimpleNamespace(id="1", viewer_count=stream_count)
     bot.services.broadcasters.get_broadcasters = lambda: {"1": own}
@@ -172,13 +173,72 @@ async def test_browser_sends_startraid_messages_once(runtime):
 
 
 @pytest.mark.asyncio
-async def test_browser_requires_startraid_messages_before_start(runtime, monkeypatch):
+async def test_browser_starts_raid_with_default_message(runtime, monkeypatch):
     bot, broadcaster = runtime
-    from bot.profiles import ChannelProfile
     monkeypatch.setattr(dashboard, "get_active_profile", lambda _: ChannelProfile(channel_name="streamer"))
     response = await dashboard.channel_raid_action(request(), action="start", target_id="2", csrf_token="valid")
-    assert response.status_code == 400
-    broadcaster.start_raid.assert_not_awaited()
+    assert response.status_code == 200
+    broadcaster.start_raid.assert_awaited_once_with("2")
+    bot.services.chat_identity.send_message.assert_awaited_once_with(broadcaster, "streamer raid!")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "outgoing", "shows_notice"), [
+    (True, " ", True),
+    (True, "Custom raid message", False),
+    (False, "", False),
+])
+async def test_completed_raid_prompts_streamer_and_moderator_dashboards(runtime, monkeypatch, enabled, outgoing, shows_notice):
+    bot, _ = runtime
+    live_chat = bot.services.live_chat = LiveChatService(None)
+    bot.services.features.is_enabled.return_value = enabled
+    profile = ChannelProfile(channel_name="streamer", raid_messages=RaidMessages(
+        outgoing=outgoing, outgoing_subscriber="Custom subscriber message"))
+    monkeypatch.setattr("bot.shared.events.raids.get_active_profile", lambda _: profile)
+
+    owner_request = request()
+    moderator_request = request("3")
+    moderator_request.state.channel_access = {"broadcaster_id": "1", "user_id": "3", "permission": "edit"}
+    super_request = request("4")
+    super_request.state.channel_access = {"broadcaster_id": "1", "user_id": "4", "permission": "super"}
+    for chat_request in (owner_request, moderator_request, super_request):
+        chat_request.is_disconnected = AsyncMock(return_value=False)
+    owner = (await dashboard.channel_chat_stream(owner_request)).body_iterator
+    moderator = (await dashboard.channel_chat_stream(moderator_request)).body_iterator
+    super_moderator = (await dashboard.channel_chat_stream(super_request)).body_iterator
+    public = stream_chat_events(owner_request, live_chat, "1", "both", mirror_preferences=True)
+    streams = (owner, moderator, super_moderator, public)
+    try:
+        for stream in streams:
+            while "history-complete" not in await anext(stream):
+                pass
+
+        events = RaidEvents(bot)
+        payload = SimpleNamespace(from_broadcaster=SimpleNamespace(id="1", name="streamer"),
+                                  to_broadcaster=SimpleNamespace(id="2", name="target"), viewer_count=5)
+        await events.handle_raid(payload)
+        await events.handle_raid(payload)
+        live_chat.clear_chat("1")
+
+        if shows_notice:
+            for stream, settings_root in ((owner, "/channel"), (moderator, None), (super_moderator, "/me/mod/1")):
+                event, data = (await anext(stream)).splitlines()[:2]
+                assert event == "event: dashboard-chat-notice"
+                notice = json.loads(data.removeprefix("data: "))
+                assert notice["message"] == "Add a custom outgoing raid message in Settings."
+                if settings_root:
+                    assert notice["action"] == {"label": "Settings",
+                        "url": settings_root + "/settings?section=events#setting-raid_messages-outgoing"}
+                else:
+                    assert "action" not in notice
+        for stream in streams:
+            assert (await anext(stream)).startswith("event: chat-clear")
+        if not outgoing.strip():
+            bot.services.features.is_enabled.assert_called_once_with("1", FeatureName.RAID_RESPONSES)
+        bot.services.chat_identity.send_message.assert_not_awaited()
+    finally:
+        for stream in streams:
+            await stream.aclose()
 
 
 @pytest.mark.asyncio

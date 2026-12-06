@@ -469,21 +469,24 @@ test('filtering preserves the visible anchor when not following new messages', (
 });
 
 test('dashboard notices render as private bot messages without sending to Twitch', () => {
-    const app = setup();
-    const handler = source.match(/const onNotice = event => renderMessage\(feed, \{[\s\S]*?\n            \}\);/)[0];
-    vm.runInNewContext(`${handler}\nonNotice({detail: {message: '@streamer, viewer queue commands are disabled.'}});`, {
-        feed: {}, localErrorSequence: 0,
-        renderMessage: (_feed, message) => {
-            assert.equal(message.local_only, true);
-            assert.equal(message.is_bot, true);
-            app.feed.receive({type: 'message', message});
-        },
-    });
+    const app = setup(false, true);
+    app.documentHandlers['dashboard-chat-notice']({detail: {message: '@streamer, viewer queue commands are disabled.'}});
     const row = app.element.children.at(-1);
     assert.equal(row.querySelector('.live-chat-text').textContent, '@streamer, viewer queue commands are disabled.');
     assert.match(row.querySelector('.live-chat-name').textContent, /Only you/);
     assert.equal(row.classList.contains('is-bot'), true);
     assert.equal(row.querySelector('.live-chat-message-actions'), undefined);
+});
+
+test('a dashboard chat notice renders a private link to the outgoing raid message setting', () => {
+    const app = setup(false, true);
+    const detail = {message: 'Add a custom outgoing raid message in Settings.',
+        action: {label: 'Settings', url: '/channel/settings?section=events#setting-raid_messages-outgoing'}};
+    app.stream.dispatchEvent(new MessageEvent('dashboard-chat-notice', {data: JSON.stringify(detail)}));
+    const row = app.element.children.at(-1);
+    assert.match(row.querySelector('.live-chat-name').textContent, /Dashboard only/);
+    assert.equal(row.querySelector('.live-chat-text').textContent, detail.message);
+    assert.equal(row.querySelector('.live-chat-link').href, detail.action.url);
 });
 
 test('private notices link only Settings without changing their text', () => {

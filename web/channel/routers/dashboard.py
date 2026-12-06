@@ -2132,8 +2132,13 @@ async def channel_chat_stream(request: Request, view: str = "both"):
         logout_channel_user(request)
         return JSONResponse({"detail": "Connected channel not found."}, status_code=404)
 
+    access = getattr(request.state, "channel_access", None)
+    notice_settings_root = None
+    if can_customize_channel(access):
+        notice_settings_root = f"/me/mod/{broadcaster_id}" if access else "/channel"
     return StreamingResponse(
-        stream_chat_events(request, runtime_bot.services.live_chat, str(broadcaster_id), view),
+        stream_chat_events(request, runtime_bot.services.live_chat, str(broadcaster_id), view,
+                           include_dashboard_notices=True, notice_settings_root=notice_settings_root),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     )
@@ -3011,7 +3016,7 @@ async def update_channel_customization(request: Request, setting_name: str = For
         else:
             definition = services.profile_settings.get_definition(setting_name)
 
-            if action == "save" and not value.strip() and setting_name != "timer_messages":
+            if action == "save" and not value.strip() and not definition.preserve_empty and setting_name != "timer_messages":
                 await services.profile_settings.clear_override(broadcaster_id, setting_name, settings_actor(request))
                 message = f"{definition.label} now uses its channel default."
             elif action == "save":
