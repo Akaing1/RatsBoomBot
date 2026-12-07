@@ -784,7 +784,7 @@
             } else startAt = Math.max(startAt, endAt);
         }
         if (!cards?.length) return;
-        const duration = Math.min(100, 840 / cards.length);
+        const duration = Math.min(90, 840 / cards.length);
         for (const card of cards) {
             if (!card.animate) continue;
             const animation = card.animate([

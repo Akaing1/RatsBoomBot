@@ -1674,7 +1674,7 @@ test('the next row preloads thumbnails and waits for visibility before animating
         assert.ok(Math.abs(delay - previousEnd) < 0.000001);
         previousEnd = delay + duration;
     }
-    assert.ok(Math.abs(previousEnd - Math.min(100 * nextRowIndex, 840)) < 0.000001);
+    assert.ok(Math.abs(previousEnd - Math.min(90 * nextRowIndex, 840)) < 0.000001);
     for (let index = nextRowIndex; index < deferredIndex; index++) {
         assert.ok(images[index].src);
         assert.equal(images[index].loading, 'eager');
