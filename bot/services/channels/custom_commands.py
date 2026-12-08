@@ -46,8 +46,33 @@ class CustomCommandService:
             return
         channel = str(ctx.broadcaster.id)
         command = self.commands.get(channel, {}).get(ctx.invoked_with.casefold())
-        if not command or not command['enabled']:
+        if not command or not command['enabled'] or 'trigger' in command:
             return
+        parts = ctx.message.text[len(ctx.prefix):].strip().split(maxsplit=1)
+        await self._run(ctx, command, parts[1] if len(parts) > 1 else '')
+
+    async def handle_chat(self, bot, payload):
+        from config.settings import settings
+        text = payload.text.strip().casefold()
+        if not text or text.startswith(settings.PREFIX.casefold()) or str(payload.chatter.id) == str(bot.bot_id):
+            return
+        commands = self.commands.get(str(payload.broadcaster.id), {})
+        for name in sorted(commands):
+            command = commands[name]
+            trigger = command.get('trigger')
+            if not trigger or not command['enabled']:
+                continue
+            phrase = trigger['phrase'].strip().casefold()
+            matches = text == phrase if trigger['mode'] == 'exact' else phrase in text
+            if matches:
+                async def send(message):
+                    await bot.services.chat_identity.send_message(payload.broadcaster, message)
+                ctx = SimpleNamespace(bot=bot, broadcaster=payload.broadcaster, chatter=payload.chatter, send=send)
+                await self._run(ctx, command, payload.text)
+                return
+
+    async def _run(self, ctx, command, args):
+        channel = str(ctx.broadcaster.id)
         chatter = ctx.chatter
         if ctx.bot.services.chat_identity.is_custom_bot(str(chatter.id)):
             return
@@ -67,8 +92,6 @@ class CustomCommandService:
             return
         self.prune_expired(now)
         self.deadlines[channel] = now + command['cooldown']
-        parts = ctx.message.text[len(ctx.prefix):].strip().split(maxsplit=1)
-        args = parts[1] if len(parts) > 1 else ''
         self.delivering.add(channel)
         try:
             try:

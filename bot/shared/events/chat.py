@@ -220,3 +220,10 @@ class ChatEvents(commands.Component):
                 chatter_name,
                 broadcaster_name
             )
+
+        custom_commands = getattr(services, 'custom_commands', None)
+        if custom_commands is not None:
+            try:
+                await custom_commands.handle_chat(self.bot, payload)
+            except Exception:
+                LOGGER.exception("[Custom Commands] Failed to process a chat trigger in %s.", broadcaster_id)
