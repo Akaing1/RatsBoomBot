@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const axes = {users: ['vips', 'mods', 'subs', 'non_subs', 'bots', 'youtube_mods', 'youtube_members', 'youtube_non_members', 'youtube_bots'], types: ['commands', 'redeems', 'messages', 'gifs', 'bits', 'watch_streaks', 'gigantified_emotes']};
+const axes = {users: ['vips', 'mods', 'subs', 'non_subs', 'bots', 'youtube_mods', 'youtube_members', 'youtube_non_members', 'youtube_bots'], types: ['commands', 'redeems', 'messages', 'gifs', 'bits', 'watch_streaks', 'gigantified_emotes', 'announcements']};
 
 function setup(storage = new Map(), connectedPlatforms = ['twitch', 'youtube'], remote = {}) {
     const handlers = {}, documentHandlers = {}, buttonHandlers = {}, changes = [];
@@ -81,7 +81,7 @@ test('GIF filters are independent, persist, and migrate older message selections
 
 test('Bits, watch streaks, and gigantified emotes have independent filters and mirror to OBS', () => {
     const ui = setup();
-    const samples = [[{bits: 100}, 'bits'], [{notice_type: 'watch_streak'}, 'watch_streaks']];
+    const samples = [[{notice_type: 'announcement'}, 'announcements'], [{bits: 100}, 'bits'], [{notice_type: 'watch_streak'}, 'watch_streaks']];
     for (const [message, type] of samples) {
         const category = ui.api.category({platform: 'twitch', ...message});
         assert.equal(category.type, type);
@@ -95,6 +95,8 @@ test('Bits, watch streaks, and gigantified emotes have independent filters and m
     mirror.update(old);
     for (const [message] of samples) assert.equal(mirror.allows(ui.api.category({platform: 'twitch', ...message})), true);
     mirror.update({...old, version: 8});
+    assert.equal(mirror.allows(ui.api.category({platform: 'twitch', notice_type: 'announcement'})), true);
+    mirror.update({...old, version: 9});
     for (const [message] of samples) assert.equal(mirror.allows(ui.api.category({platform: 'twitch', ...message})), false);
     const giant = ui.api.category({platform: 'twitch', gigantified_emote: true});
     assert.equal(giant.type, 'messages');
@@ -376,15 +378,15 @@ test('Clear buttons are visible only for sections with disabled options', () => 
 
 test('button count tracks enabled options across both independent sections', () => {
     const ui = setup();
-    assert.equal(ui.countLabel.textContent, '| 17');
+    assert.equal(ui.countLabel.textContent, '| 18');
     assert.equal(ui.button.classList.contains('has-filter-count'), false);
     ui.change('bots', false);
-    assert.equal(ui.countLabel.textContent, '| 16');
+    assert.equal(ui.countLabel.textContent, '| 17');
     assert.equal(ui.button.classList.contains('has-filter-count'), true);
     ui.solo(ui.option('messages'));
     assert.equal(ui.countLabel.textContent, '| 10');
     ui.clear('all');
-    assert.equal(ui.countLabel.textContent, '| 17');
+    assert.equal(ui.countLabel.textContent, '| 18');
     assert.equal(ui.button.classList.contains('has-filter-count'), false);
 });
 
@@ -457,7 +459,7 @@ test('switching carousel cards dismisses the dropdown', () => {
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
-const prefs = (users = ['mods'], types = ['messages']) => ({version: 8, origin: 'all', channels: {}, connectedPlatforms: ['twitch', 'youtube'], users, types});
+const prefs = (users = ['mods'], types = ['messages']) => ({version: 9, origin: 'all', channels: {}, connectedPlatforms: ['twitch', 'youtube'], users, types});
 const response = preferences => ({ok: true, json: async () => ({preferences})});
 const dataset = {preferencesUrl: '/channel/api/chat/preferences', csrfToken: 'valid'};
 
