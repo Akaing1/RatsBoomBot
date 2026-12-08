@@ -47,6 +47,9 @@ class ProtectedUser:
 
 
 PROFILE_SETTING_DEFINITIONS = (
+    ProfileSettingDefinition("stream_start_messages", "Stream start messages", "Opening messages",
+        "The bot posts these in Twitch chat when you go live. Enter up to three messages, one per line. Pin the one you want in chat. Leave blank to turn off.",
+        maximum_length=1502, rows=3),
     ProfileSettingDefinition("ad_announcement_message", "Ad announcements", "Ad message", "Sent before a scheduled ad break. Use {time} for the remaining time in minutes:seconds.", maximum_length=450),
     ProfileSettingDefinition("ad_warning_seconds", "Ad announcements", "Seconds before the ad", "Send the warning this many seconds before a scheduled ad. Timing is checked every 5 seconds.", value_type="integer", minimum=5, maximum=1800, rows=1),
     ProfileSettingDefinition("ad_message_type", "Ad announcements", "Send as", "Choose a normal chat message or a Twitch announcement.", value_type="choice", choices=("message", "announcement")),
@@ -641,6 +644,11 @@ class ProfileSettingsService:
             return value
 
         value = raw_value.strip()
+        if definition.key == "stream_start_messages":
+            messages = [line.strip() for line in value.splitlines() if line.strip()]
+            if len(messages) > 3 or any(len(line) > 500 for line in messages):
+                raise ValueError("Enter up to three opening messages of 500 characters each.")
+            value = "\n".join(messages)
         if definition.key in {"automatic_shoutouts.raid_message", "automatic_shoutouts.event_message"}:
             allowed = {"username", "game_name", "channel_url", "viewer_count", "amount", "trigger", "viewer_word"}
             for _, name, spec, conversion in Formatter().parse(value):
