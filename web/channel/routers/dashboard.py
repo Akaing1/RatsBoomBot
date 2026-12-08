@@ -1626,19 +1626,27 @@ async def raid_browser_follower_total(runtime_bot, reader, target):
 
 async def raid_browser_channel_sizes(runtime_bot, reader, targets):
     """Public follower totals, cached for an hour, with a short discovery budget."""
-    cached_reader = getattr(runtime_bot, "_raid_browser_size_cache", {}).get((reader, reader))
-    if cached_reader and cached_reader[0] > time.monotonic() and not cached_reader[1]:
+    cache = getattr(runtime_bot, "_raid_browser_size_cache", {})
+    now = time.monotonic()
+    cached_reader = cache.get((reader, reader))
+    if cached_reader and cached_reader[0] > now and not cached_reader[1]:
         return {reader: cached_reader[1]}
     totals = {}
+    missing = []
+    for target in dict.fromkeys([reader, *targets]):
+        cached = cache.get((reader, target))
+        if cached and cached[0] > now:
+            totals[target] = cached[1]
+        else:
+            missing.append(target)
+    if not missing:
+        return totals
+
     semaphore = asyncio.Semaphore(6)
     limited = False
 
     async def load(target):
         nonlocal limited
-        cached = getattr(runtime_bot, "_raid_browser_size_cache", {}).get((reader, target))
-        if cached and cached[0] > time.monotonic():
-            totals[target] = cached[1]
-            return
         async with semaphore:
             if limited:
                 return
@@ -1652,11 +1660,13 @@ async def raid_browser_channel_sizes(runtime_bot, reader, targets):
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + RAID_BROWSER_SIZE_BUDGET_SECONDS
-    reader_task = asyncio.create_task(load(reader))
-    candidate_tasks = [asyncio.create_task(load(target)) for target in dict.fromkeys(targets) if target != reader]
-    tasks = [reader_task, *candidate_tasks]
+    reader_missing = reader not in totals
+    tasks = [asyncio.create_task(load(target)) for target in missing]
     try:
-        await asyncio.wait([reader_task], timeout=RAID_BROWSER_SIZE_BUDGET_SECONDS)
+        candidate_tasks = tasks
+        if reader_missing:
+            reader_task, *candidate_tasks = tasks
+            await asyncio.wait([reader_task], timeout=RAID_BROWSER_SIZE_BUDGET_SECONDS)
         # Candidate totals cannot contribute to ranking without the reader's total.
         if totals.get(reader) and candidate_tasks:
             await asyncio.wait(candidate_tasks, timeout=max(0, deadline - loop.time()))

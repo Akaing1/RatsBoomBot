@@ -753,14 +753,19 @@ def test_channel_size_bonuses_are_proportional_symmetric_and_ignore_unknown_coun
 
 
 @pytest.mark.asyncio
-async def test_channel_size_lookup_is_cached_and_never_exposes_follower_identities():
+async def test_channel_size_lookup_is_cached_and_never_exposes_follower_identities(monkeypatch):
     async def respond(route):
         assert route.path == 'channels/followers' and route.token_for == '1'
         assert route.params['first'] == 1
         return {'total': int(route.params['broadcaster_id']) * 100, 'data': [{'user_id': 'private'}]}
     bot = SimpleNamespace(_http=SimpleNamespace(request_json=AsyncMock(side_effect=respond)))
-    for _ in range(2):
-        assert await dashboard.raid_browser_channel_sizes(bot, '1', ['2', '3']) == {'1': 100, '2': 200, '3': 300}
+    expected = {'1': 100, '2': 200, '3': 300}
+    assert await dashboard.raid_browser_channel_sizes(bot, '1', ['2', '3']) == expected
+    with monkeypatch.context() as mock:
+        create_task = AsyncMock(side_effect=AssertionError('Cached follower totals need no tasks'))
+        mock.setattr(dashboard.asyncio, 'create_task', create_task)
+        assert await dashboard.raid_browser_channel_sizes(bot, '1', ['2', '3']) == expected
+        create_task.assert_not_called()
     assert bot._http.request_json.await_count == 3
 
 

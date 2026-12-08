@@ -50,7 +50,6 @@ class Element {
     }
 }
 function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 1280, syncedFavorites) {
-    let taskTimeOffset = 0;
     const location = {origin: 'http://localhost:4345', pathname: '/channel', search: '?test=1', hash};
     const windowHandlers = {};
     const setLocation = value => {
@@ -141,7 +140,6 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
             history: {pushState: (_, __, url) => setLocation(url), replaceState: (_, __, url) => setLocation(url)},
             confirm: message => { confirmations.push(message); return confirmResult; }, localStorage: {
             getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value)}}), URL, URLSearchParams, AbortController,
-        Date: class extends Date { static now() { return Date.now() + taskTimeOffset; } },
         CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
         ResizeObserver: class { constructor(callback) { onResize = callback; resizeCallbacks.push(callback); } observe() {} },
         requestAnimationFrame: callback => setImmediate(callback), cancelAnimationFrame: clearImmediate,
@@ -151,7 +149,7 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
         fetch: (url, options) => new Promise(resolve => requests.push({url, options,
             respond: (payload, ok = true) => resolve({ok, json: async () => payload})}))
     });
-    return {advanceTime: seconds => { taskTimeOffset += seconds * 1000; }, location, viewport, createdElements, tick: () => intervals.forEach(callback => callback()), windowHandlers, dialog, opener, search, input, results, status, tagOptions, close, root, requests, events, timers, delays, fields, storage, cardView, listView, filtersToggle, collectionTabs, collectionSelect,
+    return {location, viewport, createdElements, tick: () => intervals.forEach(callback => callback()), windowHandlers, dialog, opener, search, input, results, status, tagOptions, close, root, requests, events, timers, delays, fields, storage, cardView, listView, filtersToggle, collectionTabs, collectionSelect,
         browseTab, favoritesTab, teamTab, developerTab, manageButton, manager, managerClose, managerStatus, favoriteList, blockedList, confirmations, previewDialog, previewControls, previewPaneButtons,
         sizeSlider, tagSearch, tagLimit, tagMatchToggle, selectedTags, categorySearch, categoryOptions, favoriteTab, blacklistTab, favoritePanel, blacklistPanel,
         confirm: value => { confirmResult = value; },
@@ -177,11 +175,13 @@ test('ranked favorites appear before recommendations and keep their positions wh
     assert.equal(early.url.searchParams.get('favorites'), '2,4,6');
     assert.equal(early.url.searchParams.get('sort'), 'for_you');
     assert.equal(ranked.url.searchParams.get('favorites_preview'), null);
-    const rankedFavorite = {...channel('4'), relevance: 1000, followed: true, teams: ['Friends']};
+    const rankedFavorite = {...channel('4'), relevance: 1000, followed: true, teams: ['Friends'], tags: ['art']};
     early.respond({channels: [channel('2'), rankedFavorite, channel('5')]}); await flush();
     assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '2']);
     const [firstFavorite, secondFavorite] = app.grid().children;
     const firstThumbnail = firstFavorite.querySelector('.raid-browser-thumbnail').querySelector('img');
+    const favoriteTag = firstFavorite.querySelector('.raid-browser-tags').children[0];
+    assert.equal(favoriteTag.textContent, 'art');
     assert.equal(firstThumbnail.src, channel('4').thumbnail_url);
     assert.equal(firstFavorite.animations.length, 1);
     assert.equal(secondFavorite.animations.length, 1);
@@ -197,6 +197,7 @@ test('ranked favorites appear before recommendations and keep their positions wh
     assert.equal(app.grid().children[0], firstFavorite);
     assert.equal(app.grid().children[1], secondFavorite);
     assert.equal(firstFavorite.querySelector('.raid-browser-thumbnail').querySelector('img'), firstThumbnail);
+    assert.equal(firstFavorite.querySelector('.raid-browser-tags').children[0], favoriteTag);
     assert.equal(firstFavorite.attributes['aria-posinset'], '1');
     assert.equal(firstFavorite.animations.filter(animation => animation.frames[0].opacity === 0).length, 1);
     assert.equal(firstFavorite.animations[0].options.delay, 0);
@@ -252,68 +253,23 @@ test('full results render immediately if the ranked favorites request is slower'
     assert.deepEqual(app.grid().children, cards);
 });
 
-test('hover starts both saved favorites and full results requests and opening reuses both', async () => {
+test('hover stays idle and opening starts both saved favorites and full results requests', async () => {
     const favoriteSync = {hasLegacy: () => false, subscribe() {}};
     const app = setup(new Map(), '1', '', 1280, favoriteSync);
-    app.opener.handlers.pointerenter({pointerType: 'mouse'});
+    for (const pointerType of ['mouse', 'touch']) app.opener.handlers.pointerenter?.({pointerType});
+    assert.equal(app.requests.length, 0);
+    assert.ok(!app.createdElements.some(element => element.rel === 'preconnect'));
+    app.opener.handlers.click();
     assert.equal(app.requests.length, 2);
-    const [ranked, early] = app.requests;
-    assert.equal(early.url.searchParams.get('favorites_preview'), 'true');
-    early.respond({channels: [channel('4')], saved_favorite_ids: ['4']}); await flush();
-    app.opener.handlers.click(); await flush();
-    assert.equal(app.requests.length, 2);
-    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4']);
-    ranked.respond({channels: [channel('3'), channel('4')], saved_favorite_ids: ['4'], cursor: ''}); await flush();
-    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '3']);
-});
-
-for (const ready of [false, true]) test(`hover preload is reused on click when ${ready ? 'complete' : 'still running'}`, async () => {
-    const app = setup();
-    app.opener.handlers.pointerenter({pointerType: 'mouse'});
-    app.opener.handlers.pointerenter({pointerType: 'mouse'});
     const hints = app.createdElements.filter(element => element.rel === 'preconnect');
     assert.equal(hints.length, 1);
     assert.equal(hints[0].href, 'https://static-cdn.jtvnw.net');
-    assert.equal(app.requests.length, 1);
-    assert.ok(!app.dialog.open);
-    if (ready) { app.requests[0].respond({channels: [channel()], cursor: ''}); await flush(); }
-    app.opener.handlers.click();
-    assert.equal(app.requests.length, 1);
-    if (!ready) app.requests[0].respond({channels: [channel()], cursor: ''});
-    await flush();
-    assert.equal(app.grid().children.length, 1);
-    assert.equal(app.requests.length, 1);
-});
-
-test('expired or mismatched hover preloads are aborted and replaced', async () => {
-    for (const expired of [false, true]) {
-        const app = setup(); app.opener.handlers.pointerenter({pointerType: 'mouse'});
-        if (expired) app.advanceTime(61);
-        else app.fields.language.value = 'ja';
-        app.opener.handlers.click();
-        assert.equal(app.requests[0].options.signal.aborted, true);
-        assert.equal(app.requests.length, 2);
-        app.requests[1].respond({channels: [channel('3')], cursor: ''}); await flush();
-        assert.equal(app.grid().children[0].dataset.channelId, '3');
-    }
-});
-
-test('failed hover preload retries on opening without showing an early error', async () => {
-    const app = setup(); app.opener.handlers.pointerenter({pointerType: 'mouse'});
-    app.requests[0].respond({detail: 'Temporary failure'}, false); await flush();
-    assert.ok(!app.dialog.open);
-    app.opener.handlers.click(); await flush();
-    assert.equal(app.requests.length, 2);
-    app.requests[1].respond({channels: [channel()], cursor: ''}); await flush();
-    assert.equal(app.grid().children.length, 1);
-});
-
-test('touch entry does not preload and closing aborts an adopted hover request', () => {
-    const app = setup(); app.opener.handlers.pointerenter({pointerType: 'touch'});
-    assert.equal(app.requests.length, 0);
-    app.opener.handlers.pointerenter({pointerType: 'mouse'});
-    app.opener.handlers.click(); app.close.handlers.click();
-    assert.equal(app.requests[0].options.signal.aborted, true);
+    const [early, ranked] = app.requests;
+    assert.equal(early.url.searchParams.get('favorites_preview'), 'true');
+    early.respond({channels: [channel('4')], saved_favorite_ids: ['4']}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4']);
+    ranked.respond({channels: [channel('3'), channel('4')], saved_favorite_ids: ['4'], cursor: ''}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '3']);
 });
 
 test('compact layout toggle keeps its sliding bubble aligned with its buttons', () => {

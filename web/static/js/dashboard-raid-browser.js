@@ -882,13 +882,8 @@
         scheduleRender();
     });
     applySize();
-    function invalidateRankedPages() {
-        rankedPages.clear();
-        prefetchedRequest?.controller.abort();
-        prefetchedRequest = null;
-    }
     function saveLists({favoritesChanged, blacklistChanged}) {
-        if (favoritesChanged || blacklistChanged) invalidateRankedPages();
+        if (favoritesChanged || blacklistChanged) rankedPages.clear();
         if (favoritesChanged) favoriteRevision++;
         try {
             if (favoritesChanged && !favoriteSync) window.localStorage.setItem(favoriteKey, JSON.stringify([...favorites]));
@@ -929,7 +924,7 @@
             if (saved.length === favorites.size && saved.every(id => favorites.has(id))) return;
             favorites = new Set(saved);
             favoriteRevision++;
-            invalidateRankedPages();
+            rankedPages.clear();
             updateFavoriteTab();
             if (manager?.open) renderManager();
             if (reload && dialog.open) load();
@@ -1691,11 +1686,6 @@
         refreshDetails();
         return card;
     }
-    let prefetchedRequest = null;
-    const prefetchLifetimeMs = 60_000;
-    function matchesPrefetch(request, url) {
-        return request?.url === url.href && Date.now() - request.started < prefetchLifetimeMs;
-    }
     function hasOversizedTag() {
         return (search.querySelector('[name="tags"]')?.value || '').split(',').some(tag => Array.from(tag.trim()).length > 25);
     }
@@ -1712,20 +1702,6 @@
         if (after) url.searchParams.set('after', after);
         return url;
     }
-    async function fetchBrowserResults(url, signal) {
-        const response = await fetch(url, {signal, cache: 'no-store', headers: {Accept: 'application/json'}});
-        return {ok: response.ok, payload: await response.json()};
-    }
-    function canPreviewFavorites(query, filters, savedFavorites) {
-        return (savedFavorites || favorites.size) && activeTab === 'browse' && !query
-            && filters.sort === 'for_you' && Object.keys(filters).every(key => key === 'sort' || key === 'recommended');
-    }
-    function fetchFavoritePreview(url, signal) {
-        const previewUrl = new URL(url);
-        previewUrl.searchParams.set('favorites_only', 'true');
-        previewUrl.searchParams.set('favorites_preview', 'true');
-        return fetchBrowserResults(previewUrl, signal).catch(() => null);
-    }
     let thumbnailConnectionWarmed = false;
     function warmThumbnailConnection() {
         if (thumbnailConnectionWarmed) return;
@@ -1736,25 +1712,6 @@
         link.crossOrigin = 'anonymous';
         document.head.append(link);
     }
-    function prefetchInitialResults(event) {
-        if (dialog.open || event.pointerType === 'touch') return;
-        if (hasOversizedTag()) return;
-        warmThumbnailConnection();
-        const query = input.value.trim(), filters = readFilters(), savedFavorites = useSavedFavorites();
-        const url = browserRequestUrl(query, filters, '', savedFavorites);
-        if (matchesPrefetch(prefetchedRequest, url)) return;
-        prefetchedRequest?.controller.abort();
-        const request = new AbortController();
-        const warm = {url: url.href, started: Date.now(), controller: request, ready: false};
-        warm.promise = fetchBrowserResults(url, request.signal).then(result => {
-            warm.ready = result.ok;
-            return result.ok ? result : null;
-        }).catch(() => null);
-        if (canPreviewFavorites(query, filters, savedFavorites)) warm.favorites = fetchFavoritePreview(url, request.signal);
-        prefetchedRequest = warm;
-    }
-    opener.addEventListener('pointerenter', prefetchInitialResults);
-    window.addEventListener('pagehide', () => prefetchedRequest?.controller.abort());
     function adoptSavedFavorites(payload, revision) {
         if (revision !== favoriteRevision || !Array.isArray(payload.saved_favorite_ids)) return;
         const ids = payload.saved_favorite_ids;
@@ -1763,12 +1720,22 @@
         rankedFavorites = new Set(ids);
     }
 
-    async function loadFavoriteCards(preview, request, revision) {
-        const response = await preview;
-        if (!response?.ok || !Array.isArray(response.payload?.channels) || controller !== request
+    async function loadFavoriteCards(url, request, revision) {
+        const previewUrl = new URL(url);
+        previewUrl.searchParams.set('favorites_only', 'true');
+        previewUrl.searchParams.set('favorites_preview', 'true');
+        let payload;
+        try {
+            const response = await fetch(previewUrl, {signal: request.signal, cache: 'no-store', headers: {Accept: 'application/json'}});
+            if (!response.ok) return;
+            payload = await response.json();
+        } catch (_) {
+            return; // The full results request can still supply the favorites.
+        }
+        if (!Array.isArray(payload?.channels) || controller !== request
             || request.signal.aborted || !dialog.open || !loading || channels.length) return;
-        adoptSavedFavorites(response.payload, revision);
-        for (const channel of response.payload.channels) {
+        adoptSavedFavorites(payload, revision);
+        for (const channel of payload.channels) {
             if (!favorites.has(channel.id) || blacklist.has(channel.id) || seen.has(channel.id)
                 || !/^[A-Za-z0-9_]{1,25}$/.test(channel.login)) continue;
             seen.add(channel.id);
@@ -1780,7 +1747,7 @@
         }
         if (!channels.length) return;
         sortPage(channels);
-        for (const id of response.payload.profile_pending_ids || []) pendingProfiles.add(id);
+        for (const id of payload.profile_pending_ids || []) pendingProfiles.add(id);
         updateFavoriteTab();
         scheduleRender();
     }
@@ -1822,27 +1789,17 @@
         const url = browserRequestUrl(currentQuery, currentFilters, append ? previousCursor : '', savedFavorites);
         const cachedPage = origins && favoriteSync && rankedPages.get(url.href);
         const reusePage = cachedPage && Date.now() - cachedPage.savedAt < rankedPageLifetime;
-        const warm = !append && matchesPrefetch(prefetchedRequest, url) ? prefetchedRequest : null;
-        if (showFavorites && !reusePage && !warm?.ready && canPreviewFavorites(currentQuery, currentFilters, savedFavorites)) {
-            void loadFavoriteCards(warm?.favorites || fetchFavoritePreview(url, request.signal), request, revision);
+        const previewFavorites = showFavorites && !reusePage && (savedFavorites || favorites.size) && activeTab === 'browse'
+            && !currentQuery && currentFilters.sort === 'for_you'
+            && Object.keys(currentFilters).every(key => key === 'sort' || key === 'recommended');
+        if (previewFavorites) {
+            void loadFavoriteCards(url, request, revision);
         }
         try {
-            let prefetched = reusePage ? {ok: true, payload: cachedPage.payload} : null;
-            if (!append && prefetchedRequest) {
-                if (warm) {
-                    request.signal.addEventListener('abort', () => warm.controller.abort(), {once: true});
-                    prefetchedRequest = null;
-                    prefetched = await warm.promise;
-                    if (request.signal.aborted || !dialog.open) return;
-                } else {
-                    prefetchedRequest.controller.abort();
-                    prefetchedRequest = null;
-                }
-            }
-            const response = prefetched || await fetch(url, {signal: request.signal, cache: 'no-store', headers: {Accept: 'application/json'}});
-            const payload = prefetched ? prefetched.payload : await response.json();
+            const response = reusePage ? null : await fetch(url, {signal: request.signal, cache: 'no-store', headers: {Accept: 'application/json'}});
+            const payload = reusePage ? cachedPage.payload : await response.json();
             if (request.signal.aborted || !dialog.open) return;
-            if (!response.ok) {
+            if (response && !response.ok) {
                 throw new Error(payload.detail || "Live channels could not be loaded.");
             }
             if (savedFavorites) {
@@ -1898,17 +1855,19 @@
                 if (nextChannelTags.size !== channelTags.size || [...nextChannelTags].some(tag => !channelTags.has(tag))) sortedTags = null;
                 channelTags = nextChannelTags;
             }
-            const earlyFavorites = !append && channels.length ? new Map(channels.map(channel => [channel.id, channel])) : null;
-            let incomingChannels = payload.channels || [];
-            if (earlyFavorites && revision === favoriteRevision && channels.every(channel => favorites.has(channel.id))) {
-                // Use one ranked favorites snapshot for this page. The slower
-                // directory response can add recommendations without moving it.
-                incomingChannels = [...channels, ...incomingChannels.filter(channel => !favorites.has(channel.id))];
-            }
+            const hasEarlyFavorites = !append && channels.length > 0;
+            // Keep the ranked favorites in place when the directory can simply append recommendations.
+            const keepEarlyFavorites = hasEarlyFavorites && revision === favoriteRevision
+                && channels.every(channel => favorites.has(channel.id) && !blacklist.has(channel.id));
+            const earlyFavorites = hasEarlyFavorites && !keepEarlyFavorites
+                ? new Map(channels.map(channel => [channel.id, channel])) : null;
+            const incomingChannels = keepEarlyFavorites
+                ? (payload.channels || []).filter(channel => !favorites.has(channel.id)) : (payload.channels || []);
             if (!append && !reusePage && favoriteSync && revision === favoriteRevision) {
                 const key = browserRequestUrl(currentQuery, currentFilters).href;
                 if (rankedPages.size >= 8 && !rankedPages.has(key)) rankedPages.delete(rankedPages.keys().next().value);
-                rankedPages.set(key, {savedAt: Date.now(), payload: {...payload, channels: incomingChannels}});
+                const rankedChannels = keepEarlyFavorites ? [...channels, ...incomingChannels] : incomingChannels;
+                rankedPages.set(key, {savedAt: Date.now(), payload: {...payload, channels: rankedChannels}});
             }
             if (earlyFavorites) {
                 channels.length = 0;
