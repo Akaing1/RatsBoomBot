@@ -4,7 +4,7 @@ NOTICE_LABELS = {
     "sub": "Subscription", "resub": "Resubscription", "sub_gift": "Gift sub",
     "community_sub_gift": "Gift subs", "gift_paid_upgrade": "Gift subscription upgrade",
     "prime_paid_upgrade": "Prime subscription upgrade", "watch_streak": "Watch streak",
-    "raid": "Incoming raid",
+    "raid": "Incoming raid", "announcement": "Announcement",
 }
 
 

@@ -1448,16 +1448,19 @@ class RaidBossService(LiveMimic):
                (SELECT COALESCE(SUM(potion_used), 0) FROM raid_boss_attacks WHERE event_id = events.id) AS potion_attacks,
                (SELECT COALESCE(SUM(critical_hit), 0) FROM raid_boss_attacks WHERE event_id = events.id) AS critical_hits
         FROM raid_boss_events AS events
-        WHERE events.id = (
+        WHERE events.id = COALESCE(
+            (SELECT joined.event_id FROM mimic_channels AS joined
+             JOIN raid_boss_events AS shared ON shared.id = joined.event_id
+             WHERE joined.broadcaster_id = ? AND shared.status = 'active'), (
             SELECT id FROM raid_boss_events
             WHERE broadcaster_id = ?
             ORDER BY id DESC
             LIMIT 1
-        )
+        ))
         """
 
         async with self.db.acquire() as connection:
-            row = await connection.fetchone(query, (str(broadcaster_id),))
+            row = await connection.fetchone(query, (str(broadcaster_id), str(broadcaster_id)))
 
         if row is None:
             return None
@@ -1535,11 +1538,11 @@ class RaidBossService(LiveMimic):
             return []
 
         query = """
-        SELECT username, SUM(damage) AS total_damage
+        SELECT MAX(username) AS username, SUM(damage) AS total_damage
         FROM raid_boss_contributions
         WHERE event_id = ?
-        GROUP BY user_id, username
-        ORDER BY total_damage DESC, username COLLATE NOCASE
+        GROUP BY user_id
+        ORDER BY total_damage DESC, username COLLATE NOCASE, user_id
         """
 
         async with self.db.acquire() as connection:
@@ -1554,11 +1557,11 @@ class RaidBossService(LiveMimic):
             return []
 
         query = """
-        SELECT username, SUM(damage) AS total_damage
+        SELECT MAX(username) AS username, SUM(damage) AS total_damage
         FROM raid_boss_contributions
         WHERE event_id = ?
-        GROUP BY user_id, username
-        ORDER BY total_damage DESC, username COLLATE NOCASE
+        GROUP BY user_id
+        ORDER BY total_damage DESC, username COLLATE NOCASE, user_id
         LIMIT ?
         """
 

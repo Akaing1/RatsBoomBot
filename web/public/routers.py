@@ -375,6 +375,12 @@ async def public_channel_raid_page(request: Request, channel_name: str):
 
     config = profile.raid_bosses
     raid_state = await get_public_raid_state(services, broadcaster.id)
+    if request.query_params.get("panel") == "encounter":
+        return templates.TemplateResponse(
+            request=request, name="public/_raid_encounter.html",
+            context={"raid_metrics": raid_state["metrics"], "raid_contributors": raid_state["contributors"]},
+            headers={"Cache-Control": "no-store"},
+        )
     recent_events = await services.raid_bosses.get_recent_events(broadcaster.id)
     shop_items = (
         {"name": config.weapon_names.basic_sword, "item_id": "sword", "type": "Melee", "cost": config.weapon_cost},

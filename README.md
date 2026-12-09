@@ -104,7 +104,7 @@ Profiles live under `bot/channels/<channel_name>/`. Each profile can configure:
 - Selected first-chat shoutout users
 - Profile-specific game integrations
 
-The repository includes a disabled `template_profile` and an enabled developer profile for integration testing. Dashboard overrides are stored separately from profile defaults; resetting an override returns the channel to its configured default.
+The repository includes a disabled `template_profile`. Dashboard overrides are stored separately from profile defaults; resetting an override returns the channel to its configured default.
 
 ## Engagement Features
 

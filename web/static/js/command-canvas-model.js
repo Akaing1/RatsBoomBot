@@ -1,7 +1,7 @@
 /* Pure tree operations shared by the editor and its tests. Layout never drives execution. */
 (function(root) {
     'use strict';
-    const children = b => b.type === 'if' ? [['then', b.then], ['else', b.else]] : b.type === 'repeat' ? [['blocks', b.blocks]] : [];
+    const children = b => b.type === 'if' ? [['then', b.then], ['else', b.else]] : ['repeat', 'subcommand'].includes(b.type) ? [['blocks', b.blocks]] : [];
     function flatten(blocks, depth=0, out=[]) {
         blocks.forEach((block,index)=> {out.push({block,list:blocks,index,depth});for(const [,branch] of children(block))flatten(branch,depth+1,out);});return out;
     }
@@ -51,7 +51,8 @@
                 else if(block.type==='if'){
                     const yes=walk(block.then,available),no=walk(block.else,available);
                     available=new Set([...yes].filter(name=>no.has(name)));
-                }else if(block.type==='repeat')available=walk(block.blocks,available);
+                }else if(block.type==='subcommand')walk(block.blocks,available);
+                else if(block.type==='repeat')available=walk(block.blocks,available);
             }
             return available;
         }

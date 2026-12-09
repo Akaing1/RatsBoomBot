@@ -1,9 +1,21 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from bot.shared.commands.utility.kamikaze import KamikazeCommands
+
+
+@pytest.fixture(autouse=True)
+def ordinary_stream_date(monkeypatch):
+    """Exercise standard kamikaze rules independently of the holiday calendar."""
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 7, 1, 12, tzinfo=tz)
+
+    monkeypatch.setattr('bot.shared.commands.utility.kamikaze.datetime', Clock)
 
 
 def create_commands() -> KamikazeCommands:

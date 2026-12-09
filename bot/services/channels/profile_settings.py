@@ -47,6 +47,9 @@ class ProtectedUser:
 
 
 PROFILE_SETTING_DEFINITIONS = (
+    ProfileSettingDefinition("stream_start_messages", "Stream start messages", "Opening messages",
+        "The bot posts these in Twitch chat when you go live. Enter up to three messages, one per line. Pin the one you want in chat. Leave blank to turn off.",
+        maximum_length=1502, rows=3),
     ProfileSettingDefinition("ad_announcement_message", "Ad announcements", "Ad message", "Sent before a scheduled ad break. Use {time} for the remaining time in minutes:seconds.", maximum_length=450),
     ProfileSettingDefinition("ad_warning_seconds", "Ad announcements", "Seconds before the ad", "Send the warning this many seconds before a scheduled ad. Timing is checked every 5 seconds.", value_type="integer", minimum=5, maximum=1800, rows=1),
     ProfileSettingDefinition("ad_message_type", "Ad announcements", "Send as", "Choose a normal chat message or a Twitch announcement.", value_type="choice", choices=("message", "announcement")),
@@ -140,7 +143,6 @@ PROFILE_SETTING_DEFINITIONS += tuple(
 )
 
 PROFILE_SETTINGS_BY_KEY = {definition.key: definition for definition in PROFILE_SETTING_DEFINITIONS}
-DEVELOPER_PROFILE_MIGRATION_VERSION = 2
 
 
 class ProfileSettingsService:
@@ -313,42 +315,6 @@ class ProfileSettingsService:
         self.refresh_active_profile(broadcaster_id)
         LOGGER.info("[Profiles] Removed protected user %s for broadcaster %s.", user_id, broadcaster_id)
 
-        return True
-
-    async def migrate_developer_profile(self, broadcaster_id: str, profile: ChannelProfile) -> bool:
-        broadcaster_id = str(broadcaster_id)
-        query = "SELECT migration_version FROM channel_profile_migrations WHERE broadcaster_id = ?"
-
-        async with self.db.acquire() as connection:
-            row = await connection.fetchone(query, (broadcaster_id,))
-
-            if row and int(row["migration_version"]) >= DEVELOPER_PROFILE_MIGRATION_VERSION:
-                return False
-
-            for definition in PROFILE_SETTING_DEFINITIONS:
-                value = self.get_profile_value(profile, definition.key)
-                await connection.execute(
-                    """
-                    INSERT INTO channel_profile_overrides (broadcaster_id, setting_name, setting_value, updated_by, updated_at)
-                    VALUES (?, ?, ?, 'developer-profile-migration', CURRENT_TIMESTAMP)
-                    ON CONFLICT(broadcaster_id, setting_name) DO NOTHING
-                    """,
-                    (broadcaster_id, definition.key, self.serialize_value(value))
-                )
-
-            await connection.execute(
-                """
-                INSERT INTO channel_profile_migrations (broadcaster_id, migration_version, migrated_at)
-                VALUES (?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(broadcaster_id) DO UPDATE SET
-                    migration_version = excluded.migration_version,
-                    migrated_at = CURRENT_TIMESTAMP
-                """,
-                (broadcaster_id, DEVELOPER_PROFILE_MIGRATION_VERSION)
-            )
-
-        await self.load_overrides()
-        LOGGER.info("[Profiles] Migrated editable developer profile defaults for broadcaster %s.", broadcaster_id)
         return True
 
     async def set_override(self, broadcaster_id: str, setting_name: str, raw_value: str, updated_by: str) -> ProfileSettingState:
@@ -641,6 +607,11 @@ class ProfileSettingsService:
             return value
 
         value = raw_value.strip()
+        if definition.key == "stream_start_messages":
+            messages = [line.strip() for line in value.splitlines() if line.strip()]
+            if len(messages) > 3 or any(len(line) > 500 for line in messages):
+                raise ValueError("Enter up to three opening messages of 500 characters each.")
+            value = "\n".join(messages)
         if definition.key in {"automatic_shoutouts.raid_message", "automatic_shoutouts.event_message"}:
             allowed = {"username", "game_name", "channel_url", "viewer_count", "amount", "trigger", "viewer_word"}
             for _, name, spec, conversion in Formatter().parse(value):
