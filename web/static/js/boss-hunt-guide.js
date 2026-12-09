@@ -1,6 +1,29 @@
 (() => {
     const nav = document.querySelector('[data-hunt-nav]');
     if (!nav) return;
+    const encounter = document.getElementById('public-raid-live-panel');
+    if (encounter) {
+        const url = new URL(location.href);
+        url.searchParams.set('panel', 'encounter');
+        let refreshing = false;
+        setInterval(async () => {
+            if (document.hidden || refreshing) return;
+            refreshing = true;
+            try {
+                const response = await fetch(url, {cache: 'no-store'});
+                if (!response.ok || response.redirected) return;
+                const html = await response.text();
+                const expanded = encounter.querySelector('details')?.open;
+                encounter.innerHTML = html;
+                const details = encounter.querySelector('details');
+                if (details && expanded) details.open = true;
+            } catch {
+                // Keep the last successful standings until the next refresh.
+            } finally {
+                refreshing = false;
+            }
+        }, 30000);
+    }
     const panels = [...document.querySelectorAll('.public-raid-guide > details')];
     const labels = ['Shop', 'Crafting', 'How to play', 'Rewards', 'Commands', 'History'];
     const buttons = panels.map((panel, index) => {

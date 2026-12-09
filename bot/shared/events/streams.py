@@ -58,6 +58,11 @@ class StreamEvents(commands.Component):
         services.live_chat.start_youtube_for_twitch_stream(broadcaster_id)
         await services.passive_points.start_for_stream(broadcaster_id, stream_id)
         profile = get_active_profile(broadcaster_id)
+        if profile and profile.stream_start_messages and services.features.is_enabled(broadcaster_id, FeatureName.CHANNEL):
+            try:
+                await self.post_opening_messages(broadcaster_id, stream_id, profile.stream_start_messages)
+            except Exception:
+                LOGGER.exception("Could not post opening messages for channel %s", broadcaster_id)
         raids_enabled = profile is not None and services.features.is_enabled(broadcaster_id, FeatureName.RAID_BOSSES)
 
         if not raids_enabled:
@@ -81,6 +86,19 @@ class StreamEvents(commands.Component):
             await services.raid_bosses.start_reminders(broadcaster_id, stream_id)
         elif raids_enabled:
             await services.raid_bosses.schedule_spawn(broadcaster_id, profile.raid_bosses, stream_id=stream_id)
+
+    async def post_opening_messages(self, channel_id, stream_id, messages):
+        services = self.bot.services
+        # EventSub can redeliver online events, including after a bot restart.
+        async with services.db.acquire() as connection:
+            claimed = await connection.fetchone(
+                "INSERT OR IGNORE INTO stream_start_posts VALUES (?, ?) RETURNING stream_id",
+                (channel_id, stream_id),
+            )
+        if claimed:
+            channel = self.bot.create_partialuser(channel_id)
+            for message in messages.splitlines():
+                await services.chat_identity.send_message(channel, message)
 
     @commands.Component.listener()
     async def event_stream_offline(self, payload) -> None:
