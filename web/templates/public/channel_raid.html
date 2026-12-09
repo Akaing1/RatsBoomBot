@@ -43,56 +43,7 @@
 
         <div class="hunt-arena">
         <section id="public-raid-live-panel" class="panel public-raid-panel">
-            {% if raid_metrics and raid_metrics.status == 'active' %}
-                <div class="panel-header">
-                    <div><p class="eyebrow">Active encounter</p><h2 id="public-raid-boss-name">{{ raid_metrics.boss_name }}</h2></div>
-                    <span class="channel-state live">In progress</span>
-                </div>
-
-                <div class="raid-monitor-heading">
-                    <p id="public-raid-boss-details">{{ raid_metrics.boss_tier | title }} Boss &middot; {{ raid_metrics.boss_type | title }} &middot; {% if raid_metrics.boss_tier == 'tutorial' %}Active until defeated &middot; Stream {{ raid_metrics.streams_used }}{% else %}Stream {{ raid_metrics.streams_used }} of {{ raid_metrics.stream_limit }}{% endif %}</p>
-                    <strong id="public-raid-hp-text">{{ "{:,}".format(raid_metrics.current_hp) }}/{{ "{:,}".format(raid_metrics.max_hp) }} HP</strong>
-                </div>
-
-                <div class="progress-track raid-hp-track"><span id="public-raid-hp-bar" style="width: {{ raid_metrics.hp_percent }}%"></span></div>
-
-                <div class="public-raid-stats">
-                    <article><span>Damage dealt</span><strong id="public-raid-damage">{{ "{:,}".format(raid_metrics.total_damage) }}</strong></article>
-                    <article><span>Attackers</span><strong id="public-raid-attackers">{{ raid_metrics.unique_attackers }}</strong></article>
-                    <article><span>Total attacks</span><strong id="public-raid-attacks">{{ raid_metrics.total_attacks }}</strong></article>
-                    <article><span>Base reward</span><strong id="public-raid-reward">{{ "{:,}".format(raid_metrics.max_hp) }}</strong></article>
-                </div>
-
-                <div class="public-raid-contributors">
-                    <div class="public-raid-contributors-header">
-                        <h3>Current contributors</h3>
-                        <span id="public-raid-fighter-count">{{ raid_contributors | length }} fighters</span>
-                    </div>
-
-                    <ol id="public-raid-top-contributors">
-                        {% for contributor in raid_contributors[:5] %}
-                            <li><span><strong>#{{ contributor.rank }}</strong>{{ contributor.username }}</span><b>{{ "{:,}".format(contributor.damage) }} damage</b></li>
-                        {% endfor %}
-                    </ol>
-
-                    <details id="public-raid-more-contributors" class="public-raid-contributors-more{% if raid_contributors | length <= 5 %} public-raid-is-hidden{% endif %}">
-                        <summary id="public-raid-more-summary">Show all {{ raid_contributors | length }} contributors</summary>
-                        <ol id="public-raid-extra-contributors">
-                            {% for contributor in raid_contributors[5:] %}
-                                <li><span><strong>#{{ contributor.rank }}</strong>{{ contributor.username }}</span><b>{{ "{:,}".format(contributor.damage) }} damage</b></li>
-                            {% endfor %}
-                        </ol>
-                    </details>
-
-                    <p id="public-raid-contributors-empty" class="public-raid-contributors-empty{% if raid_contributors %} public-raid-is-hidden{% endif %}">No one has attacked this boss yet.</p>
-                </div>
-            {% else %}
-                <div class="compact-empty-state public-raid-idle">
-                    <p class="eyebrow">Boss Hunt encounter</p>
-                    <h2>No active boss</h2>
-                    <p>The next encounter will appear here automatically after it spawns.</p>
-                </div>
-            {% endif %}
+            {% include "public/_raid_encounter.html" %}
         </section>
 
         <aside class="panel hunt-ready">
