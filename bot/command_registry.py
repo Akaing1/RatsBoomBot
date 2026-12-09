@@ -333,7 +333,6 @@ HIDDEN_SHARED_COMMANDS = (
 
 PROFILE_TEST_COMMANDS = {
     "barbatos2upusr3x": "templatetest",
-    "developer_ninjakaing": "devtest",
     "lunaaratv": "lunatest",
     "milky_galaxyvt": "milkygalaxytest",
     "ninjakaing": "ninjatest",

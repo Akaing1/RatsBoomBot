@@ -140,7 +140,6 @@ PROFILE_SETTING_DEFINITIONS += tuple(
 )
 
 PROFILE_SETTINGS_BY_KEY = {definition.key: definition for definition in PROFILE_SETTING_DEFINITIONS}
-DEVELOPER_PROFILE_MIGRATION_VERSION = 2
 
 
 class ProfileSettingsService:
@@ -313,42 +312,6 @@ class ProfileSettingsService:
         self.refresh_active_profile(broadcaster_id)
         LOGGER.info("[Profiles] Removed protected user %s for broadcaster %s.", user_id, broadcaster_id)
 
-        return True
-
-    async def migrate_developer_profile(self, broadcaster_id: str, profile: ChannelProfile) -> bool:
-        broadcaster_id = str(broadcaster_id)
-        query = "SELECT migration_version FROM channel_profile_migrations WHERE broadcaster_id = ?"
-
-        async with self.db.acquire() as connection:
-            row = await connection.fetchone(query, (broadcaster_id,))
-
-            if row and int(row["migration_version"]) >= DEVELOPER_PROFILE_MIGRATION_VERSION:
-                return False
-
-            for definition in PROFILE_SETTING_DEFINITIONS:
-                value = self.get_profile_value(profile, definition.key)
-                await connection.execute(
-                    """
-                    INSERT INTO channel_profile_overrides (broadcaster_id, setting_name, setting_value, updated_by, updated_at)
-                    VALUES (?, ?, ?, 'developer-profile-migration', CURRENT_TIMESTAMP)
-                    ON CONFLICT(broadcaster_id, setting_name) DO NOTHING
-                    """,
-                    (broadcaster_id, definition.key, self.serialize_value(value))
-                )
-
-            await connection.execute(
-                """
-                INSERT INTO channel_profile_migrations (broadcaster_id, migration_version, migrated_at)
-                VALUES (?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(broadcaster_id) DO UPDATE SET
-                    migration_version = excluded.migration_version,
-                    migrated_at = CURRENT_TIMESTAMP
-                """,
-                (broadcaster_id, DEVELOPER_PROFILE_MIGRATION_VERSION)
-            )
-
-        await self.load_overrides()
-        LOGGER.info("[Profiles] Migrated editable developer profile defaults for broadcaster %s.", broadcaster_id)
         return True
 
     async def set_override(self, broadcaster_id: str, setting_name: str, raw_value: str, updated_by: str) -> ProfileSettingState:

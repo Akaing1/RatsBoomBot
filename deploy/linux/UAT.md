@@ -10,8 +10,8 @@ UAT runs beside production on the Raspberry Pi without sharing code, processes, 
 | Dashboard port | `4345` | `4346` |
 | Twitch adapter port | `4343` | `4344` |
 | Public URL | `https://ratsboombot.com` | `https://uat.ratsboombot.com` |
-| Bot account | RatsBoomBot | akaing1 |
-| Broadcaster | Production channels | developer_ninjakaing |
+| Bot account | RatsBoomBot | explosiveratv3 |
+| Broadcaster | Production channels | Designated UAT channel |
 | SQLite data | Production checkout | UAT checkout |
 
 ## 1. Create the UAT Twitch application
@@ -24,7 +24,7 @@ https://uat.ratsboombot.com/admin/oauth/channel
 https://uat.ratsboombot.com/oauth/channel/connect
 ```
 
-Use the application's client ID and secret only in `/opt/ratsboombot-uat/.env`. The bot account is `akaing1`; authorize only `developer_ninjakaing` as the broadcaster.
+Use the application's client ID and secret only in `/opt/ratsboombot-uat/.env`. The bot account is `explosiveratv3`; authorize only the designated UAT broadcaster.
 
 For YouTube chat testing, enable the YouTube Data API v3 in a Google Cloud project and create an OAuth 2.0 Web application with this authorized redirect URI:
 
@@ -93,8 +93,8 @@ sudo -u rats-bot .venv/bin/python -m scripts.create_owner
 
 Then open `https://uat.ratsboombot.com/admin`:
 
-1. Authorize `akaing1` through the bot OAuth link.
-2. Authorize `developer_ninjakaing` as the broadcaster.
+1. Authorize `explosiveratv3` through the bot OAuth link.
+2. Authorize the designated UAT broadcaster.
 3. Confirm the health response reports `"environment": "uat"`.
 4. Confirm production still reports `"environment": "production"`.
 
@@ -114,7 +114,7 @@ The workflow is guarded by this variable. When enabled, pushes to `uat` and `rel
 2. Create feature branches from that release branch.
 3. Open each feature PR back into `release/x.y.z`.
 4. After validation passes, the exact PR commit deploys to `https://uat.ratsboombot.com`.
-5. Test with `akaing1` in `developer_ninjakaing`, then merge the feature PR.
+5. Test with `explosiveratv3` in the designated UAT channel, then merge the feature PR.
 6. The resulting push deploys the integrated release branch to UAT again.
 7. When the release is verified, open a PR from `release/x.y.z` into `master` with the final version bump.
 

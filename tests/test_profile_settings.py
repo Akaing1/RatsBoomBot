@@ -91,7 +91,7 @@ def test_generic_profile_starts_with_standard_commands() -> None:
 async def test_profile_override_updates_and_resets_active_profile(tmp_path) -> None:
     database_path = tmp_path / "profiles.db"
     base_profile = ChannelProfile(
-        channel_name="developer_ninjakaing",
+        channel_name="test_channel",
         community_messages=CommunityMessages(follow="Original follow")
     )
     activate_profile("channel-1", base_profile)
@@ -190,21 +190,6 @@ def test_raid_boss_names_require_a_nonempty_choice() -> None:
     for invalid in ("  \n  ", "x" * 101):
         with pytest.raises(ValueError):
             ProfileSettingsService.validate_value(definition, invalid)
-
-
-@pytest.mark.asyncio
-async def test_developer_profile_migration_is_idempotent(tmp_path) -> None:
-    database_path = tmp_path / "profiles.db"
-    profile = ChannelProfile(channel_name="developer_ninjakaing", timer_messages=("One", "Two"))
-
-    async with asqlite.create_pool(str(database_path)) as database:
-        service = ProfileSettingsService(database)
-        await service.setup()
-
-        assert await service.migrate_developer_profile("channel-1", profile) is True
-        assert await service.migrate_developer_profile("channel-1", profile) is False
-        assert service.overrides["channel-1"]["timer_messages"] == "One\nTwo"
-        assert "points.points_per_message" not in service.overrides["channel-1"]
 
 
 def test_streamer_editable_settings_protect_points_and_custom_redeems() -> None:
