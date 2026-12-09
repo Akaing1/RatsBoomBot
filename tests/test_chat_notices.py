@@ -51,6 +51,7 @@ def test_gigantified_emote_flag_survives_dashboard_and_preview_messages():
     ("sub_gift", {}, "Gift sub"), ("community_sub_gift", {}, "Gift subs"),
     ("watch_streak", {"streak_count": 10}, "Watch streak"),
     ("prime_paid_upgrade", {}, "Prime subscription upgrade"),
+    ("announcement", {}, "Announcement"), ("shared_chat_announcement", {}, "Announcement"),
     ("raid", {"viewer_count": 25}, "Incoming raid"),
 ])
 def test_dashboard_and_preview_share_notification_display(kind, data, label):
@@ -79,8 +80,8 @@ def test_watch_streak_needs_no_new_sdk_fields_and_unhandled_notices_are_ignored(
     del payload.watch_streak
     payload.system_message = "Viewer watched 10 consecutive streams!"
     assert "10 consecutive streams" in service.publish_twitch_notification(payload).notice
-    assert service.publish_twitch_notification(notice_payload("announcement")) is None
-    assert chat_event("channel.chat.notification", {"notice_type": "announcement"}) is None
+    assert service.publish_twitch_notification(notice_payload("unhandled")) is None
+    assert chat_event("channel.chat.notification", {"notice_type": "unhandled"}) is None
 
 
 @pytest.mark.parametrize('count', [1, 10])

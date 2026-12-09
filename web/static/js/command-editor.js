@@ -3,11 +3,11 @@
     const root=document.querySelector('[data-command-editor]');if(!root)return;
     const M=window.CommandCanvasModel, list=root.querySelector('[data-command-list]'), status=root.querySelector('[data-command-status]');
     const endpoint=(document.body.dataset.channelRoot||'/channel')+'/api/for-you/commands', csrf=root.closest('[data-workspace-page]').dataset.csrf;
-    const names={reply:'Send message',if:'If / else',random:'Random message',counter:'Counter',random_number:'Random Number'};
-    const conditions={has_argument:'An argument was provided',argument_equals:'Arguments equal',is_moderator:'Viewer is a moderator or broadcaster',is_broadcaster:'Viewer is the broadcaster'};
+    const names={subcommand:'Subcommand',reply:'Send message',if:'If / else',random:'Random message',counter:'Counter',random_number:'Random Number'};
+    const conditions={user_equals:'Viewer username equals',has_argument:'An argument was provided',argument_equals:'Arguments equal',is_moderator:'Viewer is a moderator or broadcaster',is_broadcaster:'Viewer is the broadcaster'};
     const values={'user.name':'Caller → name','user.mention':'Caller → @mention','user.channel':'Caller → Twitch channel URL','arg.name':'Argument → username','arg.mention':'Argument → @mention','arg.channel':'Argument → Twitch channel URL','channel.name':'This channel → name','channel.url':'This channel → URL',args:'All arguments',arg1:'First argument',user:'Caller name (legacy)',channel:'Channel name (legacy)'};
     let items=[],selected=null,draft=null,active=null,insertion=null,dirty=false,busy=false,loaded=false,loading=false,expanded=false,zoom=1;
-    let testArgs='',testRole='everyone',testResult=null,testBusy=false, generation=0;
+    let testUser='TestViewer',testArgs='',testRole='everyone',testResult=null,testBusy=false, generation=0;
     let knownCounters={}, countersLoading=false, counterFeedback='', counterSaving=false, counterOpen=false, counterOpener=null;
     let scroll={left:0,top:0}, clipboard=null, menu=null, menuOrigin=null;
     function el(tag,text,cls) {const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
@@ -34,11 +34,12 @@
         for(const [key,text]of Object.entries({'':'Insert a value…',...values,...Object.fromEntries(M.availableRandomBefore(draft.blocks,active).map(name=>['random.'+name,'Random result → '+name])),...Object.fromEntries([...new Set([...Object.keys(knownCounters),...M.flatten(draft.blocks).filter(x=>x.block.type==='counter').map(x=>x.block.name).filter(n=>/^[a-z][a-z0-9_]{0,31}$/.test(n))])].map(n=>['counter.'+n,'Counter → '+n]))})){ const o=el('option',text);o.value=key;pick.append(o);}
         pick.addEventListener('change',()=>{if(!pick.value)return;input.setRangeText(`{${pick.value}}`,input.selectionStart,input.selectionEnd,'end');update(input.value);mark();updateSummary();pick.value='';input.focus();});parent.append(pick);
     }
-    function summary(b){if(b.type==='random_number')return `${b.name}: ${b.min} to ${b.max}`;return b.type==='counter'?`${b.name}: ${b.operation} ${b.value}`:b.type==='reply'?b.message:b.type==='random'?`${b.choices.length} possible replies`:b.type==='repeat'?`${b.count} repetitions`:conditions[b.condition];}
+    function summary(b){if(b.type==='subcommand')return '!'+draft.name+' '+b.name;if(b.type==='random_number')return `${b.name}: ${b.min} to ${b.max}`;return b.type==='counter'?`${b.name}: ${b.operation} ${b.value}`:b.type==='reply'?b.message:b.type==='random'?`${b.choices.length} possible replies`:b.type==='repeat'?`${b.count} repetitions`:conditions[b.condition];}
     function updateSummary(){root.querySelectorAll('.cc-node').forEach(n=>{if(n._block===active)n.querySelector('.cc-node-summary').textContent=summary(active);});}
-    function create(type) {if(type==='random_number')return {type,name:'roll',min:1,max:100};if(type==='counter')return {type,name:'deaths',operation:'add',value:1};return type==='reply'?{type,message:'Hello, {user.name}!'}:type==='if'?{type,condition:'has_argument',value:'',then:[],else:[]}:type==='random'?{type,choices:['Yes!','No!']}:{type,count:2,blocks:[]};}
+    function create(type) {if(type==='subcommand')return {type,name:'wins',blocks:[]};if(type==='random_number')return {type,name:'roll',min:1,max:100};if(type==='counter')return {type,name:'deaths',operation:'add',value:1};return type==='reply'?{type,message:'Hello, {user.name}!'}:type==='if'?{type,condition:'has_argument',value:'',then:[],else:[]}:type==='random'?{type,choices:['Yes!','No!']}:{type,count:2,blocks:[]};}
     function add(type,target=insertion||draft.blocks,point=null) {
         if(busy||!draft||M.flatten(draft.blocks).length>=40)return notify('A command can have at most 40 blocks.',true);
+        if(type==='subcommand')target=draft.blocks;
         const b=create(type);target.push(b);
         if(!M.withinDepth(draft.blocks)){target.pop();return notify('Limit branches to six levels.',true);}
         if(point)b.position=point;M.arrange(draft.blocks);active=b;if(!point)scroll={left:Math.max(0,b.position.x*zoom-40),top:Math.max(0,b.position.y*zoom-100)};mark();render();
@@ -57,6 +58,7 @@
         parent.append(el('h4',active?(names[active.type]||'Legacy Repeat'):'Block properties'));
         if(!active){parent.append(el('p','Select a block to edit its properties.','cc-hint'));return;}
         const b=active;
+        if(b.type==='subcommand')field(parent,'Subcommand path (e.g. reset wins)',b.name,v=>{b.name=v;updateSummary();}).maxLength=100;
         if(b.type==='reply')message(parent,b.message,v=>b.message=v);
         if(b.type==='random_number'){
             field(parent,'Result name',b.name,v=>{b.name=v;updateSummary();}).maxLength=32;
@@ -78,7 +80,7 @@
         }
         if(b.type==='if') {
             field(parent,'Condition',b.condition,v=>{b.condition=v;render();},conditions);
-            if(b.condition==='argument_equals')field(parent,'Compare with',b.value,v=>b.value=v).maxLength=100;
+            if(['argument_equals','user_equals'].includes(b.condition))field(parent,'Compare with',b.value,v=>b.value=v).maxLength=100;
         }
         if(b.type==='repeat'){const n=field(parent,'Repeats',b.count,v=>{b.count=Number(v);updateSummary();});n.type='number';n.min=1;n.max=5;}
         const entries=M.flatten(draft.blocks), current=entries.find(x=>x.block===b), actions=el('div',undefined,'cc-actions');
@@ -118,7 +120,7 @@
         view.setAttribute('aria-label','Command canvas');view.tabIndex=0;spacer.append(world);view.append(spacer);parent.append(view);
         const entries=M.flatten(draft.blocks), ports=[], nodes=new Map();
         const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.classList.add('cc-wires');world.append(svg);
-        const trigger=el('div','When this command is used','cc-trigger');world.append(trigger);
+        const trigger=el('div',draft.trigger?'When the chat phrase matches':'When this command is used','cc-trigger');world.append(trigger);
         function port(owner,branch,label,x,y){const p=button(label,()=>{insertion=branch;notify(`Adding blocks to ${label}.`);render();});p.className='cc-port'+(insertion===branch?' is-target':'');p.setAttribute('aria-pressed',String(insertion===branch));p.style.left=x+'px';p.style.top=y+'px';p._target=branch;p.dataset.dropPort='';world.append(p);ports.push({p,owner,branch,label,x,y});}
         port(null,draft.blocks,'Main flow +',40,75);
         entries.forEach(({block,index,list:sequence},i)=>{
@@ -137,7 +139,7 @@
                 const cancel=()=>{block.position={x:start.x,y:start.y};n.removeEventListener('pointermove',moving);n.removeEventListener('pointerup',end);n.removeEventListener('pointercancel',cancel);render();};
                 n.addEventListener('pointermove',moving);n.addEventListener('pointerup',end);n.addEventListener('pointercancel',cancel);
             });
-            M.children(block).forEach(([key,branch],j)=>port(block,branch,key==='then'?'True +':key==='else'?'False +':'Repeat body +',block.position.x+j*125,block.position.y+88));
+            M.children(block).forEach(([key,branch],j)=>port(block,branch,key==='then'?'True +':key==='else'?'False +':block.type==='subcommand'?'Actions +':'Repeat body +',block.position.x+j*125,block.position.y+88));
         });
         function draw() {
             let width=900,height=550;
@@ -153,11 +155,12 @@
         view.addEventListener('dragover',e=>{if(!busy)e.preventDefault();});view.addEventListener('drop',e=>{e.preventDefault();const type=e.dataTransfer.getData('text/plain');if(!names[type]||busy)return;const bounds=world.getBoundingClientRect(),hit=e.target.closest('[data-drop-port]');add(type,hit?hit._target:insertion||draft.blocks,{x:Math.max(0,Math.min(20000,(e.clientX-bounds.left)/zoom)),y:Math.max(0,Math.min(20000,(e.clientY-bounds.top)/zoom))});});
     }
     function renderTest(parent){parent.append(el('h4','Test command'),el('p','Preview only — no messages are sent.','cc-hint'));
+        field(parent,'Test username',testUser,v=>testUser=v,null,false).maxLength=25;
         field(parent,'Test arguments',testArgs,v=>testArgs=v,null,false).maxLength=500;
         field(parent,'Test viewer role',testRole,v=>testRole=v,{everyone:'Everyone',moderator:'Moderator',broadcaster:'Broadcaster'},false);
         const result=el('div');result.dataset.testResult='';result.setAttribute('role','status');
         if(testResult)result.append(el('pre',Object.entries(testResult.random||{}).map(([name,value])=>`${name}: ${value}`).join('\n'),'cc-result'),el('pre',Object.entries(testResult.counters||{}).map(([name,value])=>`${name}: ${value}`).join('\n'),'cc-result'),el('pre',testResult.trace.join('\n'),'cc-result'),el('pre',testResult.messages.join('\n')||'No messages.','cc-result'));
-        const test=button(testBusy?'Testing…':'Run test',async()=>{if(testBusy)return;testBusy=true;test.disabled=true;const stamp=generation;try{const response=await request({action:'test',definition:JSON.stringify(draft),args:testArgs,role:testRole});if(stamp===generation){testResult=response;}}finally{testBusy=false;if(draft)render();}});test.disabled=testBusy;parent.append(test,result);
+        const test=button(testBusy?'Testing…':'Run test',async()=>{if(testBusy)return;testBusy=true;test.disabled=true;const stamp=generation;try{const response=await request({action:'test',definition:JSON.stringify(draft),args:testArgs,role:testRole,test_user:testUser});if(stamp===generation){testResult=response;}}finally{testBusy=false;if(draft)render();}});test.disabled=testBusy;parent.append(test,result);
     }
     async function refreshCounters(){
         if(countersLoading)return;countersLoading=true;counterFeedback='';renderCounters();
@@ -241,6 +244,12 @@
             const top=el('div',undefined,'cc-editor-header');top.append(el('strong',expanded?'Command sandbox':'Command editor'),button(expanded?'Exit full screen':'Full screen',()=>{expanded=!expanded;render();}));if(expanded){const stateToggle=button(draft.enabled?'Enabled':'Disabled',()=>{draft.enabled=!draft.enabled;mark();render();},`state-toggle cc-toggle ${draft.enabled?'live':'is-off'}`);stateToggle.setAttribute('role','switch');stateToggle.setAttribute('aria-label','Enable command');stateToggle.setAttribute('aria-checked',String(draft.enabled));top.insertBefore(stateToggle,top.lastChild);}controls.append(top);
             const feedback=el('p',status.textContent,status.classList.contains('cc-error')?'cc-error':'');feedback.dataset.commandFeedback='';feedback.setAttribute('role','status');controls.append(feedback);
             const settings=el('div',undefined,'cc-settings');field(settings,'Command name (without !)',draft.name,v=>draft.name=v).maxLength=32;field(settings,'Who can use it?',draft.permission,v=>draft.permission=v,{everyone:'Everyone',moderator:'Moderators and broadcaster',broadcaster:'Broadcaster only'});const cd=field(settings,'Channel cooldown (seconds)',draft.cooldown,v=>draft.cooldown=Number(v));cd.type='number';cd.min=0;cd.max=3600;controls.append(settings);
+            field(settings,'Run when',draft.trigger?.mode||'command',mode=>{
+                if(mode==='command')delete draft.trigger;
+                else draft.trigger={mode,phrase:draft.trigger?.phrase||''};
+                render();
+            },{command:'Command is used',exact:'Chat equals phrase',contains:'Chat contains phrase'});
+            if(draft.trigger)field(settings,'Chat phrase',draft.trigger.phrase,v=>draft.trigger.phrase=v).maxLength=100;
             const workspace=el('div',undefined,'cc-studio'),toolbox=el('aside',undefined,'cc-toolbox');toolbox.append(el('h4','Blocks'));
             for(const [type,name]of Object.entries(names)){const b=button('+ '+name,()=>add(type));b.draggable=true;b.addEventListener('dragstart',e=>e.dataTransfer.setData('text/plain',type));toolbox.append(b);}toolbox.append(el('p','Drag a block onto the canvas, or choose a branch and click to add.','cc-hint'));
             const canvas=el('div',undefined,'cc-stage'),right=el('aside',undefined,'cc-sidebar'),inspector=el('div',undefined,'cc-inspector'),test=el('div',undefined,'cc-test');renderCanvas(canvas);renderInspector(inspector);renderTest(test);right.append(inspector,test);workspace.append(toolbox,canvas,right);controls.append(workspace);

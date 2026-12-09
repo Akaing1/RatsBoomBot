@@ -160,9 +160,6 @@ async def load_channel_components(bot) -> None:
             )
             continue
 
-        if channel_name == "developer_ninjakaing":
-            await bot.services.profile_settings.migrate_developer_profile(broadcaster_id, profile)
-
         profile = bot.services.profile_settings.apply_overrides(broadcaster_id, profile)
 
         LOGGER.info(

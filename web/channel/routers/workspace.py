@@ -272,7 +272,7 @@ async def update_custom_command_counter(request: Request, csrf_token: str = Form
 async def save_custom_command(request: Request, csrf_token: str = Form(...),
                               action: str = Form(...), definition: str = Form(..., max_length=32000),
                               revision: int = Form(0, ge=0), args: str = Form('', max_length=500),
-                              role: str = Form('everyone'), original_name: str = Form('', max_length=32)):
+                              role: str = Form('everyone'), test_user: str = Form('TestViewer', max_length=25), original_name: str = Form('', max_length=32)):
     import json
     from bot.command_blocks import validate_command, execute
     from storage.custom_commands import change_command, run_command
@@ -288,7 +288,7 @@ async def save_custom_command(request: Request, csrf_token: str = Form(...),
         raise HTTPException(status_code=400, detail='Invalid block data.') from error
     if action == 'test':
         try:
-            result = await run_command(db, channel, command, preview=True, user='TestViewer', channel_name='YourChannel', args=args, role=role)
+            result = await run_command(db, channel, command, preview=True, user=test_user if isinstance(test_user, str) else 'TestViewer', channel_name='YourChannel', args=args, role=role)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         return JSONResponse(result, headers={'Cache-Control': 'no-store'})

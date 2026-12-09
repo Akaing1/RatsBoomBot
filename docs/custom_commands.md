@@ -97,3 +97,30 @@ counters that have not run yet show 0. Counters remain visible after their last
 command is deleted, marked as unused. Refresh counters or return to the tab to
 load current values; refreshing does not discard an open command draft. Preview
 results are simulated and do not replace saved values in this panel.
+
+**Viewer-specific replies.** Choose **Viewer username equals** in an If / else
+block. Enter a Twitch login with or without @. Matching ignores case. The test
+panel accepts a test username so you can exercise both branches.
+
+**Automatic replies.** Change **Run when** to **Chat equals phrase** or **Chat
+contains phrase**, enter a phrase such as `hi meinya`, and add a Send message
+block with `Hi {user.name}!`. Enable the saved definition. Phrase matches ignore
+case. If several enabled phrases match one chat line, the first command by name
+handles it. Permissions and the shared custom-command cooldown still apply.
+
+**Grouped commands.** Name a command `aram`. Add a **Subcommand** for each path
+and select its **Actions +** port to add blocks. Paths match the full arguments
+and may contain spaces. For example:
+
+| Path | Actions |
+| --- | --- |
+| wins | Increase aram_wins by 1 |
+| losses | Increase aram_losses by 1 |
+| score | Send `Record: {counter.aram_wins} W / {counter.aram_losses} L` |
+| reset wins | Set aram_wins to 0 |
+| reset losses | Set aram_losses to 0 |
+| reset all | Set both counters to 0 |
+
+Main-flow blocks still run on every invocation. Put a moderator condition inside
+each write or reset path if only moderators and the broadcaster should change the
+record. Counters persist until reset, so the streamer controls the year boundary.
