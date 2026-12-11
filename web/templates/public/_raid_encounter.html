@@ -24,20 +24,13 @@
                         <span id="public-raid-fighter-count">{{ raid_contributors | length }} fighters</span>
                     </div>
 
-                    <ol id="public-raid-top-contributors">
-                        {% for contributor in raid_contributors[:5] %}
+                    <ol id="public-raid-top-contributors" tabindex="0" aria-label="Ranked contributors">
+                        {% for contributor in raid_contributors %}
                             <li><span><strong>#{{ contributor.rank }}</strong>{{ contributor.username }}</span><b>{{ "{:,}".format(contributor.damage) }} damage</b></li>
                         {% endfor %}
                     </ol>
 
-                    <details id="public-raid-more-contributors" class="public-raid-contributors-more{% if raid_contributors | length <= 5 %} public-raid-is-hidden{% endif %}">
-                        <summary id="public-raid-more-summary">Show all {{ raid_contributors | length }} contributors</summary>
-                        <ol id="public-raid-extra-contributors">
-                            {% for contributor in raid_contributors[5:] %}
-                                <li><span><strong>#{{ contributor.rank }}</strong>{{ contributor.username }}</span><b>{{ "{:,}".format(contributor.damage) }} damage</b></li>
-                            {% endfor %}
-                        </ol>
-                    </details>
+
 
                     <p id="public-raid-contributors-empty" class="public-raid-contributors-empty{% if raid_contributors %} public-raid-is-hidden{% endif %}">No one has attacked this boss yet.</p>
                 </div>

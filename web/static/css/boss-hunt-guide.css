@@ -51,3 +51,5 @@
 .hunt-shop-filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
 .hunt-shop-filters button{border:1px solid #ffffff22;background:#111822;color:var(--muted);border-radius:24px;padding:9px 16px;cursor:pointer}
 .hunt-shop-filters button[aria-pressed=true]{border-color:#a78bfa;color:#e9d5ff;background:#342646}
+
+#public-raid-top-contributors { max-height: 15rem; overflow-y: auto; }
