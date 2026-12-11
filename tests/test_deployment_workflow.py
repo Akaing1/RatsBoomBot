@@ -9,7 +9,7 @@ def test_master_release_workflow_deploys_with_raspberry_pi_runner() -> None:
     assert "needs: publish-release" in workflow
     assert "- self-hosted" in workflow
     assert "- ratsboombot" in workflow
-    assert "run: /opt/ratsboombot/deploy/linux/deploy.sh" in workflow
+    assert "run: bash deploy/linux/deploy.sh" in workflow
 
 
 def test_uat_workflow_validates_before_guarded_deployment() -> None:

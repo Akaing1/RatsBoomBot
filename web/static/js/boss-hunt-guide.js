@@ -13,10 +13,15 @@
                 const response = await fetch(url, {cache: 'no-store'});
                 if (!response.ok || response.redirected) return;
                 const html = await response.text();
-                const expanded = encounter.querySelector('details')?.open;
+                const previous = encounter.querySelector('#public-raid-top-contributors');
+                const scrollTop = previous?.scrollTop || 0;
+                const focused = previous && document.activeElement === previous;
                 encounter.innerHTML = html;
-                const details = encounter.querySelector('details');
-                if (details && expanded) details.open = true;
+                const list = encounter.querySelector('#public-raid-top-contributors');
+                if (list) {
+                    list.scrollTop = scrollTop;
+                    if (focused) list.focus({preventScroll: true});
+                }
             } catch {
                 // Keep the last successful standings until the next refresh.
             } finally {
