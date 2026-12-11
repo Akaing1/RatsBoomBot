@@ -132,7 +132,7 @@
 
     <div class="dashboard-lower-panels">
     <div class="dashboard-activity-grid">
-    <section class="panel activity-panel dashboard-activity-panel dashboard-moderation-panel for-you-card" data-activity-group {% if not moderator_mode %}data-for-you{% endif %} data-csrf-token="{{ csrf_token }}">
+    <section class="panel activity-panel dashboard-activity-panel dashboard-moderation-panel for-you-card" data-activity-group data-for-you{% if moderator_mode %} data-personal-timer="{{ broadcaster.id }}:{{ request.state.channel_access.user_id }}"{% endif %} data-csrf-token="{{ csrf_token }}">
         {% include "channel/for_you.html" %}
     </section>
 
@@ -1224,7 +1224,7 @@
     {% include 'viewer/note_dialog.html' %}
     <script src="/static/js/mod-note-dialog.js?v={{ deployment_stamp() }}" defer></script>
     {% endif %}
-{% if not moderator_mode %}<script src="{{ url_for('static', path='/js/dashboard-for-you.js') }}?v={{ deployment_stamp() }}" defer></script>{% endif %}
+<script src="{{ url_for('static', path='/js/dashboard-for-you.js') }}?v={{ deployment_stamp() }}" defer></script>
 {% if not moderator_mode %}
     <dialog id="dashboard-raid-browser" class="raid-browser-dialog" aria-labelledby="raid-browser-title" data-raid-browser data-browser-url="{{ channel_root }}/api/raid-browser" data-raid-action-url="{{ channel_root }}/api/raid-browser/action" data-csrf-token="{{ csrf_token }}" data-channel-id="{{ broadcaster.id }}">
         <div class="raid-browser-header">
