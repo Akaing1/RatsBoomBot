@@ -687,15 +687,27 @@
     const teamFilter = search.querySelector("[data-raid-team-filter]");
     const teamSelect = search.querySelector('[name="team"]');
     let teamOptions = null;
+    const teamSelections = new Map();
     const filterNames = ["sort", "category_id", "tags", "tag_match", "follow_status", "language", "event", "team"];
+    function canFilterTeams() {
+        return activeTab === "team" || (activeTab === "browse" && search.querySelector('[name="sort"]')?.value === "for_you"
+            && Boolean(teamOptions?.length));
+    }
     function syncTeamFilter() {
-        if (teamFilter) teamFilter.hidden = activeTab !== "team";
+        if (teamFilter) teamFilter.hidden = !canFilterTeams();
+        if (!teamSelect) return;
+        const selected = teamSelections.get(activeTab) || "";
+        const available = teamOptions?.includes(selected) ? selected : "";
+        if (teamSelect.value !== available) {
+            teamSelect.value = available;
+            teamSelect.dispatchEvent(new Event("change"));
+        }
     }
     function readFilters() {
         const values = {};
         for (const name of filterNames) {
             if (name === "tag_match" && !search.querySelector('[name="tags"]')?.value.trim()) continue;
-            if (activeTab !== "team" && name === "team") continue;
+            if (name === "team" && !canFilterTeams()) continue;
             const field = search.querySelector(`[name="${name}"]`);
             if (!field) continue;
             const value = field.type === "checkbox" ? (field.checked ? "true" : "") : field.value.trim();
@@ -1863,14 +1875,13 @@
             if (teamSelect && Array.isArray(payload.teams)
                 && (teamOptions?.length !== payload.teams.length || payload.teams.some((label, index) => label !== teamOptions[index]))) {
                 teamOptions = payload.teams;
-                const selected = teamSelect.value;
                 teamSelect.replaceChildren();
                 for (const label of ["", ...payload.teams]) {
                     const option = document.createElement("option");
                     option.value = label; option.textContent = label || "All teams";
                     teamSelect.append(option);
                 }
-                teamSelect.value = payload.teams.includes(selected) ? selected : "";
+                syncTeamFilter();
             }
             let activeCollectionEmpty = false;
             for (const [tab, property] of [["developer", "developers_live"], ["favorites", "favorites_live"], ["team", "team_live"]]) {
@@ -1977,7 +1988,7 @@
             renderTags();
             showStatus(seen.size ? ""
                 : activeTab === "favorites" ? "No live favorites match your filters. Manage lists includes offline favorites too."
-                : activeTab === "team" ? "No live stream team channels match your filters."
+                : activeTab === "team" || currentFilters.team ? "No live stream team channels match your filters."
                 : activeTab === "developer" ? "No live developer channels match your filters."
                 : "No live channels found. Try another channel or category.");
             if (payload.suggested_status === "stale") status.textContent += " Using last saved suggested streamers.";
@@ -2132,6 +2143,8 @@
     });
     search.addEventListener("change", event => {
         if (event.target === input || event.target === tagSearch || event.target === categorySearch || event.target === search.querySelector('[name="tags"]')) return;
+        if (event.target === teamSelect) teamSelections.set(activeTab, teamSelect.value);
+        if (event.target === search.querySelector('[name="sort"]')) syncTeamFilter();
         updateFilters();
     });
     search.addEventListener("reset", event => {
@@ -2154,6 +2167,8 @@
             field.setCustomValidity?.("");
         }
         activeTab = "browse";
+        teamSelections.clear();
+        syncTeamFilter();
         syncTagMatch();
         collectionButtons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.raidBrowserTab === "browse")));
         syncTabIndicator();

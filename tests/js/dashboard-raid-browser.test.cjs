@@ -14,6 +14,7 @@ class Element {
             toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name)};
     }
     addEventListener(name, handler) { this.handlers[name] = handler; }
+    dispatchEvent(event) { this.handlers[event.type]?.(event); }
     setAttribute(name, value) { this.attributes[name] = value; }
     removeAttribute(name) { delete this.attributes[name]; delete this[name]; }
     append(...children) { children.forEach(child => this.insertBefore(child, null)); }
@@ -140,7 +141,7 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
             history: {pushState: (_, __, url) => setLocation(url), replaceState: (_, __, url) => setLocation(url)},
             confirm: message => { confirmations.push(message); return confirmResult; }, localStorage: {
             getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value)}}), URL, URLSearchParams, AbortController,
-        CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+        Event, CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
         ResizeObserver: class { constructor(callback) { onResize = callback; resizeCallbacks.push(callback); } observe() {} },
         requestAnimationFrame: callback => setImmediate(callback), cancelAnimationFrame: clearImmediate,
         setTimeout: (callback, delay) => { timers.set(++nextTimer, callback); delays.set(nextTimer, delay); return nextTimer; },
@@ -396,7 +397,7 @@ test('title tabs and view controls sit together above the results card', () => {
     assert.ok(!header.includes('class="raid-browser-size-control"'));
     assert.ok(!header.includes('class="raid-browser-view-toggle"'));
     assert.match(header, /class="button raid-browser-reset" type="reset" form="raid-browser-filters"/);
-    assert.match(header, /class="raid-browser-search-heading" for="raid-browser-channel-search">Search/);
+    assert.match(header, /<span class="raid-browser-search-heading">Search<\/span>/);
     assert.ok(header.indexOf('raid-browser-search-heading') < header.indexOf('raid-browser-reset'));
     assert.match(template, /id="raid-browser-channel-search" type="search" name="query"/);
     assert.match(template, /<form id="raid-browser-filters" class="raid-browser-filters"/);
@@ -1420,7 +1421,7 @@ test('following dropdown defaults to Any and maps each choice to exclusive API f
         assert.equal(params.has('follow_status'), false);
     }
     const template = fs.readFileSync('web/templates/channel/dashboard.html', 'utf8');
-    assert.match(template, /Following<select name="follow_status" data-hover-current-value><option value="">Any<\/option>/);
+    assert.match(template, /<span>Following<\/span><select name="follow_status" aria-label="Following" data-hover-current-value><option value="">Any<\/option>/);
     assert.ok(!template.includes('raid-browser-follow-buttons'));
 });
 
@@ -1462,19 +1463,28 @@ test('following filters remain enabled and apply on the favorites tab', async ()
     assert.equal(app.requests.at(-1).url.searchParams.get('not_following'), 'true');
 });
 
-test('stream-team dropdown applies only in its collection and resets with the other filters', async () => {
+test('For You and the team tab offer independent team filters', async () => {
     const app = setup(); app.opener.handlers.click();
-    app.requests[0].respond({channels: [channel()], cursor: '', team_live: true}); await flush();
+    app.requests[0].respond({channels: [channel()], cursor: '', team_live: true, teams: ['Team One', 'Team Two']}); await flush();
     const label = app.search.querySelector('[data-raid-team-filter]');
-    assert.equal(label.hidden, true);
+    assert.equal(label.hidden, false);
+    app.fields.team.value = 'Team One';
+    app.search.handlers.change({target: app.fields.team});
+    assert.equal(app.requests.at(-1).url.searchParams.get('team'), 'Team One');
+    assert.equal(app.requests.at(-1).url.searchParams.get('sort'), 'for_you');
     app.teamTab.handlers.click();
     assert.equal(label.hidden, false);
+    assert.equal(app.requests.at(-1).url.searchParams.has('team'), false);
     app.requests.at(-1).respond({channels: [channel()], cursor: '', teams: ['Team One', 'Team Two']}); await flush();
     assert.deepEqual(app.fields.team.children.map(option => option.textContent), ['All teams', 'Team One', 'Team Two']);
     app.fields.team.value = 'Team Two';
     app.search.handlers.change({target: app.fields.team});
     assert.equal(app.requests.at(-1).url.searchParams.get('team'), 'Team Two');
     app.browseTab.handlers.click();
+    assert.equal(label.hidden, false);
+    assert.equal(app.requests.at(-1).url.searchParams.get('team'), 'Team One');
+    app.fields.sort.value = 'viewers_desc';
+    app.search.handlers.change({target: app.fields.sort});
     assert.equal(label.hidden, true);
     assert.equal(app.requests.at(-1).url.searchParams.has('team'), false);
     app.teamTab.handlers.click();

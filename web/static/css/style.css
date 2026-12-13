@@ -423,9 +423,8 @@ html.raid-browser-open { overflow: hidden; }
 .raid-browser-dialog > .raid-browser-header > :is(.raid-browser-manage-lists, .raid-browser-close) { width: 38px; flex: 0 0 38px; }
 .raid-browser-dialog > .raid-browser-header > :is(.raid-browser-reset, .raid-browser-mobile-filter-button) { padding-inline: clamp(6px, calc((100vw - 750px) / 30), 12px); white-space: nowrap; }
 .raid-browser-reset:is(:hover, :focus-visible), .raid-browser-mobile-filter-button:is(:hover, :focus-visible) { border-color: var(--accent); background: rgba(139,92,246,.18); }
-.raid-browser-filters label { display: flex; flex-direction: column; gap: 7px; }
+.raid-browser-filter-field { display: flex; min-width: 0; flex-direction: column; gap: 7px; }
 .raid-browser-tag-input-row { display: grid; grid-template-columns: minmax(0,1fr) 66px; align-items: start; gap: 8px; }
-.raid-browser-tag-input-row > label { min-width: 0; }
 .raid-browser-tag-match { display: flex; min-width: 0; flex-direction: column; gap: 7px; }
 .raid-browser-tag-match :is(.state-toggle,.queue-state-toggle) { min-width: 0; width: 100%; height: 38px; }
 .raid-browser-tag-match button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

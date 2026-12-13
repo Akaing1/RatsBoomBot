@@ -1566,13 +1566,18 @@ async def test_same_team_loads_live_members_of_all_teams_and_deduplicates(monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("selected, expected", [("", ["2", "3", "4"]), ("Team One", ["2", "4"]), ("Team Two", ["3", "4"]), ("Unknown", [])])
-async def test_specific_team_filter_preserves_all_dropdown_options(monkeypatch, selected, expected):
-    runtime(monkeypatch, [])
+@pytest.mark.parametrize("from_for_you", [False, True])
+async def test_specific_team_filter_preserves_all_dropdown_options(monkeypatch, selected, expected, from_for_you):
+    if from_for_you and not selected:
+        expected = ["2", "3", "4", "5"]
+    runtime(monkeypatch, {"channels": [{"data": []}]})
+    monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[stream("5")]))
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=(
         [stream("2"), stream("3"), stream("4")],
         {"2": ["Team One"], "3": ["Team Two"], "4": ["Team One", "Team Two"]})))
-    payload = json.loads((await dashboard.channel_raid_browser(request(), same_team=True, team=selected)).body)
-    assert [channel["id"] for channel in payload["channels"]] == expected
+    payload = json.loads((await dashboard.channel_raid_browser(
+        request(), same_team=not from_for_you, sort="for_you" if from_for_you else "", team=selected)).body)
+    assert sorted(channel["id"] for channel in payload["channels"]) == expected
     assert payload["teams"] == ["Team One", "Team Two"]
 
 

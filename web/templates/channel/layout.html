@@ -17,7 +17,7 @@
 
     <link
         rel="stylesheet"
-        href="{{ url_for('static', path='/css/style.css') }}?v={{ deployment_stamp() }}-raid-ranked-favorites"
+        href="{{ url_for('static', path='/css/style.css') }}?v={{ deployment_stamp() }}-raid-filter-captions"
     >
     {% if setup_tour and not moderator_mode %}<link rel="stylesheet" href="/static/css/streamer-setup.css?v={{ deployment_stamp() }}">{% endif %}
     {% block page_styles %}{% endblock %}

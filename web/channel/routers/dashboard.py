@@ -950,6 +950,8 @@ async def channel_raid_browser(
     if broadcaster_id not in runtime_bot.services.broadcasters.get_broadcasters():
         return JSONResponse({"detail": "Connected channel not found."}, status_code=404)
     query = query.strip()
+    team = team.strip()
+    same_team = same_team or bool(team)
     normalized_query = normalize_raid_search(query)
     language = language.strip().lower()
     if event not in {"", "drops_enabled"}:
@@ -1494,7 +1496,8 @@ async def channel_raid_browser(
                              **({"category_mix": True} if category_mix else {}),
                              **({"saved_favorite_ids": favorite_ids} if saved_favorites else {}),
                              **({"profile_pending_ids": profile_pending_ids} if profile_pending_ids else {}),
-                             **({"teams": sorted({label for labels in team_members.values() for label in labels}, key=str.casefold)} if same_team else {}),
+                             **({"teams": sorted({label for labels in team_members.values() for label in labels}, key=str.casefold)}
+                                if same_team or (sort == "for_you" and not (favorites_only or developer_only or after)) else {}),
                              "sort_scope": page.get("sort_scope", ""), "search_limited": page.get("search_limited", False),
                              **collection_visibility,
                              **({"developers_live": bool(dev_streams)} if not after and not favorites_preview else {}),
