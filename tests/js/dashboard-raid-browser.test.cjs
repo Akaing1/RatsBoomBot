@@ -1240,7 +1240,11 @@ test('scrolling within the same visible rows skips remeasuring cards', async () 
     app.results.scrollTop = stride;
     app.results.handlers.scroll(); await flush();
     assert.equal(measurements, 0);
+    app.results.clientWidth -= 1;
     app.resize(); await flush();
+    assert.equal(measurements, 0, 'Resizing leaves the offscreen row unmeasured');
+    app.results.scrollTop = 0;
+    app.results.handlers.scroll(); await flush();
     assert.equal(measurements, 1);
 });
 
@@ -1622,6 +1626,11 @@ test('the next row preloads thumbnails and waits for visibility before animating
     const columns = Number(app.grid().style.gridTemplateColumns.match(/repeat\((\d+)/)[1]);
     const stride = parseInt(app.grid().style.gridAutoRows) + 12;
     const nextRowIndex = Math.ceil(app.results.clientHeight / stride) * columns;
+    const nextTitle = cards[nextRowIndex].querySelector('.raid-browser-stream-title');
+    let nextTitleMeasurements = 0;
+    Object.defineProperty(nextTitle, 'scrollHeight', {get() { nextTitleMeasurements++; return 100; }});
+    app.resize(); await flush();
+    assert.equal(nextTitleMeasurements, 0, 'Preloading does not measure the next row');
     const deferredIndex = images.findIndex(image => !image.src);
     assert.equal(deferredIndex, nextRowIndex + columns);
     let previousEnd = 0;
@@ -1646,6 +1655,8 @@ test('the next row preloads thumbnails and waits for visibility before animating
     app.results.scrollTop = stride * (nextRowIndex / columns);
     app.results.handlers.scroll(); await flush();
     assert.equal(app.grid().children.includes(cards[nextRowIndex]), true);
+    assert.equal(nextTitleMeasurements, 1, 'The title is measured when the card enters view');
+    assert.ok(cards[nextRowIndex].classes.has('has-title-overflow'));
     assert.equal(images[nextRowIndex].fetchPriority, 'high');
     assert.equal(images[nextRowIndex].sizes, 'auto, 100vw');
     assert.equal(cards[nextRowIndex].animations.length, 1);
@@ -1654,21 +1665,39 @@ test('the next row preloads thumbnails and waits for visibility before animating
     assert.equal(app.requests.length, 1);
 });
 
-test('scrolling back to a previously visible raid card does not replay its entrance after remounting', async () => {
+test('remounting a raid card reuses overflow measurements until its layout or content changes', async () => {
     const app = setup();
     app.opener.handlers.click();
     app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: ''});
     await flush();
     const first = app.grid().children[0];
     assert.equal(first.animations.length, 1);
+    first.querySelector('.raid-browser-stream-title').scrollHeight = 100;
+    app.results.clientWidth -= 1;
+    app.resize(); await flush();
+    assert.ok(first.classes.has('has-title-overflow'));
     const stride = parseFloat(app.grid().style.gridAutoRows) + 12;
     app.results.scrollTop = stride * 5;
     app.results.handlers.scroll(); await flush();
     assert.equal(app.grid().children.includes(first), false);
+    app.results.scrollTop = stride;
+    app.results.handlers.scroll(); await flush();
+    const remounted = app.grid().children[0];
+    let rechecks = 0;
+    Object.defineProperty(remounted.querySelector('.raid-browser-stream-title'), 'scrollHeight', {
+        get() { rechecks++; return 0; },
+    });
     app.results.scrollTop = 0;
     app.results.handlers.scroll(); await flush();
-    assert.equal(app.grid().children[0].dataset.channelId, first.dataset.channelId);
-    assert.equal(app.grid().children[0].animations, undefined);
+    assert.equal(remounted.dataset.channelId, first.dataset.channelId);
+    assert.equal(remounted.animations, undefined);
+    assert.equal(rechecks, 0);
+    assert.ok(remounted.classes.has('has-title-overflow'));
+
+    app.search.handlers.submit({preventDefault() {}});
+    app.requests.at(-1).respond({channels: [{...channel(first.dataset.channelId), title: 'Different title'}], cursor: ''});
+    await flush();
+    assert.equal(app.grid().children[0].classes.has('has-title-overflow'), false);
 });
 
 test('new raid browser results appear instantly with reduced motion', async () => {
@@ -2138,10 +2167,12 @@ test('overflow indicators track truncated titles and tags and clear after resizi
     const title = card.querySelector('.raid-browser-stream-title');
     const tags = card.querySelector('.raid-browser-tags');
     title.scrollHeight = 72; tags.scrollHeight = 50;
+    app.results.clientWidth -= 1;
     app.resize(); await flush();
     assert.equal(card.classes.has('has-title-overflow'), true);
     assert.equal(card.classes.has('has-tags-overflow'), true);
     title.scrollHeight = 36; tags.scrollHeight = 22; tags.scrollWidth = tags.clientWidth;
+    app.results.clientWidth -= 1;
     app.resize(); await flush();
     assert.equal(card.classes.has('has-title-overflow'), false);
     assert.equal(card.classes.has('has-tags-overflow'), false);
@@ -2170,6 +2201,7 @@ test('tag ellipsis sits after the last whole first-line tag with space reserved 
     tags.children[0].getBoundingClientRect = () => ({left: 0, right: 50, top: 0, bottom: 22});
     tags.children[1].getBoundingClientRect = () => ({left: 55, right: 115, top: 0, bottom: 22});
     tags.children[2].getBoundingClientRect = () => ({left: 0, right: 70, top: 27, bottom: 49});
+    app.results.clientWidth -= 1;
     app.resize(); await flush();
     assert.equal(tags.style['--raid-tags-more-left'], '120px');
     assert.equal(tags.children[1].classes.has('raid-browser-tag-overflowed'), false);

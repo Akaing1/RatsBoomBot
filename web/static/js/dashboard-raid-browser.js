@@ -28,7 +28,7 @@
         schedulePreviewLayout();
         applyView();
         applySize();
-        invalidateCardOverflow();
+        scheduleRender();
         if (mobileLayout()) { positionFilters(); return; }
         setFiltersOpen(false);
         if (pendingFilters && dialog.open) { pendingFilters = false; load(); }
@@ -902,6 +902,7 @@
     let lastRenderedVisibleRow = -1;
     let renderedSetSize = "";
     let measuredCards = new WeakSet();
+    const cardOverflowCache = new Map();
     let overflowLayout = "";
     function applySize() {
         size = mobileLayout() ? 2 : preferredSize;
@@ -1243,12 +1244,12 @@
             }
         }
         renderedSetSize = setSize;
-        const layout = `${view}:${size}:${cardWidth}`;
+        const layout = `${view}:${size}:${cardWidth}:${window.innerWidth <= 600}`;
         if (layout !== overflowLayout) {
             overflowLayout = layout;
-            measuredCards = new WeakSet();
+            invalidateCardOverflow();
         }
-        updateCardOverflow();
+        updateCardOverflow(firstVisibleRow * columns, Math.min(end, lastVisibleRow * columns));
         animateSharedCards();
         animateArrivingCards(arrivingCards, firstVisibleRow, lastVisibleRow);
         loadVisibleProfiles(visibleProfileIds);
@@ -1257,38 +1258,48 @@
 
     function invalidateCardOverflow() {
         measuredCards = new WeakSet();
-        scheduleRender();
+        cardOverflowCache.clear();
     }
-    function updateCardOverflow() {
+    function updateCardOverflow(start, end) {
         const markerWidth = view === "list" && size === 1 ? 22 : [19, 20, 22][size];
         const measurements = [];
-        for (const card of rendered.values()) {
+        // Buffer rows can preload artwork without measuring their text until visible.
+        for (let index = start; index < end; index++) {
+            const card = rendered.get(index);
             if (measuredCards.has(card)) continue;
             measuredCards.add(card);
             const title = card.querySelector(".raid-browser-stream-title");
             const tags = card.querySelector(".raid-browser-tags");
+            const content = JSON.stringify([title.textContent, ...Array.from(tags.children, tag => tag.textContent)]);
+            const cached = cardOverflowCache.get(card.dataset.channelId);
+            if (cached?.content === content) {
+                measurements.push({card, tags, ...cached.overflow});
+                continue;
+            }
             const titleHeight = view === "list" ? title.clientHeight : [28, 36, 44][size];
             const tagsHeight = view === "list" ? tags.clientHeight : [18, 22, 24][size];
             const titleOverflow = title.scrollHeight > titleHeight + 1;
             const tagsWidth = tags.clientWidth;
             const tagsOverflow = tags.scrollHeight > tagsHeight + 1 || tags.scrollWidth > tagsWidth + 1;
-            if (!tagsOverflow) {
-                measurements.push({card, tags, titleOverflow, tagsOverflow});
-                continue;
+            const overflow = {titleOverflow, tagsOverflow};
+            if (tagsOverflow) {
+                const {left} = tags.getBoundingClientRect();
+                const first = tags.children[0]?.getBoundingClientRect();
+                let end = 0;
+                let visibleCount = 0;
+                for (const tag of tags.children) {
+                    const rect = visibleCount === 0 ? first : tag.getBoundingClientRect();
+                    if (rect.top > first.top + 1 || rect.bottom > first.top + tagsHeight + 1
+                        || rect.right - left + 5 + markerWidth > tagsWidth) break;
+                    visibleCount++;
+                    end = rect.right - left + 5;
+                }
+                overflow.visibleCount = visibleCount;
+                overflow.end = end;
+                overflow.height = Math.min(tagsHeight, first ? first.bottom - first.top || tagsHeight : tagsHeight);
             }
-            const {left} = tags.getBoundingClientRect();
-            const first = tags.children[0]?.getBoundingClientRect();
-            let end = 0;
-            let visibleCount = 0;
-            for (const tag of tags.children) {
-                const rect = visibleCount === 0 ? first : tag.getBoundingClientRect();
-                if (rect.top > first.top + 1 || rect.bottom > first.top + tagsHeight + 1
-                    || rect.right - left + 5 + markerWidth > tagsWidth) break;
-                visibleCount++;
-                end = rect.right - left + 5;
-            }
-            const height = Math.min(tagsHeight, first ? first.bottom - first.top || tagsHeight : tagsHeight);
-            measurements.push({card, tags, titleOverflow, tagsOverflow, visibleCount, end, height});
+            cardOverflowCache.set(card.dataset.channelId, {content, overflow});
+            measurements.push({card, tags, ...overflow});
         }
         for (const {card, tags, titleOverflow, tagsOverflow, visibleCount, end, height} of measurements) {
             card.classList.toggle("has-title-overflow", titleOverflow);
@@ -2073,6 +2084,7 @@
         cancelAnimationFrame(renderFrame);
         renderFrame = 0;
         rendered.clear();
+        cardOverflowCache.clear();
         pendingArrivals.clear();
         for (const card of thumbnailWaits.keys()) clearThumbnailWait(card);
         collapsedMatchCards.clear();
@@ -2148,8 +2160,11 @@
         updateFilters();
     });
     results.addEventListener("scroll", onResultsScroll, {passive: true});
-    new ResizeObserver(invalidateCardOverflow).observe(results);
-    document.fonts?.addEventListener("loadingdone", invalidateCardOverflow);
+    new ResizeObserver(scheduleRender).observe(results);
+    document.fonts?.addEventListener("loadingdone", () => {
+        invalidateCardOverflow();
+        scheduleRender();
+    });
     windowGrid.addEventListener("keydown", event => {
         if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
         const card = event.target.closest("[data-channel-index]");
