@@ -6,6 +6,8 @@ import time
 import unicodedata
 
 import httpx
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -964,7 +966,8 @@ async def channel_raid_browser(
         return JSONResponse({"detail": "Invalid recommendation blacklist."}, status_code=400)
     if len(favorites) > 2000 or len(favorite_ids) > 100 or any(not re.fullmatch(r"\d{1,25}", item) for item in favorite_ids):
         return JSONResponse({"detail": "Invalid favorite channel list."}, status_code=400)
-    if len(query) > 100 or len(after) > 500 or len(tags) > 250 or len(selected_tags) > 10:
+    cursor_limit = 7500 if after.startswith(("fy-discovery:tags:", "fy-categories:")) else 500
+    if len(query) > 100 or len(after) > cursor_limit or len(tags) > 250 or len(selected_tags) > 10:
         return JSONResponse({"detail": "The search or page cursor is too long."}, status_code=400)
     if language and not re.fullmatch(r"[a-z]{2}|other", language):
         return JSONResponse({"detail": "Select a valid stream language."}, status_code=400)
@@ -1091,14 +1094,16 @@ async def channel_raid_browser(
             return ids, page
 
         discovery_prefix = "fy-discovery:"
+        category_prefix = "fy-categories:"
         collection_page = developer_only or favorites_only or following or mutual or same_team or suggested
         tag_discovery = sort == "for_you" and bool(raw_tags) and not (collection_page or query)
         sorted_directory = sort in {"viewers_asc", "uptime_asc"} or (recommended and sort == "viewers_desc") or event == "drops_enabled"
         broad_for_you = False
         discovery_page = False
+        category_mix = False
 
         async def load_primary_streams():
-            nonlocal broad_for_you, discovery_page
+            nonlocal broad_for_you, discovery_page, category_mix
             if recommended and not (same_category or same_tags):
                 await load_channel_metadata()
             categories = category_id or (own_category if same_category or (recommended and not category_boosts) else "")
@@ -1107,11 +1112,40 @@ async def channel_raid_browser(
             broad_for_you = (sort == "for_you" and not (collection_page or query or category_id or same_category)
                             and bool(categories) and bool(language or own_language or raw_tags or own_tags))
             discovery_page = ((broad_for_you or tag_discovery) and after.startswith(discovery_prefix)) or (tag_discovery and not after)
+            category_mix = (bool(after) and sort == "for_you" and isinstance(categories, list) and len(categories) > 1
+                            and not (collection_page or raw_tags or query or same_tags or event))
             if collection_page or discovery_page or query or sorted_directory:
                 return None
             # Keep followed channels as candidates when the channel has no discovery context.
             if recommended and not (categories or own_language):
                 return {"data": [], "pagination": {}}
+            if category_mix:
+                cursors = dict.fromkeys(categories, "")
+                if after.startswith(category_prefix):
+                    decoded = json.loads(urlsafe_b64decode(after.removeprefix(category_prefix)))
+                    if not isinstance(decoded, dict) or any(not isinstance(value, str) or len(value) > 500
+                                                             for value in decoded.values()):
+                        raise ValueError("Invalid preferred-category cursor.")
+                    cursors = {game_id: decoded[game_id] for game_id in categories if game_id in decoded}
+
+                async def category_page(game_id, cursor):
+                    options = {"game_id": game_id, "first": max(4, 20 // len(categories))}
+                    if cursor:
+                        options["after"] = cursor
+                    if language:
+                        options["language"] = language
+                    return await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", options)
+
+                pages = await asyncio.gather(*(category_page(game_id, cursor) for game_id, cursor in cursors.items()))
+                remaining = {game_id: cursor for game_id, result in zip(cursors, pages)
+                             if (cursor := result.get("pagination", {}).get("cursor")) and cursor != cursors[game_id]}
+                # Once one category is left, try tag matches before more of the same game.
+                next_page = ""
+                if remaining and (len(remaining) > 1 or not broad_for_you):
+                    encoded = urlsafe_b64encode(json.dumps(remaining, separators=(",", ":")).encode()).decode()
+                    next_page = category_prefix + encoded
+                return {"data": [stream for result in pages for stream in result.get("data", [])],
+                        "pagination": {"cursor": next_page}}
             stream_params = params.copy()
             if categories:
                 stream_params["game_id"] = categories
@@ -1156,19 +1190,62 @@ async def channel_raid_browser(
         elif discovery_page:
             discovery_cursor = after[len(discovery_prefix):] if after else ""
             discovery_category = category_id or (own_category if same_category else "")
-            if raw_tags and not discovery_cursor:
+            discovery_language = language or ("" if raw_tags else own_language)
+            discovery_tags = raw_tags
+            continuing_tags = not raw_tags and discovery_cursor.startswith("tags:")
+            if (not discovery_cursor or continuing_tags) and not discovery_tags:
+                own_tag_names = {tag.strip().casefold(): tag.strip() for tag in (channel_tags or [])
+                                 if isinstance(tag, str) and 0 < len(tag.strip()) <= 25}
+                # Prefer the VTuber signal used in relevance scoring.
+                discovery_tags = sorted(own_tag_names.values(), key=lambda tag: tag.casefold() != "vtuber")
+            streams = None
+            if discovery_tags and (not discovery_cursor or continuing_tags):
                 try:
-                    streams = await raid_browser_tag_directory(runtime_bot, broadcaster_id,
-                        tags=raw_tags, tag_match=tag_match, category_id=discovery_category, language=language)
-                    next_cursor = "official-start" if streams.pop("has_more", False) else ""
+                    cursor_options = {}
+                    if raw_tags:
+                        streams = await raid_browser_tag_directory(runtime_bot, broadcaster_id,
+                            tags=raw_tags, tag_match=tag_match, category_id=discovery_category,
+                            language=discovery_language)
+                        next_cursor = "official-start" if streams["has_more"] else ""
+                    else:
+                        tag_queue = dict.fromkeys(discovery_tags, "")
+                        if continuing_tags:
+                            encoded = discovery_cursor.removeprefix("tags:")
+                            cursors = json.loads(urlsafe_b64decode(encoded))
+                            if not isinstance(cursors, dict) or len(cursors) > len(discovery_tags) or any(
+                                not isinstance(cursor, str) or len(cursor) > 500 or not cursor.isascii()
+                                for cursor in cursors.values()
+                            ):
+                                raise ValueError("Invalid raid tag cursor.")
+                            tag_queue = {tag: cursor for tag, cursor in cursors.items() if tag in tag_queue}
+                        tags_for_page = list(tag_queue)[:3]
+                        if tags_for_page:
+                            page_cursors = {tag: tag_queue.pop(tag) for tag in tags_for_page}
+                            if any(page_cursors.values()):
+                                cursor_options["cursors"] = page_cursors
+                            tagged = await raid_browser_tag_directory(runtime_bot, broadcaster_id,
+                                tags=tags_for_page, tag_match="any", category_id=discovery_category,
+                                language=discovery_language, **cursor_options)
+                        else:
+                            tagged = {}
+                        matches = [item for item in tagged.get("data", []) if own_tags.intersection(
+                            str(tag).strip().casefold() for tag in (item.get("tags") or []))]
+                        # Give tags that are still waiting the next turn.
+                        tag_queue.update(tagged.get("next_cursors", {}))
+                        if matches or tag_queue:
+                            streams = {"data": matches}
+                            if tag_queue:
+                                encoded = urlsafe_b64encode(json.dumps(tag_queue, ensure_ascii=False, separators=(",", ":")).encode()).decode()
+                                next_cursor = f"tags:{encoded}"
+                            else:
+                                next_cursor = "official-start"
                 except (httpx.HTTPError, ValueError, TypeError, KeyError):
-                    streams = await raid_browser_official_directory(runtime_bot, broadcaster_id,
-                        category_id=discovery_category, language=language)
-                    next_cursor = streams.get("pagination", {}).get("cursor", "")
-            else:
+                    # Continue with the official directory when tag lookup is unavailable.
+                    pass
+            if streams is None:
                 streams = await raid_browser_official_directory(runtime_bot, broadcaster_id,
-                    after="" if discovery_cursor == "official-start" else discovery_cursor,
-                    category_id=discovery_category, language=language or ("" if raw_tags else own_language))
+                    after="" if continuing_tags or discovery_cursor == "official-start" else discovery_cursor,
+                    category_id=discovery_category, language=discovery_language)
                 next_cursor = streams.get("pagination", {}).get("cursor", "")
             page = {**streams, "pagination": {"cursor": discovery_prefix + next_cursor if next_cursor else ""}}
         elif query:
@@ -1393,12 +1470,28 @@ async def channel_raid_browser(
         else:
             channels.sort(key=lambda item: item["viewers"], reverse=True)
         channels.sort(key=lambda item: (item["id"] not in favorite_id_set, not item["dev_priority"]))
+        if category_mix:
+            pinned = []
+            by_category = {}
+            for channel in channels:
+                if channel["id"] in favorite_id_set or channel["dev_priority"]:
+                    pinned.append(channel)
+                else:
+                    by_category.setdefault(channel["category"], deque()).append(channel)
+            groups = deque(by_category.values())
+            channels = pinned
+            while groups:
+                group = groups.popleft()
+                channels.append(group.popleft())
+                if group:
+                    groups.append(group)
         for channel in channels:
             profile = profiles.get(channel["id"])
             channel["verified"] = profile.get("broadcaster_type") == "partner" if profile else None
             channel["profile_image_url"] = str(profile.get("profile_image_url") or "") if profile else ""
             channel["description"] = str(profile.get("description") or "") if profile else ""
         return JSONResponse({"channels": channels, "cursor": page.get("pagination", {}).get("cursor", ""), "suggested_status": suggested_status,
+                             **({"category_mix": True} if category_mix else {}),
                              **({"saved_favorite_ids": favorite_ids} if saved_favorites else {}),
                              **({"profile_pending_ids": profile_pending_ids} if profile_pending_ids else {}),
                              **({"teams": sorted({label for labels in team_members.values() for label in labels}, key=str.casefold)} if same_team else {}),
@@ -1417,23 +1510,30 @@ async def channel_raid_browser(
         return JSONResponse({"detail": "Live channels could not be loaded. Try again."}, status_code=502)
 
 
-async def raid_browser_tag_directory(runtime_bot, broadcaster_id, *, tags, tag_match, category_id="", language=""):
-    """One public first page per ANY tag, or one page requiring ALL tags."""
+async def raid_browser_tag_directory(runtime_bot, broadcaster_id, *, tags, tag_match, category_id="", language="", cursors=None):
+    """Merge one public directory page per active tag query."""
     groups = [list(dict.fromkeys(tags))] if tag_match == "all" else [[tag] for tag in dict.fromkeys(tags)]
+    if cursors is not None:
+        groups = [group for group in groups if group[0] in cursors]
+    tag_cursors = cursors or {}
     semaphore = asyncio.Semaphore(3)
 
     async def lookup(group):
+        after = tag_cursors.get(group[0], "")
+        paging = {"after": after} if after else {}
         async with semaphore:
             return await get_sorted_directory(runtime_bot, sort="viewers_desc", tags=group,
-                tag_match="all", category_id=category_id, language=language)
+                tag_match="all", category_id=category_id, language=language, **paging)
 
     pages = await asyncio.gather(*(lookup(group) for group in groups))
+    next_cursors = {group[0]: page["cursor"] for group, page in zip(groups, pages)
+                    if page["cursor"] and page["cursor"] != tag_cursors.get(group[0])}
     ids = list(dict.fromkeys(id_ for page in pages for id_ in page["ids"]))
     streams = []
     for offset in range(0, len(ids), 100):
         page = await raid_browser_cached_request(runtime_bot, broadcaster_id, "streams", {"user_id": ids[offset:offset + 100], "first": 100})
         streams.extend(page.get("data", []))
-    return {"data": streams, "has_more": any(page["cursor"] for page in pages)}
+    return {"data": streams, "has_more": bool(next_cursors), "next_cursors": next_cursors}
 
 
 async def raid_browser_official_directory(runtime_bot, broadcaster_id, *, after="", category_id="", language=""):

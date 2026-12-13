@@ -559,6 +559,16 @@ async def test_any_tags_merge_distinct_single_tag_first_pages(monkeypatch):
     assert all(call.kwargs["tag_match"] == "all" for call in source.await_args_list)
     assert api.await_args.args[0].params["user_id"] == ["2", "3", "4"]
     assert result["has_more"] is True
+    assert result["next_cursors"] == {"VTuber": "more"}
+
+    source.reset_mock()
+    source.side_effect = None
+    source.return_value = {"ids": [], "cursor": "more"}
+    continued = await dashboard.raid_browser_tag_directory(
+        dashboard.get_bot(), "1", tags=["VTuber", "Artist"], tag_match="any", cursors=result["next_cursors"])
+    source.assert_awaited_once_with(dashboard.get_bot(), sort="viewers_desc", tags=["VTuber"], tag_match="all",
+                                    category_id="", language="", after="more")
+    assert continued["next_cursors"] == {}
 
 
 @pytest.mark.asyncio
@@ -1365,12 +1375,19 @@ async def test_recent_stream_together_partners_are_discovered_ranked_and_explain
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_history", [False, True])
-async def test_for_you_continues_after_preferred_categories_are_exhausted(monkeypatch, has_history):
+@pytest.mark.parametrize("tag_lookup", ["absent", "match", "empty"])
+async def test_for_you_continues_after_preferred_categories_are_exhausted(monkeypatch, has_history, tag_lookup):
     monkeypatch.setattr(dashboard, "get_suggested_streamers", AsyncMock(return_value=([], "cached")))
     monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
     monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=([], {})))
-    source = AsyncMock(side_effect=AssertionError("For You must use official pagination"))
-    monkeypatch.setattr(dashboard, "get_sorted_directory", source)
+    tag_source = AsyncMock(return_value={"data": [{**stream("5"), "tags": ["Other"]}], "next_cursors": {}})
+    if tag_lookup == "match":
+        tag_source.side_effect = [
+            {"data": [{**stream("5"), "game_id": "901", "tags": ["VTuber"]}], "next_cursors": {"VTuber": "page-2"}},
+            {"data": [{**stream("7"), "game_id": "903", "tags": ["Variety"]}], "next_cursors": {"VTuber": "page-3"}},
+            {"data": [{**stream("6"), "game_id": "902", "tags": ["VTuber"]}], "next_cursors": {}},
+        ]
+    monkeypatch.setattr(dashboard, "raid_browser_tag_directory", tag_source)
     if has_history:
         now = time.time()
         monkeypatch.setattr(dashboard, "load_recent_categories", AsyncMock(return_value=[
@@ -1378,22 +1395,101 @@ async def test_for_you_continues_after_preferred_categories_are_exhausted(monkey
             {"id": "789", "stream_count": 5, "last_streamed_at": now - 10 * 86400},
         ]))
     api = runtime(monkeypatch, [
-        {"data": [{"game_id": "123", "tags": ["VTuber"], "broadcaster_language": "en"}]},
+        {"data": [{"game_id": "123", "tags": [] if tag_lookup == "absent" else ["Cozy", "VTuber", "Art", "Variety"],
+                   "broadcaster_language": "en"}]},
         {"data": [stream("2")], "pagination": {}},
         {"data": [stream("3")], "pagination": {"cursor": "more"}}, {"data": [stream("4")]},
     ])
     first = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you")).body)
     assert first["cursor"] == "fy-discovery:"
-    assert api.await_args_list[1].args[0].params["game_id"] == (["789", "456"] if has_history else "123")
+    category_requests = [call.args[0].params["game_id"] for call in api.await_args_list
+                         if call.args[0].path == "streams" and "game_id" in call.args[0].params]
+    assert category_requests == ([["789", "456"]] if has_history else ["123"])
+    tag_source.assert_not_awaited()
     second = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=first["cursor"])).body)
+    if tag_lookup == "absent":
+        tag_source.assert_not_awaited()
+    else:
+        tag_source.assert_awaited_once_with(dashboard.get_bot(), "1", tags=["VTuber", "Cozy", "Art"], tag_match="any",
+                                             category_id="", language="en")
+    if tag_lookup == "match":
+        assert second["cursor"].startswith("fy-discovery:tags:")
+        assert [item["id"] for item in second["channels"]] == ["5"]
+        assert second["channels"][0]["match_breakdown"]["Both VTubers"] == 250
+        second = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=second["cursor"])).body)
+        assert [item["id"] for item in second["channels"]] == ["7"]
+        assert second["cursor"].startswith("fy-discovery:tags:")
+        assert tag_source.await_args.kwargs["tags"] == ["Variety", "VTuber"]
+        assert tag_source.await_args.kwargs["cursors"] == {"Variety": "", "VTuber": "page-2"}
+        second = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=second["cursor"])).body)
+        assert [item["id"] for item in second["channels"]] == ["6"]
+        assert second["cursor"] == "fy-discovery:official-start"
+        assert tag_source.await_args.kwargs["tags"] == ["VTuber"]
+        assert tag_source.await_args.kwargs["cursors"] == {"VTuber": "page-3"}
+        second = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=second["cursor"])).body)
+    if tag_lookup == "empty":
+        assert second["cursor"].startswith("fy-discovery:tags:")
+        second = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=second["cursor"])).body)
+        assert tag_source.await_args.kwargs["tags"] == ["Variety"]
+        assert "cursors" not in tag_source.await_args.kwargs
     assert second["cursor"] == "fy-discovery:official:1:more"
     assert [item["id"] for item in second["channels"]] == ["3"]
     assert api.await_args_list[-2].args[0].params == {"first": 100, "language": "en"}
     third = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=second["cursor"])).body)
     assert third["cursor"] == ""
-    source.assert_not_awaited()
+    assert tag_source.await_count == {"absent": 0, "empty": 2, "match": 3}[tag_lookup]
     assert any(call.args[0].params == {"first": 100, "after": "more", "language": "en"} for call in api.await_args_list)
     assert [item["id"] for item in third["channels"]] == ["4"]
+
+
+@pytest.mark.asyncio
+async def test_for_you_interleaves_recent_games_and_leaves_single_game_tail_for_discovery(monkeypatch):
+    api = runtime(monkeypatch, [])
+    now = time.time()
+    monkeypatch.setattr(dashboard, "load_recent_categories", AsyncMock(return_value=[
+        {"id": "21779", "stream_count": 8, "last_streamed_at": now, "in_latest_stream": True},
+        {"id": "456", "stream_count": 1, "last_streamed_at": now - 86400},
+    ]))
+    monkeypatch.setattr(dashboard, "get_suggested_streamers", AsyncMock(return_value=([], None)))
+    monkeypatch.setattr(dashboard, "raid_browser_followed_streams", AsyncMock(return_value=[]))
+    monkeypatch.setattr(dashboard, "raid_browser_team_streams", AsyncMock(return_value=([], {})))
+
+    async def respond(route):
+        if route.path == "channels":
+            return {"data": [{"game_id": "21779", "broadcaster_language": "en"}]}
+        params = route.params
+        if params.get("game_id") == ["21779", "456"]:
+            return {"data": [
+                {**stream("2"), "game_name": "League of Legends", "game_id": "21779"},
+                {**stream("3"), "game_name": "League of Legends", "game_id": "21779"},
+                {**stream("5"), "game_name": "Another game", "game_id": "456"},
+            ], "pagination": {"cursor": "original-page"}}
+        if params.get("game_id") == "21779":
+            ids = ["6"] if params.get("after") else ["2", "3", "4"]
+            return {"data": [{**stream(id_, 600 - int(id_)), "game_name": "League of Legends", "game_id": "21779"} for id_ in ids],
+                    "pagination": {"cursor": "league-3" if params.get("after") else "league-2"}}
+        if params.get("game_id") == "456":
+            id_ = "7" if params.get("after") else "5"
+            return {"data": [{**stream(id_), "game_name": "Another game", "game_id": "456"}],
+                    "pagination": {} if params.get("after") else {"cursor": "other-2"}}
+        return {"data": []}
+
+    api.side_effect = respond
+    first = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you")).body)
+    assert "category_mix" not in first
+    assert [item["id"] for item in first["channels"]] == ["2", "3", "5"]
+    assert first["cursor"] == "original-page"
+    second = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=first["cursor"])).body)
+    assert second["category_mix"] is True
+    assert [item["id"] for item in second["channels"]] == ["2", "5", "3", "4"]
+    assert second["cursor"].startswith("fy-categories:")
+    third = json.loads((await dashboard.channel_raid_browser(request(), sort="for_you", after=second["cursor"])).body)
+    assert {item["id"] for item in third["channels"]} == {"6", "7"}
+    assert third["cursor"] == "fy-discovery:"
+    assert {(call.args[0].params.get("game_id"), call.args[0].params.get("after"))
+            for call in api.await_args_list if call.args[0].path == "streams" and call.args[0].params.get("after")} == {
+        ("21779", "league-2"), ("456", "other-2"),
+    }
 
 
 @pytest.mark.asyncio

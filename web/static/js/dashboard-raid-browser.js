@@ -1099,7 +1099,7 @@
     }));
     applyView();
     const channelNameOrder = new Intl.Collator(undefined, {sensitivity: "base"});
-    function sortPage(page) {
+    function sortPage(page, preserveCategoryMix = false) {
         const {sort} = currentFilters;
         const uptime = sort === "uptime_asc" || sort === "uptime_desc"
             ? new Map(page.map(channel => [channel, Date.parse(channel.started_at)])) : null;
@@ -1108,6 +1108,7 @@
             if (favoriteOrder) return favoriteOrder;
             const devOrder = Number(Boolean(b.dev_priority)) - Number(Boolean(a.dev_priority));
             if (devOrder) return devOrder;
+            if (preserveCategoryMix) return 0;
             let order;
             if (sort === "viewers_asc") order = a.viewers - b.viewers;
             else if (sort === "viewers_desc") order = b.viewers - a.viewers;
@@ -1937,7 +1938,7 @@
             }
             syncTabIndicator();
             // Keep earlier pages in place when a new page contains higher-ranked channels.
-            sortPage(page);
+            sortPage(page, payload.category_mix === true);
             if (earlyFavorites) {
                 for (const id of pendingArrivals) {
                     if (!channelsById.has(id)) pendingArrivals.delete(id);

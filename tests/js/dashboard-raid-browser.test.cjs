@@ -1199,6 +1199,17 @@ test('search aborts old results, resets scroll, and uses current query', async (
     assert.match(app.grid().children[0].querySelector('.raid-browser-name').textContent, /Viewer3/);
 });
 
+test('For You keeps the server category mix when rendering differently scored channels', async () => {
+    const app = setup(); app.opener.handlers.click();
+    app.requests[0].respond({category_mix: true, cursor: '', channels: [
+        {...channel('2'), relevance: 500, category: 'League of Legends'},
+        {...channel('3'), relevance: 250, category: 'Another game'},
+        {...channel('4'), relevance: 450, category: 'League of Legends'},
+    ]});
+    await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['2', '3', '4']);
+});
+
 test('lazy loading appends channels without duplicates or resetting scroll', async () => {
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: 'next'});
