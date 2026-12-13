@@ -37,7 +37,7 @@ test('dismissed category searches and blank titles restore the latest saved valu
             <div><img data-current-category-art src="http://metadata.test/original.svg"></div>
             <div contenteditable="true" data-channel-field="game">Original category</div>
             <div data-game-suggestions hidden><div data-game-selection-preview></div><div data-game-options style="height:60px;overflow:auto"></div></div>
-            <p data-channel-metadata-status></p></section><button id="outside">Outside</button>`);
+            <p data-channel-metadata-status></p></section><button id="outside" style="position:fixed;top:0;right:0">Outside</button>`);
         await page.addScriptTag({path: 'web/static/js/dashboard-channel-metadata.js'});
         const game = page.locator('[data-channel-field="game"]');
         const title = page.locator('[data-channel-field="title"]');
@@ -60,6 +60,11 @@ test('dismissed category searches and blank titles restore the latest saved valu
         assert.equal(await results.evaluate(element => element.scrollTop), 0);
         assert.equal(await picker.getByRole('button', {name: 'Fewer results (8)'}).getAttribute('aria-expanded'), 'true');
         assert.equal(await page.locator('.twitch-game-option').first().textContent(), 'New category');
+        await game.fill('');
+        assert.deepEqual(await picker.locator('.twitch-game-option').allTextContents(),
+            ['Most recently streamed', 'Previously streamed', 'New category']);
+        assert.equal(await picker.getByRole('button', {name: 'More results (8)'}).getAttribute('aria-expanded'), 'false');
+        assert.equal(await results.evaluate(element => element.scrollTop), 0);
         await outside.click();
         assert.equal(await game.textContent(), 'Original category');
         assert.equal(await picker.isVisible(), false);

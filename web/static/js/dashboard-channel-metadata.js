@@ -29,6 +29,7 @@
     let gameSearchController = null;
     let gameOptions = [];
     let gameOptionsExpanded = false;
+    let defaultGameResults = null;
     let selectedGame = 0;
     let statusSpaceTimer = null;
     let refreshGamePencil = () => {};
@@ -283,12 +284,21 @@
         if (!gamesEndpoint) return;
         window.clearTimeout(gameSearchTimer);
         gameSearchController?.abort();
+        const normalizedQuery = query.trim();
+        if (!normalizedQuery) {
+            gameOptionsExpanded = false;
+            if (defaultGameResults) {
+                renderGameOptions(defaultGameResults.games, defaultGameResults.more_games);
+                gameOptionsList.inert = false;
+                return;
+            }
+        }
         const controller = new AbortController();
         gameSearchController = controller;
         gameOptionsList.inert = true;
         try {
             const url = new URL(gamesEndpoint, window.location.origin);
-            if (query.trim()) url.searchParams.set("query", query.trim());
+            if (normalizedQuery) url.searchParams.set("query", normalizedQuery);
             const response = await fetch(url, {
                 headers: {Accept: "application/json"},
                 cache: "no-store",
@@ -297,6 +307,7 @@
             const result = await response.json();
             if (controller.signal.aborted || document.activeElement !== gameField) return;
             if (!response.ok) throw new Error(result.detail || "Games could not be loaded.");
+            if (!normalizedQuery) defaultGameResults = result;
             renderGameOptions(result.games, result.more_games);
         } catch (error) {
             if (error.name !== "AbortError" && !controller.signal.aborted && document.activeElement === gameField) showStatus(error.message, "error");
@@ -308,11 +319,16 @@
     if (gameField && gameSuggestions) {
         gameField.addEventListener("focus", () => searchGames(gameField.dataset.hasDraft ? gameField.textContent.trim() : ""));
         gameField.addEventListener("input", () => {
+            const query = gameField.textContent.trim();
+            if (!query) {
+                void searchGames();
+                return;
+            }
             window.clearTimeout(gameSearchTimer);
             gameSearchController?.abort();
             gameOptions = [];
             gameOptionsList.inert = true;
-            gameSearchTimer = window.setTimeout(() => searchGames(gameField.textContent), 200);
+            gameSearchTimer = window.setTimeout(() => searchGames(query), 200);
         });
         gameField.addEventListener("keydown", event => {
             if (gameOptionsList.inert && event.key === "Enter") {
@@ -376,6 +392,7 @@
                 gameSearchController?.abort();
                 gameOptionsList.inert = false;
                 gameOptionsExpanded = false;
+                defaultGameResults = null;
                 setGameSuggestionsVisible(false);
             }
             if (field.dataset.cancelEdit) {

@@ -261,6 +261,7 @@
     let categoryTimer = null, categoryController = null;
     let categoryKeyboardFocus = false;
     let categoryExpanded = false;
+    let defaultCategoryResults = null;
     function focusCategoryInput() {
         categoryKeyboardFocus = true;
         categorySearch?.focus({preventScroll: true});
@@ -270,6 +271,7 @@
         clearTimeout(categoryTimer);
         categoryController?.abort();
         categoryExpanded = false;
+        defaultCategoryResults = null;
         categoryOptions?.hidePopover?.();
         if (categoryOptions) {
             categoryOptions.hidden = true;
@@ -283,6 +285,7 @@
         categoryController?.abort();
         const request = new AbortController(); categoryController = request;
         const query = categorySearch.value.trim();
+        if (!query) categoryExpanded = false;
         const url = new URL("/channel/api/games", window.location.origin);
         url.searchParams.set("query", query);
         const opening = categoryOptions.hidden;
@@ -342,10 +345,15 @@
             categoryOptions.scrollTop = scrollTop;
         }
         try {
+            if (!query && defaultCategoryResults) {
+                render(defaultCategoryResults.games || [], defaultCategoryResults.more_games || []);
+                return;
+            }
             const response = await fetch(url, {signal: request.signal, cache: "no-store", headers: {Accept: "application/json"}});
             const payload = await response.json();
             if (request.signal.aborted || !dialog.open || categorySearch.value.trim() !== query) return;
             if (!response.ok) throw new Error(payload.detail || "Categories could not be loaded.");
+            if (!query) defaultCategoryResults = payload;
             render(payload.games || [], payload.more_games || []);
         } catch (error) {
             if (!request.signal.aborted) showMessage(error.message);
@@ -2084,14 +2092,18 @@
     });
     search.addEventListener("input", event => {
         if (categorySearch && event?.target === categorySearch) {
+            if (!categorySearch.value.trim()) {
+                const categoryField = search.querySelector('[name="category_id"]');
+                if (categoryField.value) {
+                    categoryField.value = "";
+                    updateFilters();
+                }
+                void searchCategories();
+                return;
+            }
             clearTimeout(categoryTimer);
             categoryController?.abort();
             if (categoryOptions) categoryOptions.inert = true;
-            const categoryField = search.querySelector('[name="category_id"]');
-            if (!categorySearch.value.trim() && categoryField.value) {
-                categoryField.value = "";
-                updateFilters();
-            }
             categoryTimer = setTimeout(searchCategories, 500); return;
         }
         if (tagSearch && event?.target === tagSearch) { tagDropdownOpen = true; renderTags(); return; }

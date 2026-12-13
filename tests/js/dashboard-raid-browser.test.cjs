@@ -2053,16 +2053,18 @@ test('personalized mix includes suggested streamers and labels cached fallback r
 test('clearing category search refreshes channels only when removing a selected category', async () => {
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: [], cursor: ''}); await flush();
+    app.categorySearch.handlers.focus();
+    app.requests[1].respond({games: [], more_games: []}); await flush();
     app.categorySearch.value = 'Retro'; app.search.handlers.input({target: app.categorySearch});
     app.categorySearch.value = ''; app.search.handlers.input({target: app.categorySearch});
-    assert.equal(app.requests.length, 1);
+    assert.equal(app.requests.length, 2);
     app.fields.category_id.value = '123';
     app.search.handlers.input({target: app.categorySearch});
-    assert.equal(app.requests.length, 2);
+    assert.equal(app.requests.length, 3);
     assert.equal(app.fields.category_id.value, '');
-    assert.equal(app.requests[1].url.searchParams.has('category_id'), false);
+    assert.equal(app.requests[2].url.searchParams.has('category_id'), false);
     app.search.handlers.input({target: app.categorySearch});
-    assert.equal(app.requests.length, 2);
+    assert.equal(app.requests.length, 3);
 });
 
 test('For You prioritizes search matches over relevance while respecting pinned favorites', async () => {
@@ -2242,7 +2244,8 @@ test('category search keeps its expanded picker and scroll until fresh results a
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: [], cursor: ''}); await flush();
     app.categorySearch.handlers.focus();
-    app.requests[1].respond({games: [{id: '10', name: 'First'}], more_games: [{id: '20', name: 'More'}]}); await flush();
+    app.requests[1].respond({games: [{id: '10', name: 'Recent category'}, {id: '11', name: 'Recommended category'}],
+        more_games: [{id: '20', name: 'More'}]}); await flush();
     app.categoryOptions.children.at(-1).click();
     app.categoryOptions.scrollTop = 60;
     const oldOption = app.categoryOptions.children[0];
@@ -2260,6 +2263,14 @@ test('category search keeps its expanded picker and scroll until fresh results a
     assert.equal(app.categoryOptions.scrollTop, 0);
     assert.equal(app.categoryOptions.children[1].children[0].textContent, 'Next extra');
     assert.equal(app.categoryOptions.children.at(-1).textContent, 'Fewer results');
+    app.categorySearch.value = '';
+    app.search.handlers.input({target: app.categorySearch});
+    assert.equal(app.requests.length, 3, 'Clearing restores the opening results without a request');
+    assert.equal(app.categoryOptions.hidden, false);
+    assert.equal(app.categoryOptions.scrollTop, 0);
+    assert.deepEqual(app.categoryOptions.children.slice(0, 2).map(option => option.children[0].textContent),
+        ['Recent category', 'Recommended category']);
+    assert.equal(app.categoryOptions.children.at(-1).textContent, 'More results');
 });
 
 test('category picker reuses ranked game search and only filters after selecting an option', async () => {
