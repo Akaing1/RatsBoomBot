@@ -28,7 +28,7 @@
     let gameSearchTimer = null;
     let gameSearchController = null;
     let gameOptions = [];
-    let renderedGameQuery = null;
+    let gameOptionsExpanded = false;
     let selectedGame = 0;
     let statusSpaceTimer = null;
     let refreshGamePencil = () => {};
@@ -201,13 +201,10 @@
         else setGameSuggestionsVisible(false);
     });
 
-    function renderGameOptions(games, query, moreGames = [], expanded = false) {
-        const normalizedQuery = query.trim().toLowerCase();
-        const previousScroll = normalizedQuery === renderedGameQuery ? gameOptionsList.scrollTop : 0;
-        renderedGameQuery = normalizedQuery;
+    function renderGameOptions(games, moreGames = [], scrollTop = 0) {
         const mainGames = Array.isArray(games) ? games : [];
         const extraGames = Array.isArray(moreGames) ? moreGames : [];
-        gameOptions = expanded ? [...mainGames, ...extraGames] : mainGames;
+        gameOptions = gameOptionsExpanded ? [...mainGames, ...extraGames] : mainGames;
         selectedGame = 0;
         gameOptionsList.replaceChildren();
         gameOptions.forEach((game, index) => {
@@ -240,16 +237,25 @@
             const moreButton = document.createElement("button");
             moreButton.type = "button";
             moreButton.className = "twitch-game-more";
-            moreButton.textContent = `${expanded ? "Fewer" : "More"} results (${extraGames.length})`;
-            moreButton.setAttribute("aria-expanded", String(expanded));
+            moreButton.textContent = `${gameOptionsExpanded ? "Fewer" : "More"} results (${extraGames.length})`;
+            moreButton.setAttribute("aria-expanded", String(gameOptionsExpanded));
             moreButton.addEventListener("pointerdown", event => event.preventDefault());
-            moreButton.addEventListener("click", () => renderGameOptions(mainGames, query, extraGames, !expanded));
+            moreButton.addEventListener("click", () => {
+                gameOptionsExpanded = !gameOptionsExpanded;
+                renderGameOptions(mainGames, extraGames, gameOptionsList.scrollTop);
+            });
             gameOptionsList.appendChild(moreButton);
         }
         if (gameOptions.length) updateCategoryPreview(gameOptions[selectedGame]);
         else setCurrentCategoryArt(savedCategoryArt);
-        setGameSuggestionsVisible(gameOptions.length > 0 || extraGames.length > 0);
-        gameOptionsList.scrollTop = previousScroll;
+        if (!gameOptions.length && !extraGames.length) {
+            const empty = document.createElement("p");
+            empty.className = "compact-empty-state";
+            empty.textContent = "No categories found.";
+            gameOptionsList.appendChild(empty);
+        }
+        setGameSuggestionsVisible(true);
+        gameOptionsList.scrollTop = scrollTop;
     }
 
     function highlightGame(index, scroll = true) {
@@ -275,9 +281,11 @@
 
     async function searchGames(query = "") {
         if (!gamesEndpoint) return;
+        window.clearTimeout(gameSearchTimer);
         gameSearchController?.abort();
         const controller = new AbortController();
         gameSearchController = controller;
+        gameOptionsList.inert = true;
         try {
             const url = new URL(gamesEndpoint, window.location.origin);
             if (query.trim()) url.searchParams.set("query", query.trim());
@@ -289,9 +297,11 @@
             const result = await response.json();
             if (controller.signal.aborted || document.activeElement !== gameField) return;
             if (!response.ok) throw new Error(result.detail || "Games could not be loaded.");
-            renderGameOptions(result.games, query, result.more_games);
+            renderGameOptions(result.games, result.more_games);
         } catch (error) {
-            if (error.name !== "AbortError" && document.activeElement === gameField) showStatus(error.message, "error");
+            if (error.name !== "AbortError" && !controller.signal.aborted && document.activeElement === gameField) showStatus(error.message, "error");
+        } finally {
+            if (!controller.signal.aborted) gameOptionsList.inert = false;
         }
     }
 
@@ -301,10 +311,15 @@
             window.clearTimeout(gameSearchTimer);
             gameSearchController?.abort();
             gameOptions = [];
-            setGameSuggestionsVisible(false);
+            gameOptionsList.inert = true;
             gameSearchTimer = window.setTimeout(() => searchGames(gameField.textContent), 200);
         });
         gameField.addEventListener("keydown", event => {
+            if (gameOptionsList.inert && event.key === "Enter") {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return;
+            }
             if (gameSuggestions.hidden || !gameOptions.length) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
@@ -359,6 +374,8 @@
             if (field === gameField) {
                 window.clearTimeout(gameSearchTimer);
                 gameSearchController?.abort();
+                gameOptionsList.inert = false;
+                gameOptionsExpanded = false;
                 setGameSuggestionsVisible(false);
             }
             if (field.dataset.cancelEdit) {

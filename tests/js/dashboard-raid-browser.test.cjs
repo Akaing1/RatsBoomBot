@@ -2230,11 +2230,36 @@ test('category More results and Escape work with keyboard navigation', async () 
     assert.equal(more.focused, true);
     assert.equal(more.attributes['data-hover-pointer-only'], '');
     app.categoryOptions.handlers.keydown({target: more, key: 'Enter', preventDefault() {}});
-    assert.equal(app.categoryOptions.children.length, 2);
+    assert.equal(app.categoryOptions.children.length, 3);
     assert.equal(app.categoryOptions.children[1].focused, true);
+    assert.equal(app.categoryOptions.children.at(-1).textContent, 'Fewer results');
     app.categoryOptions.handlers.keydown({target: app.categoryOptions.children[1], key: 'Escape', preventDefault() {}, stopPropagation() {}});
     assert.equal(app.categoryOptions.hidden, true);
     assert.equal(app.categorySearch.focused, true);
+});
+
+test('category search keeps its expanded picker and scroll until fresh results arrive', async () => {
+    const app = setup(); app.opener.handlers.click();
+    app.requests[0].respond({channels: [], cursor: ''}); await flush();
+    app.categorySearch.handlers.focus();
+    app.requests[1].respond({games: [{id: '10', name: 'First'}], more_games: [{id: '20', name: 'More'}]}); await flush();
+    app.categoryOptions.children.at(-1).click();
+    app.categoryOptions.scrollTop = 60;
+    const oldOption = app.categoryOptions.children[0];
+    app.categorySearch.value = 'Next';
+    app.search.handlers.input({target: app.categorySearch});
+    assert.equal(app.categoryOptions.hidden, false);
+    assert.equal(app.categoryOptions.scrollTop, 60);
+    assert.equal(app.categoryOptions.children[0], oldOption);
+    oldOption.click();
+    assert.equal(app.fields.category_id.value, '', 'Stale suggestions cannot be selected');
+    [...app.timers.values()].at(-1)();
+    assert.equal(app.categoryOptions.scrollTop, 60);
+    app.requests[2].respond({games: [{id: '30', name: 'Next'}], more_games: [{id: '40', name: 'Next extra'}]}); await flush();
+    assert.equal(app.categoryOptions.hidden, false);
+    assert.equal(app.categoryOptions.scrollTop, 0);
+    assert.equal(app.categoryOptions.children[1].children[0].textContent, 'Next extra');
+    assert.equal(app.categoryOptions.children.at(-1).textContent, 'Fewer results');
 });
 
 test('category picker reuses ranked game search and only filters after selecting an option', async () => {

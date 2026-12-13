@@ -260,6 +260,7 @@
     }
     let categoryTimer = null, categoryController = null;
     let categoryKeyboardFocus = false;
+    let categoryExpanded = false;
     function focusCategoryInput() {
         categoryKeyboardFocus = true;
         categorySearch?.focus({preventScroll: true});
@@ -268,30 +269,44 @@
     function closeCategoryPicker() {
         clearTimeout(categoryTimer);
         categoryController?.abort();
+        categoryExpanded = false;
         categoryOptions?.hidePopover?.();
-        if (categoryOptions) categoryOptions.hidden = true;
+        if (categoryOptions) {
+            categoryOptions.hidden = true;
+            categoryOptions.inert = false;
+        }
         categorySearch?.setAttribute("aria-expanded", "false");
     }
     async function searchCategories() {
         if (!categorySearch || !categoryOptions || !dialog.open) return;
+        clearTimeout(categoryTimer);
         categoryController?.abort();
         const request = new AbortController(); categoryController = request;
         const query = categorySearch.value.trim();
         const url = new URL("/channel/api/games", window.location.origin);
         url.searchParams.set("query", query);
-        categoryOptions.replaceChildren();
+        const opening = categoryOptions.hidden;
         categoryOptions.hidden = false;
+        categoryOptions.inert = true;
         categorySearch.setAttribute("aria-expanded", "true");
         const rect = categorySearch.getBoundingClientRect();
         categoryOptions.style.left = `${rect.left}px`;
         categoryOptions.style.width = `${rect.right - rect.left}px`;
         categoryOptions.style.top = `${rect.bottom + 4}px`;
         categoryOptions.style.maxHeight = `${Math.max(60, Math.min(280, (window.innerHeight || 768) - rect.bottom - 12))}px`;
-        categoryOptions.showPopover?.();
-        const note = document.createElement("span"); note.textContent = "Loading categories..."; categoryOptions.append(note);
-        function render(games, more = []) {
-            categoryOptions.replaceChildren(); categoryOptions.scrollTop = 0;
-            for (const game of games) {
+        function showMessage(text) {
+            const note = document.createElement("span");
+            note.textContent = text;
+            categoryOptions.replaceChildren(note);
+        }
+        if (opening) {
+            showMessage("Loading categories...");
+            categoryOptions.showPopover?.();
+        }
+        function render(games, more, scrollTop = 0) {
+            categoryOptions.replaceChildren();
+            const visibleGames = categoryExpanded ? [...games, ...more] : games;
+            for (const game of visibleGames) {
                 const button = document.createElement("button"); button.type = "button";
                 button.setAttribute("data-hover-pointer-only", "");
                 if (/^https:\/\/static-cdn\.jtvnw\.net\//.test(game.box_art_url || "")) {
@@ -303,17 +318,28 @@
                 const name = document.createElement("span"); name.textContent = game.name; button.append(name);
                 button.addEventListener("mousedown", event => event.preventDefault());
                 button.addEventListener("click", () => {
+                    if (categoryOptions.inert) return;
                     search.querySelector('[name="category_id"]').value = String(game.id); categorySearch.value = game.name;
                     closeCategoryPicker(); updateFilters();
                 });
                 categoryOptions.append(button);
             }
             if (more.length) {
-                const button = document.createElement("button"); button.type = "button"; button.textContent = "More results";
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = categoryExpanded ? "Fewer results" : "More results";
+                button.setAttribute("aria-expanded", String(categoryExpanded));
                 button.setAttribute("data-hover-pointer-only", "");
                 button.addEventListener("mousedown", event => event.preventDefault());
-                button.addEventListener("click", () => render([...games, ...more])); categoryOptions.append(button);
+                button.addEventListener("click", () => {
+                    if (categoryOptions.inert) return;
+                    categoryExpanded = !categoryExpanded;
+                    render(games, more, categoryOptions.scrollTop);
+                });
+                categoryOptions.append(button);
             }
+            if (!visibleGames.length && !more.length) showMessage("No categories found.");
+            categoryOptions.scrollTop = scrollTop;
         }
         try {
             const response = await fetch(url, {signal: request.signal, cache: "no-store", headers: {Accept: "application/json"}});
@@ -322,7 +348,9 @@
             if (!response.ok) throw new Error(payload.detail || "Categories could not be loaded.");
             render(payload.games || [], payload.more_games || []);
         } catch (error) {
-            if (!request.signal.aborted) { categoryOptions.replaceChildren(); note.textContent = error.message; categoryOptions.append(note); }
+            if (!request.signal.aborted) showMessage(error.message);
+        } finally {
+            if (!request.signal.aborted) categoryOptions.inert = false;
         }
     }
     categorySearch?.addEventListener("focus", () => { if (!categoryKeyboardFocus) searchCategories(); });
@@ -331,13 +359,14 @@
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeCategoryPicker(); }
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
+            if (categoryOptions?.inert) return;
             const options = [...categoryOptions?.children || []].filter(option => option.tagName.toLowerCase() === "button");
             const option = event.key === "ArrowUp" ? options.at(-1) : options[0];
             option?.focus(); option?.scrollIntoView?.({block: "nearest"});
         }
         if (event.key === "Enter") {
             event.preventDefault();
-            if (categoryOptions && !categoryOptions.hidden) categoryOptions.querySelector("button")?.click();
+            if (categoryOptions && !categoryOptions.hidden && !categoryOptions.inert) categoryOptions.querySelector("button")?.click();
         }
     });
     categoryOptions?.addEventListener("keydown", event => {
@@ -2055,7 +2084,9 @@
     });
     search.addEventListener("input", event => {
         if (categorySearch && event?.target === categorySearch) {
-            closeCategoryPicker();
+            clearTimeout(categoryTimer);
+            categoryController?.abort();
+            if (categoryOptions) categoryOptions.inert = true;
             const categoryField = search.querySelector('[name="category_id"]');
             if (!categorySearch.value.trim() && categoryField.value) {
                 categoryField.value = "";
