@@ -1,9 +1,21 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
+from bot.shared.commands.utility import kamikaze
 from bot.shared.commands.utility.kamikaze import KamikazeCommands
+
+
+@pytest.fixture(autouse=True)
+def outside_snowball_season(monkeypatch):
+    class PostSeasonClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return kamikaze.END.astimezone(tz)
+
+    monkeypatch.setattr(kamikaze, "datetime", PostSeasonClock)
 
 
 def create_commands() -> KamikazeCommands:
