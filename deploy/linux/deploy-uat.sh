@@ -9,6 +9,7 @@ VENV_DIR="$APP_DIR/.venv"
 SERVICE_NAME="ratsboombot-uat"
 DEPLOY_REF="${1:-uat}"
 HEALTH_URL="http://127.0.0.1:4346/health"
+HEALTH_TIMEOUT=180
 
 BACKUP_DIR="$APP_DIR/.data/backups"
 DATABASE_PATH="$APP_DIR/.data/tokens.db"
@@ -81,6 +82,23 @@ checkout_commit() {
     return 1
 }
 
+wait_for_health() {
+    local deadline=$((SECONDS + HEALTH_TIMEOUT))
+    local remaining response
+    while (( SECONDS < deadline )); do
+        remaining=$((deadline - SECONDS))
+        if (( remaining > 5 )); then remaining=5; fi
+        if response="$(curl --fail --silent --max-time "$remaining" "$HEALTH_URL")" && grep -q '"environment":"uat"' <<< "$response"; then
+            return 0
+        fi
+
+        remaining=$((deadline - SECONDS))
+        if (( remaining > 2 )); then remaining=2; fi
+        if (( remaining > 0 )); then sleep "$remaining"; fi
+    done
+    return 1
+}
+
 wait_for_checkout_locks
 
 cd "$APP_DIR"
@@ -114,18 +132,22 @@ DEPLOYMENT_STAMP="$(date '+%m.%d.%Y')-v$APP_VERSION-uat-$SHORT_COMMIT"
 mkdir -p "$(dirname "$DEPLOYMENT_STAMP_PATH")"
 printf '%s\n' "$DEPLOYMENT_STAMP" > "$DEPLOYMENT_STAMP_PATH"
 
-sudo systemctl restart "$SERVICE_NAME"
-sudo systemctl is-active --quiet "$SERVICE_NAME"
+STARTED_AT="$(date +%s)"
+echo "[UAT Deploy] Waiting up to $HEALTH_TIMEOUT seconds for startup health."
+if sudo systemctl restart "$SERVICE_NAME" && wait_for_health; then
+    echo "[UAT Deploy] Health check passed at $NEW_COMMIT."
+    exit 0
+fi
 
-for attempt in {1..15}; do
-    if response="$(curl --fail --silent "$HEALTH_URL")" && grep -q '"environment":"uat"' <<< "$response"; then
-        echo "[UAT Deploy] Health check passed at $NEW_COMMIT."
-        exit 0
-    fi
-
-    echo "[UAT Deploy] Health check attempt $attempt/15 failed; retrying in 2 seconds."
-    sleep 2
-done
+systemctl show "$SERVICE_NAME" --property=ActiveState,SubState,Result,ExecMainStatus,NRestarts || true
+JOURNAL_PATH="$BACKUP_DIR/failed-startup-$TIMESTAMP.log"
+if (umask 077; journalctl -u "$SERVICE_NAME" --since "@$STARTED_AT" --no-pager -n 2000 > "$JOURNAL_PATH"); then
+    echo "[UAT Deploy] Startup journal saved to $JOURNAL_PATH."
+    # Report known startup errors without printing the service journal in Actions.
+    grep -Eo 'Database migration [0-9]+ is (unknown to this application|named)|database is locked|attempt to write a readonly database|unable to open database file|Address already in use' "$JOURNAL_PATH" | sort -u || true
+else
+    echo "[UAT Deploy] Could not capture the startup journal."
+fi
 
 echo "[UAT Deploy] ERROR: UAT did not become healthy. Rolling back to $PREVIOUS_COMMIT."
 checkout_commit "$PREVIOUS_COMMIT"
@@ -137,16 +159,10 @@ else
 fi
 
 "$VENV_DIR/bin/python" -m pip install -r requirements.txt
-sudo systemctl restart "$SERVICE_NAME"
-
-for attempt in {1..15}; do
-    if response="$(curl --fail --silent "$HEALTH_URL")" && grep -q '"environment":"uat"' <<< "$response"; then
-        echo "[UAT Deploy] Rollback succeeded."
-        exit 1
-    fi
-
-    sleep 2
-done
+if sudo systemctl restart "$SERVICE_NAME" && wait_for_health; then
+    echo "[UAT Deploy] Rollback succeeded."
+    exit 1
+fi
 
 echo "[UAT Deploy] CRITICAL: rollback failed; manual intervention is required."
 exit 2
