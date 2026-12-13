@@ -9,7 +9,7 @@ VENV_DIR="$APP_DIR/.venv"
 SERVICE_NAME="ratsboombot-uat"
 DEPLOY_REF="${1:-uat}"
 HEALTH_URL="http://127.0.0.1:4346/health"
-HEALTH_TIMEOUT=180
+HEALTH_TIMEOUT=60
 
 BACKUP_DIR="$APP_DIR/.data/backups"
 DATABASE_PATH="$APP_DIR/.data/tokens.db"
