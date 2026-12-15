@@ -43,7 +43,6 @@ DEVELOPER_NINJAKAING_RAID_BOSSES = RaidBossConfig(
     reward_pool=10000,
     final_hit_reward=500,
     duration_streams=3,
-    weapon_cost=100,
     potion_cost=100
 )
 

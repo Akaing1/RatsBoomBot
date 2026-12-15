@@ -72,7 +72,7 @@ class RaidBossConfig:
     mini_final_hit_reward: int = 1000
     base_damage_min: int = 390
     base_damage_max: int = 430
-    weapon_cost: int = 25000
+    weapon_cost: int = 5000
     overclocked_weapon_cost: int = 100000
     potion_cost: int = 1500
     lucky_dice_cost: int = 1000

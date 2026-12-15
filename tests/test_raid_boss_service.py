@@ -82,7 +82,7 @@ def test_default_damage_is_balanced_for_larger_chats() -> None:
     assert config.weapon_attack == 40
     assert config.weapon_durability == 15
     assert config.repair_cost == 1500
-    assert config.weapon_cost == 25000
+    assert config.weapon_cost == 5000
     assert config.potion_cost == 1500
     assert config.ancient_pact_cost == 750
     assert config.ancient_pact_ceiling_bonus == 200
