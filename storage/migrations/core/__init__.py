@@ -3,6 +3,7 @@
 from storage.migrations.core.v083_moderation_shadow import migrate as migrate_083
 from storage.migrations.core.v084_streamer_setup import migrate as migrate_084
 from .v090_recap_daily import migrate as migrate_090
+from .v096_stream_start_posts import migrate as migrate_096
 from storage.migrations.model import Migration
 
 from .v001_initial_schema import migrate as migrate_001
@@ -107,4 +108,5 @@ MIGRATIONS = (
     Migration(90, "recap_daily", migrate_090),
     Migration(91, "raid_favorites", migrate_091),
     Migration(92, "dashboard_activity_indexes", migrate_092),
+    Migration(96, "stream_start_posts", migrate_096),
 )
