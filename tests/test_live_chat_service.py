@@ -58,7 +58,7 @@ def test_native_twitch_gifs_keep_the_complete_asset_url_in_history():
     from twitchio import ChatMessageFragment
     url = 'https://media.giphy.com/media/example/giphy.gif?cid=signed%2Fvalue&rid=giphy.gif'
     payload = twitch_payload('a GIF', 'native-gif')
-    payload.fragments = [ChatMessageFragment({'type': 'gif', 'text': '', 'gif': {'gif_id': 'example', 'url': url}}, http=None)]
+    payload.fragments = [ChatMessageFragment({'type': 'gif', 'text': '', 'gif': {'id': 'example', 'url': url}}, http=None)]
     service = LiveChatService(None)
     message = service.publish_twitch(payload)
     assert message.segments == (ChatSegment('gif', 'GIF', url, 'twitch'),)
