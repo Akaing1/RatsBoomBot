@@ -10,24 +10,34 @@ test('dismissed category searches and blank titles restore the latest saved valu
     try {
         const page = await browser.newPage({reducedMotion: 'reduce'});
         const saves = [];
-        await page.route('http://metadata.test/**', route => {
+        let finishSearch;
+        const pendingSearch = new Promise(resolve => { finishSearch = resolve; });
+        await page.route('http://metadata.test/**', async route => {
             const request = route.request();
             if (request.method() === 'POST') {
                 const game = request.postData().includes('name="field"\r\n\r\ngame');
                 saves.push(game ? 'game' : 'title');
                 return route.fulfill({json: {value: game ? 'New category' : 'New title', box_art_url: 'http://metadata.test/new.svg', announcement_sent: true}});
             }
-            if (request.url().includes('/games')) return route.fulfill({json: {games: [{name: 'New category', box_art_url: 'http://metadata.test/new.svg'}]}});
+            if (request.url().includes('/games')) {
+                const query = new URL(request.url()).searchParams.get('query');
+                if (query === 'search text') await pendingSearch;
+                const more_games = Array.from({length: 8}, (_, index) => ({name: `${query || 'Extra'} category ${index + 1}`}));
+                const option = {name: 'New category', box_art_url: 'http://metadata.test/new.svg'};
+                const games = query ? [option] : [{name: 'Most recently streamed'}, {name: 'Previously streamed'}, option];
+                return route.fulfill({json: {games, more_games}});
+            }
             if (request.url().endsWith('.svg')) return route.fulfill({contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="30"/>'});
             return route.fulfill({body: '<html></html>', contentType: 'text/html'});
         });
         await page.goto('http://metadata.test/');
-        await page.setContent(`<section data-channel-metadata data-update-url="/update" data-games-url="/games" data-csrf-token="test">
+        await page.setContent(`<style>.twitch-game-option, .twitch-game-more { display: block; width: 100%; min-height: 24px; }</style>
+            <section data-channel-metadata data-update-url="/update" data-games-url="/games" data-csrf-token="test">
             <div contenteditable="true" data-channel-field="title">Original title</div>
             <div><img data-current-category-art src="http://metadata.test/original.svg"></div>
             <div contenteditable="true" data-channel-field="game">Original category</div>
-            <div data-game-suggestions hidden><div data-game-selection-preview></div><div data-game-options></div></div>
-            <p data-channel-metadata-status></p></section><button id="outside">Outside</button>`);
+            <div data-game-suggestions hidden><div data-game-selection-preview></div><div data-game-options style="height:60px;overflow:auto"></div></div>
+            <p data-channel-metadata-status></p></section><button id="outside" style="position:fixed;top:0;right:0">Outside</button>`);
         await page.addScriptTag({path: 'web/static/js/dashboard-channel-metadata.js'});
         const game = page.locator('[data-channel-field="game"]');
         const title = page.locator('[data-channel-field="title"]');
@@ -35,10 +45,26 @@ test('dismissed category searches and blank titles restore the latest saved valu
         const picker = page.locator('[data-game-suggestions]');
         await game.focus();
         await page.locator('.twitch-game-option').first().waitFor();
-        assert.equal(await page.locator('.twitch-game-option').first().textContent(), 'Original category');
+        assert.deepEqual(await page.locator('.twitch-game-option').allTextContents(),
+            ['Most recently streamed', 'Previously streamed', 'New category']);
+        await picker.getByRole('button', {name: 'More results (8)'}).click();
+        const results = picker.locator('[data-game-options]');
+        assert.ok(await results.evaluate(element => { element.scrollTop = 100; return element.scrollTop; }), 'Expanded results can scroll');
+        const searchRequested = page.waitForRequest(request => new URL(request.url()).searchParams.get('query') === 'search text');
         await game.fill('search text');
-        await page.waitForFunction(() => document.querySelectorAll('.twitch-game-option').length === 1);
+        await searchRequested;
+        assert.equal(await picker.isVisible(), true);
+        assert.ok(await results.evaluate(element => element.scrollTop), 'Pending searches preserve scroll position');
+        finishSearch();
+        await picker.getByText('search text category 8', {exact: true}).waitFor();
+        assert.equal(await results.evaluate(element => element.scrollTop), 0);
+        assert.equal(await picker.getByRole('button', {name: 'Fewer results (8)'}).getAttribute('aria-expanded'), 'true');
         assert.equal(await page.locator('.twitch-game-option').first().textContent(), 'New category');
+        await game.fill('');
+        assert.deepEqual(await picker.locator('.twitch-game-option').allTextContents(),
+            ['Most recently streamed', 'Previously streamed', 'New category']);
+        assert.equal(await picker.getByRole('button', {name: 'More results (8)'}).getAttribute('aria-expanded'), 'false');
+        assert.equal(await results.evaluate(element => element.scrollTop), 0);
         await outside.click();
         assert.equal(await game.textContent(), 'Original category');
         assert.equal(await picker.isVisible(), false);

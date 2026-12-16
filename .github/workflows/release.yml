@@ -129,8 +129,13 @@ jobs:
           payload="$(CONTENT="$content" python3 -c 'import json, os; print(json.dumps({"content": os.environ["CONTENT"], "username": "RatsBoomBot"}))')"
           curl --fail --silent --show-error -X PATCH -H 'Content-Type: application/json' -d "$payload" "${DISCORD_WEBHOOK_URL}/messages/${DISCORD_MESSAGE_ID}"
 
+      - name: Check out deployment script for this release
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Deploy RatsBoomBot on Raspberry Pi
-        run: /opt/ratsboombot/deploy/linux/deploy.sh
+        run: bash deploy/linux/deploy.sh
 
   notify-testing-chamber:
     name: Notify testing chamber

@@ -160,8 +160,11 @@
         const element = target.closest(values)
             || (attachedCheckbox ? attachedLabel : null)
             || target.closest(interactive) || target.closest('img[alt], [title]');
-        if (element?.matches('.raid-browser-thumbnail')) {
+        const raidCard = target.closest('.raid-browser-channel');
+        if (element?.matches('.raid-browser-thumbnail')
+            || (raidCard && (!element || element === raidCard || !raidCard.contains(element)))) {
             hideTooltip();
+            raidCard?.removeAttribute('title');
             return;
         }
         if (!element || element.matches('h1, h2, h3, h4, h5, h6')

@@ -182,6 +182,30 @@ test('does not add tooltips to headings or ordinary static labels', () => {
     }
 });
 
+test('raid card surfaces suppress whole-card text and retain individual control labels', () => {
+    const ui = setup();
+    const card = new ui.Element('article', {class: 'raid-browser-channel', title: 'Full card text'}, 'Full card text');
+    const control = new ui.Element('button', {title: 'Favorite'}, '★');
+    const heading = new ui.Element('span', {}, 'Channel name');
+    card.contains = element => [card, control, heading].includes(element);
+    for (const target of [card, control, heading]) {
+        const closest = target.closest.bind(target);
+        target.closest = selector => selector === '.raid-browser-channel' ? card : closest(selector);
+    }
+
+    ui.hover(card);
+    assert.equal(card.attributes.title, undefined);
+    assert.equal(ui.timers.length, 0);
+
+    ui.hover(control);
+    ui.timers.at(-1).callback();
+    assert.equal(ui.tooltip.textContent, 'Favorite');
+    assert.equal(ui.tooltip.hidden, false);
+
+    ui.hover(heading);
+    assert.equal(ui.tooltip.hidden, true);
+});
+
 test('focused inputs hide open and pending labels until blurred', () => {
     for (const tag of ['input', 'textarea', 'editable']) {
         const ui = setup();

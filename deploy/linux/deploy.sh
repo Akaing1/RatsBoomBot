@@ -15,9 +15,29 @@ TIMESTAMP="$(date '+%Y%m%d-%H%M%S')"
 
 MAX_BACKUPS=3
 
+wait_for_health() {
+    local deadline=$((SECONDS + 180))
+    local remaining
+    while (( SECONDS < deadline )); do
+        remaining=$((deadline - SECONDS))
+        if (( remaining > 5 )); then remaining=5; fi
+        if (( remaining > 0 )) && curl --fail --silent --max-time "$remaining" "$HEALTH_URL" > /dev/null; then
+            return 0
+        fi
+        remaining=$((deadline - SECONDS))
+        if (( remaining > 2 )); then remaining=2; fi
+        if (( remaining > 0 )); then sleep "$remaining"; fi
+    done
+    return 1
+}
+
 echo "[Deploy] Starting RatsBoomBot deployment."
 
+# This script and its helper come from the workflow checkout.
+SCHEMA_HELPER="$(cd "$(dirname "$0")" && pwd)/rollback_schema.py"
 cd "$APP_DIR"
+ROLLBACK_MANIFEST="$(mktemp)"
+trap 'rm -f "$ROLLBACK_MANIFEST"' EXIT
 
 PREVIOUS_COMMIT="$(git rev-parse HEAD)"
 PREVIOUS_DEPLOYMENT_STAMP=""
@@ -36,6 +56,7 @@ if [ -f "$DATABASE_PATH" ]; then
     sqlite3 "$DATABASE_PATH" ".backup '$BACKUP_DIR/tokens-$TIMESTAMP.db'"
     echo "[Deploy] Database backup created: tokens-$TIMESTAMP.db"
 
+    "$VENV_DIR/bin/python" "$SCHEMA_HELPER" snapshot "$DATABASE_PATH" "$ROLLBACK_MANIFEST"
     echo "[Deploy] Pruning old database backups."
 
     find "$BACKUP_DIR" \
@@ -84,25 +105,40 @@ echo "[Deploy] Application version: v$APP_VERSION"
 echo "[Deploy] Deployment stamp: $DEPLOYMENT_STAMP"
 
 echo "[Deploy] Restarting systemd service."
-sudo systemctl restart "$SERVICE_NAME"
-
-echo "[Deploy] Checking service status."
-sudo systemctl is-active --quiet "$SERVICE_NAME"
-
-echo "[Deploy] Waiting for health endpoint."
-
-for attempt in {1..15}; do
-    if curl --fail --silent "$HEALTH_URL" > /dev/null; then
-        echo "[Deploy] Health check passed."
-        echo "[Deploy] RatsBoomBot deployment completed successfully."
-        exit 0
-    fi
-
-    echo "[Deploy] Health check attempt $attempt/15 failed; retrying in 2 seconds."
-    sleep 2
-done
+STARTED_AT="$(date +%s)"
+if sudo systemctl restart "$SERVICE_NAME" && wait_for_health; then
+    echo "[Deploy] RatsBoomBot deployment completed successfully."
+    exit 0
+fi
 
 echo "[Deploy] ERROR: RatsBoomBot did not become healthy."
+# Keep potentially sensitive application logs on the Pi.
+JOURNAL_PATH="$APP_DIR/.data/deploy-failure-$TIMESTAMP.log"
+if (umask 077; journalctl -u "$SERVICE_NAME" --since "@$STARTED_AT" --no-pager -n 2000 > "$JOURNAL_PATH"); then
+    echo "[Deploy] Startup journal saved to $JOURNAL_PATH"
+else
+    echo "[Deploy] Could not capture startup journal; inspect journalctl -u $SERVICE_NAME on the host."
+fi
+
+check_rollback_schema() {
+    if [[ -s "$ROLLBACK_MANIFEST" ]]; then
+        "$VENV_DIR/bin/python" "$SCHEMA_HELPER" check "$DATABASE_PATH" "$ROLLBACK_MANIFEST"
+    else
+        [[ ! -e "$DATABASE_PATH" ]]
+    fi
+}
+
+if ! check_rollback_schema; then
+    echo "[Deploy] Rollback blocked by database compatibility check. Current code and database retained."
+    exit 2
+fi
+# Quiesce the service so startup migrations cannot race the final check.
+sudo systemctl stop "$SERVICE_NAME"
+if ! check_rollback_schema; then
+    echo "[Deploy] Schema changed during shutdown. Restarting the current release."
+    sudo systemctl start "$SERVICE_NAME"
+    exit 2
+fi
 echo "[Deploy] Rolling back to commit $PREVIOUS_COMMIT."
 
 git reset --hard "$PREVIOUS_COMMIT"
@@ -119,18 +155,11 @@ echo "[Deploy] Restoring dependencies for previous commit."
 echo "[Deploy] Restarting rolled-back service."
 sudo systemctl restart "$SERVICE_NAME"
 
-echo "[Deploy] Verifying rollback."
-
-for attempt in {1..15}; do
-    if curl --fail --silent "$HEALTH_URL" > /dev/null; then
-        echo "[Deploy] Rollback succeeded."
-        echo "[Deploy] Previous version restored: $PREVIOUS_COMMIT"
-        exit 1
-    fi
-
-    echo "[Deploy] Rollback health check $attempt/15 failed; retrying in 2 seconds."
-    sleep 2
-done
+echo "[Deploy] Waiting up to 180 seconds for rollback health."
+if wait_for_health; then
+    echo "[Deploy] Previous version restored: $PREVIOUS_COMMIT"
+    exit 1
+fi
 
 echo "[Deploy] CRITICAL: Rollback failed."
 echo "[Deploy] Manual intervention is required."
