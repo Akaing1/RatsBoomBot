@@ -1,21 +1,22 @@
-from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import asqlite
 import pytest
 
-from bot.shared.commands.utility import kamikaze
-from bot.shared.commands.utility.kamikaze import KamikazeCommands
+from bot.shared.commands.utility.kamikaze import END, START, KamikazeCommands
+from storage.migration_runner import run_migrations
 
 
-@pytest.fixture(autouse=True)
-def outside_snowball_season(monkeypatch):
-    class PostSeasonClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return kamikaze.END.astimezone(tz)
-
-    monkeypatch.setattr(kamikaze, "datetime", PostSeasonClock)
+@pytest.fixture(params=[START, END], ids=["holiday", "ordinary"])
+async def game_bot(request, monkeypatch, tmp_path):
+    monkeypatch.setattr("bot.shared.commands.utility.kamikaze.datetime",
+                        SimpleNamespace(now=lambda tz: request.param))
+    async with asqlite.create_pool(str(tmp_path / "game.db")) as db:
+        await run_migrations(db)
+        bot = FakeKamikazeBot()
+        bot.services.achievements.db = db
+        yield bot
 
 
 def create_commands() -> KamikazeCommands:
@@ -24,8 +25,8 @@ def create_commands() -> KamikazeCommands:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('protected,roll,timed_out,expected', [(True,1,True,1),(False,100,True,1),(False,1,True,0),(False,100,False,0),(True,100,False,0)])
-async def test_kamikaze_achievement_counts_only_confirmed_target_hits(monkeypatch, protected, roll, timed_out, expected):
-    bot = FakeKamikazeBot()
+async def test_kamikaze_achievement_counts_only_confirmed_target_hits(game_bot, monkeypatch, protected, roll, timed_out, expected):
+    bot = game_bot
     command = KamikazeCommands(bot)
     context = FakeContext('caller')
     target = SimpleNamespace(id='target', name='target')
@@ -40,8 +41,8 @@ async def test_kamikaze_achievement_counts_only_confirmed_target_hits(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_kamikaze_pet_adds_five_percentage_points_to_hit_chance(monkeypatch):
-    bot = FakeKamikazeBot()
+async def test_kamikaze_pet_adds_five_percentage_points_to_hit_chance(game_bot, monkeypatch):
+    bot = game_bot
     bot.services.pets = SimpleNamespace(bonus_bps=AsyncMock(return_value=500))
     command = KamikazeCommands(bot)
     context = FakeContext('caller')
@@ -120,8 +121,8 @@ class FakeContext:
 
 
 @pytest.mark.asyncio
-async def test_protected_kamikaze_user_guarantees_hit_on_unprotected_target(monkeypatch) -> None:
-    bot = FakeKamikazeBot()
+async def test_protected_kamikaze_user_guarantees_hit_on_unprotected_target(game_bot, monkeypatch) -> None:
+    bot = game_bot
     command = KamikazeCommands(bot)
     context = FakeContext()
     target = SimpleNamespace(id="target-user", name="target")
