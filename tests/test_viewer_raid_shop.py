@@ -27,14 +27,14 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
     activate_profile("channel-2", ChannelProfile(
         channel_name="OtherChannel",
         features=FeatureDefaults(raid_bosses=True),
-        raid_bosses=RaidBossConfig(enabled=True, weapon_cost=300),
+        raid_bosses=RaidBossConfig(enabled=True),
     ))
 
     async with asqlite.create_pool(str(tmp_path / "shop.db")) as db:
         await run_migrations(db)
         async with db.acquire() as connection:
             await connection.execute("INSERT INTO viewers (broadcaster_id,user_id,username,points,messages) VALUES ('channel-1','user-1','alice',1000,0)")
-            await connection.execute("INSERT INTO viewers (broadcaster_id,user_id,username,points,messages) VALUES ('channel-2','user-1','alice',500,0)")
+            await connection.execute("INSERT INTO viewers (broadcaster_id,user_id,username,points,messages) VALUES ('channel-2','user-1','alice',13266,0)")
 
         class Stats:
             async def get_channel_profile(self, user_id, channel_name):
@@ -111,7 +111,8 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
 
                 other_shop = "/chatters/alice/channels/otherchannel?tab=activity"
                 other_page = await client.get(other_shop)
-                assert "<strong>500</strong><small>Crumbs</small>" in other_page.text
+                assert "<strong>13,266</strong><small>Crumbs</small>" in other_page.text
+                assert other_page.text.count("<p>5,000 Crumbs</p>") == 3
                 assert 'data-chatter-tab="activity"' in other_page.text
                 now[0] += 3
                 other_purchase = await client.post("/me/channels/otherchannel/shop/buy", data={"csrf_token": csrf, "item_id": "basic_bow"}, follow_redirects=False)
@@ -120,7 +121,7 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
                     other_balance = await connection.fetchone("SELECT points FROM viewers WHERE broadcaster_id='channel-2' AND user_id='user-1'")
                     other_rewards = await connection.fetchone("SELECT COALESCE(SUM(points),0) AS points FROM channel_achievement_rewards WHERE broadcaster_id='channel-2' AND user_id='user-1'")
                     original_balance = await connection.fetchone("SELECT points FROM viewers WHERE broadcaster_id='channel-1' AND user_id='user-1'")
-                assert other_balance["points"] == 500 - 300 + other_rewards["points"]
+                assert other_balance["points"] == 13266 - 5000 + other_rewards["points"]
                 assert original_balance["points"] == balance["points"]
 
                 gamble_url = "/me/channels/otherchannel/gamble"

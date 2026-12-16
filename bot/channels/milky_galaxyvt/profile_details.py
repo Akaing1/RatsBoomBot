@@ -183,7 +183,6 @@ MILKY_GALAXYVT_OVERWATCH = OverwatchConfig(
 
 MILKY_GALAXYVT_RAID_BOSSES = RaidBossConfig(
     enabled=True,
-    weapon_cost=5000,
     tutorial_name="Training Dummy",
     names=RaidBossNames(
         melee="Mauga's Left Nipple",
