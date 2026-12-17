@@ -175,7 +175,7 @@ class RaidBossCommands(commands.Component):
             bonuses.append(f"broken {config.weapon_names.display(result.broken_weapon)}; base damage only")
 
         if result.shattered_weapon:
-            bonuses.append(f"{config.weapon_names.display(result.shattered_weapon)} shattered")
+            bonuses.append(f"{config.weapon_names.display(result.shattered_weapon)} shattered (0 durability, use !raid repair {result.shattered_weapon})")
 
         bonus_text = f" using {' + '.join(bonuses)}" if bonuses else ""
 
@@ -269,7 +269,7 @@ class RaidBossCommands(commands.Component):
             elif item_id == "second_wind":
                 await ctx.reply(f"{config.item_names.second_wind} acquired! After your normal attack, it grants one additional attack in a stream.")
             elif item_id == "berserk":
-                await ctx.reply(f"{config.item_names.berserk} acquired! Your next raid attack this stream deals {config.berserk_multiplier:g}× damage, cannot crit, and overrides {config.item_names.potion}. It costs {config.berserk_durability_cost} weapon durability and has a {config.berserk_shatter_chance:.0%} shatter chance.")
+                await ctx.reply(f"{config.item_names.berserk} acquired! Your next raid attack this stream deals {config.berserk_multiplier:g}× damage, cannot crit, and overrides {config.item_names.potion}. It costs {config.berserk_durability_cost} weapon durability and has a {config.berserk_shatter_chance:.0%} chance to shatter a standard weapon to 0 durability. You can repair it.")
             elif item_id == "lucky_dice":
                 await ctx.reply(f"{config.item_names.lucky_dice} acquired! Your next raid attack rolls base damage from half the normal floor up to double the normal ceiling.")
             elif item_id == "fools_card":
