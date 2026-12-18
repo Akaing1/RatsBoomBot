@@ -120,9 +120,15 @@ async def run_migrations(db: asqlite.Pool) -> None:
                 and name == 'follower_last_watched_index' and migration.name == 'channel_access'
                 and registered.get(75) is not None and registered[75].name == 'follower_last_watched_index'
             )
-            if follower_collision:
+            # Analytics used 93 before Holiday Chat shipped. Its tables can coexist.
+            analytics_collision = (
+                version == len(history) == 93
+                and name == "stream_summaries" and migration.name == "holiday_chat"
+                and registered[92].name == "dashboard_activity_indexes"
+            )
+            if follower_collision or analytics_collision:
                 superseded[version] = name
-            if name != migration.name and not known_collision and not follower_collision:
+            if name != migration.name and not known_collision and version not in superseded:
                 raise ValueError(f"Database migration {version} is named {name!r}, expected {migration.name!r}.")
         applied_versions = {int(row["version"]) for row in history}
         pending_migrations = [migration for migration in MIGRATIONS if migration.version not in applied_versions or migration.version in superseded]

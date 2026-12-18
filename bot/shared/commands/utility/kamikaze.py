@@ -477,13 +477,14 @@ class KamikazeCommands(commands.Component):
         if layers is None:
             return
         hit = not shielded and (protected or random.randint(1, 100) <= 25 + layers * 5)
+        duration = snowball_state.timeout_seconds(layers)
         recipient = victim if hit else caller
         db = self.bot.services.achievements.db
         async with db.acquire() as connection:
             await self.unlock_holiday_badge(connection, user, "snowball_2026")
         applied = await self.timeout_with_moderator_restore(
             self.bot.create_partialuser(channel), channel, str(recipient.id), recipient.name,
-            duration=5, reason="Holiday snowball fight!"
+            duration=duration, reason="Holiday snowball fight!"
         )
         if not applied:
             await ctx.reply("The snowball crumbled before the timeout landed!")
@@ -494,6 +495,6 @@ class KamikazeCommands(commands.Component):
                     ON CONFLICT(user_id) DO UPDATE SET hits=hits+1
                 """, (user,))
                 total = (await connection.fetchone("SELECT hits FROM snowball_hits_2026 WHERE user_id=?", (user,)))["hits"]
-            await ctx.send(f"Splat! {victim.name} is buried for 5 seconds. {caller.name} has landed {total} snowballs!")
+            await ctx.send(f"Splat! {victim.name} is buried for {duration} seconds. {caller.name} has landed {total} snowballs!")
         else:
-            await ctx.send(f"{caller.name} missed! Five seconds in the naughty corner to brush off the snow.")
+            await ctx.send(f"{caller.name} missed! {duration} seconds in the naughty corner to brush off the snow.")

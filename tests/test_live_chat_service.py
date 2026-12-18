@@ -58,7 +58,7 @@ def test_native_twitch_gifs_keep_the_complete_asset_url_in_history():
     from twitchio import ChatMessageFragment
     url = 'https://media.giphy.com/media/example/giphy.gif?cid=signed%2Fvalue&rid=giphy.gif'
     payload = twitch_payload('a GIF', 'native-gif')
-    payload.fragments = [ChatMessageFragment({'type': 'gif', 'text': '', 'gif': {'gif_id': 'example', 'url': url}}, http=None)]
+    payload.fragments = [ChatMessageFragment({'type': 'gif', 'text': '', 'gif': {'id': 'example', 'url': url}}, http=None)]
     service = LiveChatService(None)
     message = service.publish_twitch(payload)
     assert message.segments == (ChatSegment('gif', 'GIF', url, 'twitch'),)
@@ -1646,9 +1646,9 @@ def test_category_artwork_spans_metadata_rows_and_previews_picker_selection():
     assert 'updateCategoryPreview(gameOptions[selectedGame])' in script
     assert 'pointerenter", () => highlightGame(index, false)' in script
     assert 'gameOptionsList.children[selectedGame]?.scrollIntoView' in script
-    assert 'normalizedQuery === renderedGameQuery ? gameOptionsList.scrollTop : 0' in script
-    assert 'gameOptionsList.scrollTop = previousScroll' in script
-    assert 'renderGameOptions(result.games, query, result.more_games)' in script
+    assert 'moreGames = [], scrollTop = 0' in script
+    assert 'gameOptionsList.scrollTop = scrollTop' in script
+    assert 'renderGameOptions(result.games, result.more_games)' in script
 
 
 def test_dashboard_game_search_ranks_name_matches_and_preserves_top_games_order():

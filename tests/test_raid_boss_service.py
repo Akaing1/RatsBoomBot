@@ -82,7 +82,7 @@ def test_default_damage_is_balanced_for_larger_chats() -> None:
     assert config.weapon_attack == 40
     assert config.weapon_durability == 15
     assert config.repair_cost == 1500
-    assert config.weapon_cost == 25000
+    assert config.weapon_cost == 5000
     assert config.potion_cost == 1500
     assert config.ancient_pact_cost == 750
     assert config.ancient_pact_ceiling_bonus == 200
@@ -675,6 +675,39 @@ async def test_berserk_takes_priority_preserves_power_and_cannot_crit(tmp_path, 
         assert result.critical_hit is False
         assert result.shattered_weapon == "basic_sword"
         assert consumables["power"] == config.potion_attacks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copies", [1, 3])
+async def test_berserk_shatter_keeps_equipped_weapon_for_repair(tmp_path, copies, monkeypatch) -> None:
+    monkeypatch.setattr("bot.services.engagement.raid_boss.random.random", lambda: 0.05)
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(max_hp=5000, weapon_cost=100, berserk_cost=100,
+                              repair_cost=150)
+        await points.add_points("channel-1", "user-1", "alice", 1000)
+        await service.spawn("channel-1", "melee", config)
+        for _ in range(copies):
+            await service.buy("channel-1", "user-1", "alice", "sword", config)
+        await service.equip("channel-1", "user-1", "alice", "sword")
+        await service.buy("channel-1", "user-1", "alice", "berserk", config, "stream-1")
+
+        result = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
+        assert result.shattered_weapon == "basic_sword"
+        items, equipped, durability, _ = await service.get_inventory("channel-1", "user-1")
+        assert items == [("basic_sword", copies)]
+        assert equipped == "basic_sword"
+        assert durability == 0
+
+        broken = await service.attack("channel-1", "stream-2", "user-1", "alice", config)
+        assert broken.broken_weapon == "basic_sword"
+        assert broken.weapon is None
+        assert await service.repair("channel-1", "user-1", "basic_sword", config) == 150
+        repaired = await service.attack("channel-1", "stream-3", "user-1", "alice", config)
+        assert repaired.weapon == "basic_sword"
 
 
 @pytest.mark.asyncio

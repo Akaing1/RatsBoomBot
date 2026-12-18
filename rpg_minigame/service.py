@@ -970,10 +970,13 @@ class RaidBossService(LiveMimic):
                 durability_cost = config.berserk_durability_cost if berserk_used else 1
 
                 if shattered_weapon:
-                    await connection.execute("UPDATE raid_boss_inventory SET quantity = MAX(quantity - 1, 0), durability = ? WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?", (self.weapon_max_durability(weapon_used, config), broadcaster_id, user_id, weapon_used))
-                    await connection.execute("UPDATE raid_boss_players SET equipped_weapon = NULL WHERE broadcaster_id = ? AND user_id = ? AND NOT EXISTS (SELECT 1 FROM raid_boss_inventory WHERE broadcaster_id = ? AND user_id = ? AND item_id = ? AND quantity > 0)", (broadcaster_id, user_id, broadcaster_id, user_id, weapon_used))
-                else:
-                    await connection.execute("UPDATE raid_boss_inventory SET durability = MAX(durability - ?, 0) WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?", (durability_cost, self.inventory_scope(broadcaster_id, weapon_used), user_id, weapon_used))
+                    durability_cost = weapon_durability
+
+                await connection.execute(
+                    """UPDATE raid_boss_inventory SET durability = MAX(durability - ?, 0)
+                       WHERE broadcaster_id = ? AND user_id = ? AND item_id = ?""",
+                    (durability_cost, self.inventory_scope(broadcaster_id, weapon_used), user_id, weapon_used)
+                )
 
         if row is None:
             return RaidAttackResult(0, 0, event.boss_name, weapon, potion_used, False, error="The encounter ended before your attack landed.")

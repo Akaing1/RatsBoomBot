@@ -74,6 +74,26 @@ test('mobile team options update dynamically and the popup fits the filter width
     } finally { await browser.close(); }
 });
 
+test('Raid Browser captions do not focus or open their controls', {skip}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        for (const width of [1100, 390]) {
+            const page = await fixture(browser, width);
+            await page.locator('[data-raid-team-filter]').evaluate(node => { node.hidden = false; });
+            const captions = page.locator('.raid-browser-search-heading:visible, .raid-browser-filter-field > span:first-child:visible, .raid-browser-tag-match > span:first-child:visible, .raid-browser-size-control > span:visible');
+            assert.equal(await captions.count(), width === 1100 ? 11 : 9);
+            for (const caption of await captions.all()) {
+                const name = await caption.textContent();
+                await caption.click({position: {x: 5, y: 5}});
+                assert.equal(await page.locator('form :is(input, select, button):focus').count(), 0, name);
+                assert.equal(await page.locator('[data-raid-browser-size]:focus').count(), 0, name);
+                assert.equal(await page.locator('.raid-browser-select-trigger[aria-expanded="true"]').count(), 0, name);
+            }
+            await page.close();
+        }
+    } finally { await browser.close(); }
+});
+
 test('the queue count uses the dashboard popup and keeps the Next button separate', {skip}, async () => {
     const browser = await chromium.launch({executablePath, headless: true});
     try {

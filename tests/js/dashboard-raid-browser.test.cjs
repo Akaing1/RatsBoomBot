@@ -10,10 +10,13 @@ class Element {
         this.dataset = {}; this.classes = new Set(); this.attributes = {};
         this.style = {setProperty(name, value) { this[name] = value; }}; this.scrollTop = 0; this.clientWidth = 760; this.clientHeight = 400;
         this.classList = {add: name => this.classes.add(name), remove: name => this.classes.delete(name),
+            contains: name => this.classes.has(name),
             toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name)};
     }
     addEventListener(name, handler) { this.handlers[name] = handler; }
+    dispatchEvent(event) { this.handlers[event.type]?.(event); }
     setAttribute(name, value) { this.attributes[name] = value; }
+    removeAttribute(name) { delete this.attributes[name]; delete this[name]; }
     append(...children) { children.forEach(child => this.insertBefore(child, null)); }
     insertBefore(child, before) {
         child.remove();
@@ -47,8 +50,7 @@ class Element {
         return animation;
     }
 }
-function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 1280) {
-    let taskTimeOffset = 0;
+function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 1280, syncedFavorites) {
     const location = {origin: 'http://localhost:4345', pathname: '/channel', search: '?test=1', hash};
     const windowHandlers = {};
     const setLocation = value => {
@@ -122,9 +124,16 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
     const viewport = {innerWidth: viewportWidth};
     const createdElements = [], intervals = [];
     vm.runInNewContext(source, {
-        document: {dispatchEvent: event => events.push(event), querySelector: selector => ({'[data-raid-browser]': dialog, '[data-raid-browser-open]': opener, '[data-raid-lists]': manager, '[data-raid-preview]': previewDialog})[selector],
-            documentElement: root, createElement: tag => { const element = new Element(); element.tagName = tag; createdElements.push(element); return element; }},
+        document: {head: new Element(), dispatchEvent: event => events.push(event), querySelector: selector => ({'[data-raid-browser]': dialog, '[data-raid-browser-open]': opener, '[data-raid-lists]': manager, '[data-raid-preview]': previewDialog})[selector],
+            documentElement: root, createElement: tag => {
+                const element = new Element(); element.tagName = tag;
+                if (tag === 'img') element.complete = viewport.thumbnailsComplete ?? true;
+                if (tag === 'canvas') element.getContext = () => viewport.thumbnailSampleContext ?? null;
+                createdElements.push(element); return element;
+            }},
         window: Object.assign(viewport, {location, addEventListener: (name, handler) => { windowHandlers[name] = handler; },
+            createRaidFavorites: syncedFavorites && (() => Array.isArray(syncedFavorites)
+                ? {refresh: async () => syncedFavorites, subscribe() {}} : syncedFavorites),
             createRaidPreviewChat: (host, channel) => {
                 const chat = new Element(); chat.channel = channel; host.replaceChildren(chat);
                 return {destroy() { chat.destroyed = true; host.replaceChildren(); }};
@@ -132,8 +141,7 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
             history: {pushState: (_, __, url) => setLocation(url), replaceState: (_, __, url) => setLocation(url)},
             confirm: message => { confirmations.push(message); return confirmResult; }, localStorage: {
             getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value)}}), URL, URLSearchParams, AbortController,
-        Date: class extends Date { static now() { return Date.now() + taskTimeOffset; } },
-        CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+        Event, CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
         ResizeObserver: class { constructor(callback) { onResize = callback; resizeCallbacks.push(callback); } observe() {} },
         requestAnimationFrame: callback => setImmediate(callback), cancelAnimationFrame: clearImmediate,
         setTimeout: (callback, delay) => { timers.set(++nextTimer, callback); delays.set(nextTimer, delay); return nextTimer; },
@@ -142,7 +150,7 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
         fetch: (url, options) => new Promise(resolve => requests.push({url, options,
             respond: (payload, ok = true) => resolve({ok, json: async () => payload})}))
     });
-    return {advanceTime: seconds => { taskTimeOffset += seconds * 1000; }, location, viewport, createdElements, tick: () => intervals.forEach(callback => callback()), windowHandlers, dialog, opener, search, input, results, status, tagOptions, close, root, requests, events, timers, delays, fields, storage, cardView, listView, filtersToggle, collectionTabs, collectionSelect,
+    return {location, viewport, createdElements, tick: () => intervals.forEach(callback => callback()), windowHandlers, dialog, opener, search, input, results, status, tagOptions, close, root, requests, events, timers, delays, fields, storage, cardView, listView, filtersToggle, collectionTabs, collectionSelect,
         browseTab, favoritesTab, teamTab, developerTab, manageButton, manager, managerClose, managerStatus, favoriteList, blockedList, confirmations, previewDialog, previewControls, previewPaneButtons,
         sizeSlider, tagSearch, tagLimit, tagMatchToggle, selectedTags, categorySearch, categoryOptions, favoriteTab, blacklistTab, favoritePanel, blacklistPanel,
         confirm: value => { confirmResult = value; },
@@ -150,50 +158,119 @@ function setup(storage = new Map(), account = '1', hash = '', viewportWidth = 12
 }
 const flush = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
 
-for (const ready of [false, true]) test(`hover preload is reused on click when ${ready ? 'complete' : 'still running'}`, async () => {
+test('a cold open displays only the ranked results from a single request', async () => {
     const app = setup();
-    app.opener.handlers.pointerenter({pointerType: 'mouse'});
-    app.opener.handlers.pointerenter({pointerType: 'mouse'});
-    assert.equal(app.requests.length, 1);
-    assert.ok(!app.dialog.open);
-    if (ready) { app.requests[0].respond({channels: [channel()], cursor: ''}); await flush(); }
     app.opener.handlers.click();
     assert.equal(app.requests.length, 1);
-    if (!ready) app.requests[0].respond({channels: [channel()], cursor: ''});
+    app.requests[0].respond({channels: [channel('2'), {...channel('3'), relevance: 1000}], cursor: ''});
     await flush();
-    assert.equal(app.grid().children.length, 1);
-    assert.equal(app.requests.length, 1);
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['3', '2']);
 });
 
-test('expired or mismatched hover preloads are aborted and replaced', async () => {
-    for (const expired of [false, true]) {
-        const app = setup(); app.opener.handlers.pointerenter({pointerType: 'mouse'});
-        if (expired) app.advanceTime(61);
-        else app.fields.language.value = 'ja';
-        app.opener.handlers.click();
-        assert.equal(app.requests[0].options.signal.aborted, true);
-        assert.equal(app.requests.length, 2);
-        app.requests[1].respond({channels: [channel('3')], cursor: ''}); await flush();
-        assert.equal(app.grid().children[0].dataset.channelId, '3');
-    }
-});
-
-test('failed hover preload retries on opening without showing an early error', async () => {
-    const app = setup(); app.opener.handlers.pointerenter({pointerType: 'mouse'});
-    app.requests[0].respond({detail: 'Temporary failure'}, false); await flush();
-    assert.ok(!app.dialog.open);
+test('ranked favorites appear before recommendations and keep their positions when returning to Browse', async () => {
+    const app = setup(new Map(), '1', '', 1280, ['2', '4', '6']);
     app.opener.handlers.click(); await flush();
     assert.equal(app.requests.length, 2);
-    app.requests[1].respond({channels: [channel()], cursor: ''}); await flush();
-    assert.equal(app.grid().children.length, 1);
+    const [early, ranked] = app.requests;
+    assert.equal(early.url.searchParams.get('favorites_preview'), 'true');
+    assert.equal(early.url.searchParams.get('favorites'), '2,4,6');
+    assert.equal(early.url.searchParams.get('sort'), 'for_you');
+    assert.equal(ranked.url.searchParams.get('favorites_preview'), null);
+    const rankedFavorite = {...channel('4'), relevance: 1000, followed: true, teams: ['Friends'], tags: ['art']};
+    early.respond({channels: [channel('2'), rankedFavorite, channel('5')]}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '2']);
+    const [firstFavorite, secondFavorite] = app.grid().children;
+    const firstThumbnail = firstFavorite.querySelector('.raid-browser-thumbnail').querySelector('img');
+    const favoriteTag = firstFavorite.querySelector('.raid-browser-tags').children[0];
+    assert.equal(favoriteTag.textContent, 'art');
+    assert.equal(firstThumbnail.src, channel('4').thumbnail_url);
+    assert.equal(firstFavorite.animations.length, 1);
+    assert.equal(secondFavorite.animations.length, 1);
+    const loading = app.results.querySelector('.raid-browser-loading');
+    assert.equal(app.results.children[1], loading);
+    assert.equal(loading.textContent, 'Loading live channels');
+    assert.equal(loading.hidden, false);
+    const payload = {channels: [{...channel('2'), relevance: 2000}, rankedFavorite, channel('6'), channel('3')], cursor: ''};
+    ranked.respond(payload); await flush();
+    assert.equal(loading.hidden, true);
+    const initialOrder = app.grid().children.map(card => card.dataset.channelId);
+    assert.deepEqual(initialOrder, ['4', '2', '3']);
+    assert.equal(app.grid().children[0], firstFavorite);
+    assert.equal(app.grid().children[1], secondFavorite);
+    assert.equal(firstFavorite.querySelector('.raid-browser-thumbnail').querySelector('img'), firstThumbnail);
+    assert.equal(firstFavorite.querySelector('.raid-browser-tags').children[0], favoriteTag);
+    assert.equal(firstFavorite.attributes['aria-posinset'], '1');
+    assert.equal(firstFavorite.animations.filter(animation => animation.frames[0].opacity === 0).length, 1);
+    assert.equal(firstFavorite.animations[0].options.delay, 0);
+    assert.equal(secondFavorite.animations[0].options.delay, firstFavorite.animations[0].options.duration);
+    assert.equal(firstFavorite.querySelector('.raid-browser-follow-badge').title, 'Following');
+    assert.equal(firstFavorite.querySelector('.raid-browser-team').textContent, 'Friends');
+    assert.match(firstFavorite.querySelector('.raid-browser-match-debug').textContent, /Match score: 1000/);
+    app.favoritesTab.handlers.click();
+    app.requests.at(-1).respond({channels: payload.channels.slice(0, 2), cursor: ''}); await flush();
+    const requestsBeforeReturn = app.requests.length;
+    app.browseTab.handlers.click();
+    await flush();
+    assert.equal(app.requests.length, requestsBeforeReturn);
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), initialOrder);
 });
 
-test('touch entry does not preload and closing aborts an adopted hover request', () => {
-    const app = setup(); app.opener.handlers.pointerenter({pointerType: 'touch'});
+test('server favorites start loading immediately without a separate favorites sync', async () => {
+    const favoriteSync = {hasLegacy: () => false, subscribe() {}, refresh: () => assert.fail('Should load saved favorites with results')};
+    const app = setup(new Map(), '1', '', 1280, favoriteSync);
+    app.viewport.thumbnailsComplete = false;
+    app.opener.handlers.click();
+    assert.equal(app.requests.length, 2);
+    assert.ok(app.requests.every(request => request.url.searchParams.get('saved_favorites') === 'true'));
+    app.requests[0].respond({channels: [channel('4')], saved_favorite_ids: ['4']}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4']);
+    const favorite = app.grid().children[0];
+    const thumbnail = favorite.querySelector('.raid-browser-thumbnail').querySelector('img');
+    assert.ok(!favorite.animations);
+    assert.equal(thumbnail.src, channel('4').thumbnail_url);
+    app.requests[1].respond({channels: [channel('3'), channel('4')], saved_favorite_ids: ['4'], cursor: ''}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '3']);
+    assert.equal(app.grid().children[0], favorite);
+    assert.equal(favorite.querySelector('.raid-browser-thumbnail').querySelector('img'), thumbnail);
+    assert.ok(favorite.classes.has('is-waiting-for-thumbnail'));
+});
+
+test('an empty synced favorites list uses only the full results request', async () => {
+    const app = setup(new Map(), '1', '', 1280, []);
+    app.opener.handlers.click(); await flush();
+    assert.equal(app.requests.length, 1);
+    assert.equal(app.requests[0].url.searchParams.has('favorites_preview'), false);
+});
+
+test('full results render immediately if the ranked favorites request is slower', async () => {
+    const app = setup(new Map(), '1', '', 1280, ['2', '4']);
+    app.opener.handlers.click(); await flush();
+    const [early, ranked] = app.requests;
+    ranked.respond({channels: [channel('3'), channel('2'), {...channel('4'), relevance: 100}], cursor: ''});
+    await flush();
+    const cards = [...app.grid().children];
+    assert.deepEqual(cards.map(card => card.dataset.channelId), ['4', '2', '3']);
+    early.respond({channels: [channel('2'), channel('4')]}); await flush();
+    assert.deepEqual(app.grid().children, cards);
+});
+
+test('hover stays idle and opening starts both saved favorites and full results requests', async () => {
+    const favoriteSync = {hasLegacy: () => false, subscribe() {}};
+    const app = setup(new Map(), '1', '', 1280, favoriteSync);
+    for (const pointerType of ['mouse', 'touch']) app.opener.handlers.pointerenter?.({pointerType});
     assert.equal(app.requests.length, 0);
-    app.opener.handlers.pointerenter({pointerType: 'mouse'});
-    app.opener.handlers.click(); app.close.handlers.click();
-    assert.equal(app.requests[0].options.signal.aborted, true);
+    assert.ok(!app.createdElements.some(element => element.rel === 'preconnect'));
+    app.opener.handlers.click();
+    assert.equal(app.requests.length, 2);
+    const hints = app.createdElements.filter(element => element.rel === 'preconnect');
+    assert.equal(hints.length, 1);
+    assert.equal(hints[0].href, 'https://static-cdn.jtvnw.net');
+    const [early, ranked] = app.requests;
+    assert.equal(early.url.searchParams.get('favorites_preview'), 'true');
+    early.respond({channels: [channel('4')], saved_favorite_ids: ['4']}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4']);
+    ranked.respond({channels: [channel('3'), channel('4')], saved_favorite_ids: ['4'], cursor: ''}); await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['4', '3']);
 });
 
 test('compact layout toggle keeps its sliding bubble aligned with its buttons', () => {
@@ -320,7 +397,7 @@ test('title tabs and view controls sit together above the results card', () => {
     assert.ok(!header.includes('class="raid-browser-size-control"'));
     assert.ok(!header.includes('class="raid-browser-view-toggle"'));
     assert.match(header, /class="button raid-browser-reset" type="reset" form="raid-browser-filters"/);
-    assert.match(header, /class="raid-browser-search-heading" for="raid-browser-channel-search">Search/);
+    assert.match(header, /<span class="raid-browser-search-heading">Search<\/span>/);
     assert.ok(header.indexOf('raid-browser-search-heading') < header.indexOf('raid-browser-reset'));
     assert.match(template, /id="raid-browser-channel-search" type="search" name="query"/);
     assert.match(template, /<form id="raid-browser-filters" class="raid-browser-filters"/);
@@ -518,7 +595,7 @@ const channel = (id = '2') => ({id, login: 'viewer' + id, display_name: 'Viewer'
     title: '<unsafe title>', category: 'Retro', viewers: 42,
     thumbnail_url: 'https://static-cdn.jtvnw.net/test.jpg'});
 
-test('tab swaps retain existing results while loading and animate only shared channel IDs', async () => {
+test('tab swaps retain existing results while shared cards shift and new cards slide in', async () => {
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: [channel('2'), channel('3')], cursor: '', team_live: true});
     await flush();
@@ -533,7 +610,12 @@ test('tab swaps retain existing results while loading and animate only shared ch
     assert.equal(shared.animations.length, 1);
     assert.equal(shared.animations[0].frames[0].transform, 'translate(200px, 0px)');
     assert.equal(shared.animations[0].options.duration, 260);
-    assert.ok(!added.animations);
+    assert.equal(added.animations.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(added.animations[0].frames)), [
+        {transform: 'translateX(-12px)', opacity: 0},
+        {transform: 'translateX(0)', opacity: 1},
+    ]);
+    assert.equal(added.animations[0].options.easing, 'cubic-bezier(.29,.5,.36,1)');
 });
 
 test('card hover labels use short names rather than explanations or ranking reasons', async () => {
@@ -551,18 +633,30 @@ test('card hover labels use short names rather than explanations or ranking reas
 
 test('console match toggle shows per-card score breakdowns without fetching or changing ranking', async () => {
     const app = setup(); app.opener.handlers.click();
-    app.requests[0].respond({channels: [{...channel(), relevance: 480,
-        match_breakdown: {'Following': 400, 'Mutual following': 80}}], cursor: ''});
+    app.requests[0].respond({channels: [{...channel('2'), category: 'PEAK', relevance: 300,
+        match_breakdown: {'Same category': 0, 'Following': 200, 'Mutual following': 100}},
+    {...channel('3'), category: 'Just Chatting', relevance: 400, match_breakdown: {'Same category': 400}}], cursor: ''});
     await flush();
-    const card = app.grid().children[0];
+    const [categoryCard, card] = app.grid().children;
     const info = card.querySelector('.raid-browser-match-debug');
-    assert.equal(info.textContent, 'Match score: 480\nFollowing: +400\nMutual following: +80');
+    assert.equal(info.textContent, 'Match score: 300\nSame category: +0\nFollowing: +200\nMutual following: +100');
+    assert.equal(categoryCard.querySelector('.raid-browser-match-debug').textContent,
+        'Match score: 400\nSame category (Just Chatting): +400');
     assert.ok(!app.dialog.classes.has('show-match-values'));
     assert.equal(app.viewport.dashboardRaidDebug.matches(), true);
     assert.ok(app.dialog.classes.has('show-match-values'));
+    assert.equal(info.attributes['aria-expanded'], 'true');
+    info.click();
+    assert.equal(info.attributes['aria-expanded'], 'false');
+    assert.equal(info.attributes['aria-label'], 'Show ranking details for Viewer2');
+    assert.equal(info.textContent, '');
+    assert.equal(categoryCard.querySelector('.raid-browser-match-debug').attributes['aria-expanded'], 'true');
+    info.click();
+    assert.equal(info.attributes['aria-expanded'], 'true');
+    assert.match(info.textContent, /Following: \+200/);
     assert.equal(app.viewport.dashboardRaidDebug.matches(false), false);
     assert.ok(!app.dialog.classes.has('show-match-values'));
-    assert.equal(app.grid().children[0], card);
+    assert.deepEqual(app.grid().children, [categoryCard, card]);
     assert.equal(app.requests.length, 1);
 });
 
@@ -820,7 +914,7 @@ test('preview counters stay outside the video instead of overlaying the Twitch i
     assert.ok(!styles.includes('.raid-preview-video-stats'));
     assert.ok(!source.includes('videoStats'));
     assert.match(source, /viewers\.textContent[^\n]*badges\.append\(viewers\)/);
-    assert.match(source, /timer\.dataset\.startedAt[^\n]*badges\.append\(timer\)/);
+    assert.match(source, /badges\.append\(previewLiveTime\)/);
     assert.match(styles, /\.raid-preview-badges \{ display: flex; flex-wrap: wrap;/);
 });
 
@@ -1106,6 +1200,17 @@ test('search aborts old results, resets scroll, and uses current query', async (
     assert.match(app.grid().children[0].querySelector('.raid-browser-name').textContent, /Viewer3/);
 });
 
+test('For You keeps the server category mix when rendering differently scored channels', async () => {
+    const app = setup(); app.opener.handlers.click();
+    app.requests[0].respond({category_mix: true, cursor: '', channels: [
+        {...channel('2'), relevance: 500, category: 'League of Legends'},
+        {...channel('3'), relevance: 250, category: 'Another game'},
+        {...channel('4'), relevance: 450, category: 'League of Legends'},
+    ]});
+    await flush();
+    assert.deepEqual(app.grid().children.map(card => card.dataset.channelId), ['2', '3', '4']);
+});
+
 test('lazy loading appends channels without duplicates or resetting scroll', async () => {
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: 'next'});
@@ -1122,9 +1227,56 @@ test('lazy loading appends channels without duplicates or resetting scroll', asy
     await flush();
     assert.equal(app.status.textContent, '');
     assert.equal(app.results.scrollTop, previousScroll);
+    assert.equal(app.grid().children.filter(card => card.dataset.channelId === '21').length, 1);
+    assert.equal(app.grid().children.find(card => card.dataset.channelId === '22').dataset.channelIndex, '20');
+    assert.ok(app.grid().children.every(card => card.attributes['aria-setsize'] === '21'));
 });
 
-for (const mobile of [false, true]) test(`lazy loading restores the visible channel after expanding the scroll range (${mobile ? 'mobile' : 'desktop'})`, async () => {
+test('scrolling within the same visible rows skips remeasuring cards', async () => {
+    const app = setup(); app.opener.handlers.click();
+    app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: ''});
+    await flush();
+    const stride = parseFloat(app.grid().style.gridAutoRows) + 12;
+    app.results.clientHeight = Math.floor(stride / 2);
+    app.resize(); await flush();
+
+    const title = app.grid().children[0].querySelector('.raid-browser-stream-title');
+    let measurements = 0;
+    Object.defineProperty(title, 'scrollHeight', {get() { measurements++; return 36; }});
+    for (let position = 1; position <= 120; position++) {
+        app.results.scrollTop = position;
+        app.results.handlers.scroll(); await flush();
+    }
+    assert.equal(measurements, 0);
+
+    app.results.scrollTop = stride;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(measurements, 0);
+    app.results.clientWidth -= 1;
+    app.resize(); await flush();
+    assert.equal(measurements, 0, 'Resizing leaves the offscreen row unmeasured');
+    app.results.scrollTop = 0;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(measurements, 1);
+});
+
+test('crossing the pagination boundary within a row still requests the next page', async () => {
+    const app = setup(); app.opener.handlers.click();
+    app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: 'next'});
+    await flush();
+    const stride = parseFloat(app.grid().style.gridAutoRows) + 12;
+    const threshold = parseFloat(app.results.children[0].style.height) - 2 * stride - app.results.clientHeight;
+    app.results.scrollTop = threshold - 1;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(app.requests.length, 1);
+
+    app.results.scrollTop = threshold + 1;
+    app.results.handlers.scroll();
+    assert.equal(app.requests.length, 2);
+    assert.equal(app.requests[1].url.searchParams.get('after'), 'next');
+});
+
+for (const mobile of [false, true]) test(`lazy loading keeps higher-ranked new channels below the current page (${mobile ? 'mobile' : 'desktop'})`, async () => {
     const app = setup(new Map(), '1', '', mobile ? 390 : 1280); app.opener.handlers.click();
     app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: 'next'});
     await flush();
@@ -1141,15 +1293,16 @@ for (const mobile of [false, true]) test(`lazy loading restores the visible chan
     const before = app.results.scrollTop;
     const anchorIndex = Math.floor(before / stride) * columns;
     app.results.handlers.scroll(); await flush();
-    const anchor = app.grid().children.find(card => Number(card.dataset.channelIndex) === anchorIndex).dataset.channelId;
+    const anchor = app.grid().children.find(card => Number(card.dataset.channelIndex) === anchorIndex);
     // The user can keep scrolling while a request is in flight.
     app.results.scrollTop = before + 7;
     app.requests[1].respond({channels: Array.from({length: 20}, (_, index) => ({...channel(String(index + 100)), relevance: 1000})), cursor: ''});
     await flush();
-    assert.equal(app.results.scrollTop, before + 7 + (20 / columns) * stride);
-    const sameChannel = app.grid().children.find(card => card.dataset.channelId === anchor);
-    assert.equal(Number(sameChannel.dataset.channelIndex), anchorIndex + 20);
-    assert.equal(app.results.scrollTop % stride, (before + 7) % stride);
+    assert.equal(app.results.scrollTop, before + 7);
+    assert.equal(app.grid().children.find(card => Number(card.dataset.channelIndex) === anchorIndex), anchor);
+    app.results.scrollTop = (20 / columns) * stride;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(app.grid().children.find(card => card.dataset.channelIndex === '20').dataset.channelId, '100');
 });
 
 test('closing aborts requests and late results cannot repopulate the popup', async () => {
@@ -1268,7 +1421,7 @@ test('following dropdown defaults to Any and maps each choice to exclusive API f
         assert.equal(params.has('follow_status'), false);
     }
     const template = fs.readFileSync('web/templates/channel/dashboard.html', 'utf8');
-    assert.match(template, /Following<select name="follow_status" data-hover-current-value><option value="">Any<\/option>/);
+    assert.match(template, /<span>Following<\/span><select name="follow_status" aria-label="Following" data-hover-current-value><option value="">Any<\/option>/);
     assert.ok(!template.includes('raid-browser-follow-buttons'));
 });
 
@@ -1310,19 +1463,28 @@ test('following filters remain enabled and apply on the favorites tab', async ()
     assert.equal(app.requests.at(-1).url.searchParams.get('not_following'), 'true');
 });
 
-test('stream-team dropdown applies only in its collection and resets with the other filters', async () => {
+test('For You and the team tab offer independent team filters', async () => {
     const app = setup(); app.opener.handlers.click();
-    app.requests[0].respond({channels: [channel()], cursor: '', team_live: true}); await flush();
+    app.requests[0].respond({channels: [channel()], cursor: '', team_live: true, teams: ['Team One', 'Team Two']}); await flush();
     const label = app.search.querySelector('[data-raid-team-filter]');
-    assert.equal(label.hidden, true);
+    assert.equal(label.hidden, false);
+    app.fields.team.value = 'Team One';
+    app.search.handlers.change({target: app.fields.team});
+    assert.equal(app.requests.at(-1).url.searchParams.get('team'), 'Team One');
+    assert.equal(app.requests.at(-1).url.searchParams.get('sort'), 'for_you');
     app.teamTab.handlers.click();
     assert.equal(label.hidden, false);
+    assert.equal(app.requests.at(-1).url.searchParams.has('team'), false);
     app.requests.at(-1).respond({channels: [channel()], cursor: '', teams: ['Team One', 'Team Two']}); await flush();
     assert.deepEqual(app.fields.team.children.map(option => option.textContent), ['All teams', 'Team One', 'Team Two']);
     app.fields.team.value = 'Team Two';
     app.search.handlers.change({target: app.fields.team});
     assert.equal(app.requests.at(-1).url.searchParams.get('team'), 'Team Two');
     app.browseTab.handlers.click();
+    assert.equal(label.hidden, false);
+    assert.equal(app.requests.at(-1).url.searchParams.get('team'), 'Team One');
+    app.fields.sort.value = 'viewers_desc';
+    app.search.handlers.change({target: app.fields.sort});
     assert.equal(label.hidden, true);
     assert.equal(app.requests.at(-1).url.searchParams.has('team'), false);
     app.teamTab.handlers.click();
@@ -1445,26 +1607,159 @@ test('thumbnails offer native responsive sources without scripted resolution swi
     assert.equal(image.srcset, sources);
 });
 
-test('overscan thumbnails wait for visibility and activate without rebuilding cards', async () => {
+for (const redirected of [true, false]) test(`Twitch's ${redirected ? 'redirected' : 'directly served'} placeholder stays hidden while trying a larger thumbnail`, async () => {
+    const app = setup();
+    const item = {...channel(), thumbnail_url: 'https://static-cdn.jtvnw.net/previews-ttv/live_user_test-320x180.jpg',
+        thumbnail_url_medium: 'https://static-cdn.jtvnw.net/previews-ttv/live_user_test-640x360.jpg'};
+    app.viewport.performance = {getEntriesByName: url => [{redirectStart: redirected && url === item.thumbnail_url ? 1 : 0}]};
+    let sampledUrl;
+    app.viewport.thumbnailSampleContext = {
+        drawImage(image) { sampledUrl = image.src; },
+        getImageData() {
+            const red = Array(64).fill(83);
+            if (sampledUrl === item.thumbnail_url) {
+                for (const [index, value] of [[19, 104], [20, 102], [27, 86], [28, 120], [35, 93], [36, 104], [43, 80], [44, 86]]) {
+                    red[index] = value;
+                }
+            }
+            return {data: red.flatMap(value => [value, value, value + 12, 255])};
+        },
+    };
+    app.opener.handlers.click();
+    app.requests[0].respond({channels: [item], cursor: ''}); await flush();
+    const image = app.grid().children[0].querySelector('.raid-browser-thumbnail').querySelector('img');
+    assert.equal(image.crossOrigin, 'anonymous');
+    image.handlers.load();
+    assert.equal(image.src, item.thumbnail_url_medium);
+    assert.equal(image.srcset, undefined);
+    assert.ok(image.classes.has('is-loading-thumbnail'));
+    image.handlers.load();
+    assert.ok(!image.classes.has('is-loading-thumbnail'));
+});
+
+test('the next row preloads thumbnails and waits for visibility before animating', async () => {
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: ''}); await flush();
     const cards = [...app.grid().children];
     const images = cards.map(card => card.querySelector('.raid-browser-thumbnail').querySelector('img'));
     assert.equal(images[0].fetchPriority, 'high');
     assert.equal(images[0].decoding, 'async');
-    assert.ok(images.some(image => image.src));
+    const columns = Number(app.grid().style.gridTemplateColumns.match(/repeat\((\d+)/)[1]);
+    const stride = parseInt(app.grid().style.gridAutoRows) + 12;
+    const nextRowIndex = Math.ceil(app.results.clientHeight / stride) * columns;
+    const nextTitle = cards[nextRowIndex].querySelector('.raid-browser-stream-title');
+    let nextTitleMeasurements = 0;
+    Object.defineProperty(nextTitle, 'scrollHeight', {get() { nextTitleMeasurements++; return 100; }});
+    app.resize(); await flush();
+    assert.equal(nextTitleMeasurements, 0, 'Preloading does not measure the next row');
     const deferredIndex = images.findIndex(image => !image.src);
-    assert.ok(deferredIndex > 0, 'Cards below the viewport must not start image requests');
+    assert.equal(deferredIndex, nextRowIndex + columns);
+    let previousEnd = 0;
+    for (const card of cards.slice(0, nextRowIndex)) {
+        const {delay, duration} = card.animations[0].options;
+        assert.ok(Math.abs(delay - previousEnd) < 0.000001);
+        previousEnd = delay + duration;
+    }
+    assert.ok(Math.abs(previousEnd - Math.min(90 * nextRowIndex, 840)) < 0.000001);
+    for (let index = nextRowIndex; index < deferredIndex; index++) {
+        assert.ok(images[index].src);
+        assert.equal(images[index].loading, 'eager');
+        assert.equal(images[index].fetchPriority, 'low');
+        assert.match(images[index].sizes, /^\d+px$/);
+        assert.equal(cards[index].animations, undefined);
+        assert.ok(cards[index].classes.has('is-waiting-for-thumbnail'));
+    }
+    assert.equal(cards[deferredIndex].animations, undefined);
     assert.ok(images[deferredIndex].dataset.thumbnailSrc);
     assert.equal(images[deferredIndex].srcset, undefined);
-    const stride = parseInt(app.grid().style.gridAutoRows) + 12;
-    app.results.scrollTop = stride * Math.floor(deferredIndex / 2);
+    assert.ok(cards[deferredIndex].classes.has('is-waiting-for-thumbnail'));
+    app.results.scrollTop = stride * (nextRowIndex / columns);
     app.results.handlers.scroll(); await flush();
-    assert.equal(app.grid().children.includes(cards[deferredIndex]), true);
-    assert.ok(images[deferredIndex].src);
-    assert.equal(images[deferredIndex].fetchPriority, 'high');
-    assert.equal(images[deferredIndex].dataset.thumbnailSrc, undefined);
+    assert.equal(app.grid().children.includes(cards[nextRowIndex]), true);
+    assert.equal(nextTitleMeasurements, 1, 'The title is measured when the card enters view');
+    assert.ok(cards[nextRowIndex].classes.has('has-title-overflow'));
+    assert.equal(images[nextRowIndex].fetchPriority, 'high');
+    assert.equal(images[nextRowIndex].sizes, 'auto, 100vw');
+    assert.equal(cards[nextRowIndex].animations.length, 1);
+    assert.ok(!cards[nextRowIndex].classes.has('is-waiting-for-thumbnail'));
+    assert.equal(cards[nextRowIndex].animations[0].frames[0].transform, 'translateX(-12px)');
     assert.equal(app.requests.length, 1);
+});
+
+test('remounting a raid card reuses overflow measurements until its layout or content changes', async () => {
+    const app = setup();
+    app.opener.handlers.click();
+    app.requests[0].respond({channels: Array.from({length: 20}, (_, index) => channel(String(index + 2))), cursor: ''});
+    await flush();
+    const first = app.grid().children[0];
+    assert.equal(first.animations.length, 1);
+    first.querySelector('.raid-browser-stream-title').scrollHeight = 100;
+    app.results.clientWidth -= 1;
+    app.resize(); await flush();
+    assert.ok(first.classes.has('has-title-overflow'));
+    const stride = parseFloat(app.grid().style.gridAutoRows) + 12;
+    app.results.scrollTop = stride * 5;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(app.grid().children.includes(first), false);
+    app.results.scrollTop = stride;
+    app.results.handlers.scroll(); await flush();
+    const remounted = app.grid().children[0];
+    let rechecks = 0;
+    Object.defineProperty(remounted.querySelector('.raid-browser-stream-title'), 'scrollHeight', {
+        get() { rechecks++; return 0; },
+    });
+    app.results.scrollTop = 0;
+    app.results.handlers.scroll(); await flush();
+    assert.equal(remounted.dataset.channelId, first.dataset.channelId);
+    assert.equal(remounted.animations, undefined);
+    assert.equal(rechecks, 0);
+    assert.ok(remounted.classes.has('has-title-overflow'));
+
+    app.search.handlers.submit({preventDefault() {}});
+    app.requests.at(-1).respond({channels: [{...channel(first.dataset.channelId), title: 'Different title'}], cursor: ''});
+    await flush();
+    assert.equal(app.grid().children[0].classes.has('has-title-overflow'), false);
+});
+
+test('new raid browser results appear instantly with reduced motion', async () => {
+    const app = setup();
+    app.viewport.matchMedia = () => ({matches: true});
+    app.viewport.thumbnailsComplete = false;
+    app.opener.handlers.click();
+    app.requests[0].respond({channels: [channel('2'), channel('3')], cursor: ''});
+    await flush();
+    assert.equal(app.grid().children.length, 2);
+    assert.ok(app.grid().children.every(card => !card.animations && !card.classes.has('is-waiting-for-thumbnail')));
+});
+
+test('raid cards slide in order after thumbnails load, with error and timeout fallbacks', async () => {
+    const app = setup();
+    app.viewport.thumbnailsComplete = false;
+    app.opener.handlers.click();
+    app.requests[0].respond({channels: [channel('2'), channel('3'), channel('4')], cursor: ''});
+    await flush();
+
+    const [loaded, failed, stalled] = app.grid().children;
+    const thumbnail = card => card.querySelector('.raid-browser-thumbnail').querySelector('img');
+    assert.ok([loaded, failed, stalled].every(card => card.classes.has('is-waiting-for-thumbnail') && !card.animations));
+    thumbnail(failed).handlers.error();
+    await flush();
+    assert.equal(failed.animations, undefined);
+    assert.ok(failed.classes.has('is-waiting-for-thumbnail'));
+    thumbnail(loaded).complete = true;
+    thumbnail(loaded).handlers.load();
+    await flush();
+    assert.ok([loaded, failed].every(card => !card.classes.has('is-waiting-for-thumbnail') && card.animations.length === 1));
+    assert.equal(failed.animations[0].options.delay, loaded.animations[0].options.duration);
+    assert.equal(failed.querySelector('.raid-browser-thumbnail').querySelector('img'), undefined);
+    assert.ok(failed.querySelector('.raid-browser-thumbnail').classes.has('is-thumbnail-unavailable'));
+    assert.equal(stalled.animations, undefined);
+
+    const timeout = [...app.timers.keys()].find(id => app.delays.get(id) === 1000);
+    app.timers.get(timeout)();
+    await flush();
+    assert.ok(!stalled.classes.has('is-waiting-for-thumbnail'));
+    assert.equal(stalled.animations.length, 1);
 });
 
 test('missing profile pictures load after visible cards without replacing them or repeating requests', async () => {
@@ -1808,16 +2103,18 @@ test('personalized mix includes suggested streamers and labels cached fallback r
 test('clearing category search refreshes channels only when removing a selected category', async () => {
     const app = setup(); app.opener.handlers.click();
     app.requests[0].respond({channels: [], cursor: ''}); await flush();
+    app.categorySearch.handlers.focus();
+    app.requests[1].respond({games: [], more_games: []}); await flush();
     app.categorySearch.value = 'Retro'; app.search.handlers.input({target: app.categorySearch});
     app.categorySearch.value = ''; app.search.handlers.input({target: app.categorySearch});
-    assert.equal(app.requests.length, 1);
+    assert.equal(app.requests.length, 2);
     app.fields.category_id.value = '123';
     app.search.handlers.input({target: app.categorySearch});
-    assert.equal(app.requests.length, 2);
+    assert.equal(app.requests.length, 3);
     assert.equal(app.fields.category_id.value, '');
-    assert.equal(app.requests[1].url.searchParams.has('category_id'), false);
+    assert.equal(app.requests[2].url.searchParams.has('category_id'), false);
     app.search.handlers.input({target: app.categorySearch});
-    assert.equal(app.requests.length, 2);
+    assert.equal(app.requests.length, 3);
 });
 
 test('For You prioritizes search matches over relevance while respecting pinned favorites', async () => {
@@ -1891,10 +2188,12 @@ test('overflow indicators track truncated titles and tags and clear after resizi
     const title = card.querySelector('.raid-browser-stream-title');
     const tags = card.querySelector('.raid-browser-tags');
     title.scrollHeight = 72; tags.scrollHeight = 50;
+    app.results.clientWidth -= 1;
     app.resize(); await flush();
     assert.equal(card.classes.has('has-title-overflow'), true);
     assert.equal(card.classes.has('has-tags-overflow'), true);
     title.scrollHeight = 36; tags.scrollHeight = 22; tags.scrollWidth = tags.clientWidth;
+    app.results.clientWidth -= 1;
     app.resize(); await flush();
     assert.equal(card.classes.has('has-title-overflow'), false);
     assert.equal(card.classes.has('has-tags-overflow'), false);
@@ -1923,6 +2222,7 @@ test('tag ellipsis sits after the last whole first-line tag with space reserved 
     tags.children[0].getBoundingClientRect = () => ({left: 0, right: 50, top: 0, bottom: 22});
     tags.children[1].getBoundingClientRect = () => ({left: 55, right: 115, top: 0, bottom: 22});
     tags.children[2].getBoundingClientRect = () => ({left: 0, right: 70, top: 27, bottom: 49});
+    app.results.clientWidth -= 1;
     app.resize(); await flush();
     assert.equal(tags.style['--raid-tags-more-left'], '120px');
     assert.equal(tags.children[1].classes.has('raid-browser-tag-overflowed'), false);
@@ -1985,11 +2285,45 @@ test('category More results and Escape work with keyboard navigation', async () 
     assert.equal(more.focused, true);
     assert.equal(more.attributes['data-hover-pointer-only'], '');
     app.categoryOptions.handlers.keydown({target: more, key: 'Enter', preventDefault() {}});
-    assert.equal(app.categoryOptions.children.length, 2);
+    assert.equal(app.categoryOptions.children.length, 3);
     assert.equal(app.categoryOptions.children[1].focused, true);
+    assert.equal(app.categoryOptions.children.at(-1).textContent, 'Fewer results');
     app.categoryOptions.handlers.keydown({target: app.categoryOptions.children[1], key: 'Escape', preventDefault() {}, stopPropagation() {}});
     assert.equal(app.categoryOptions.hidden, true);
     assert.equal(app.categorySearch.focused, true);
+});
+
+test('category search keeps its expanded picker and scroll until fresh results arrive', async () => {
+    const app = setup(); app.opener.handlers.click();
+    app.requests[0].respond({channels: [], cursor: ''}); await flush();
+    app.categorySearch.handlers.focus();
+    app.requests[1].respond({games: [{id: '10', name: 'Recent category'}, {id: '11', name: 'Recommended category'}],
+        more_games: [{id: '20', name: 'More'}]}); await flush();
+    app.categoryOptions.children.at(-1).click();
+    app.categoryOptions.scrollTop = 60;
+    const oldOption = app.categoryOptions.children[0];
+    app.categorySearch.value = 'Next';
+    app.search.handlers.input({target: app.categorySearch});
+    assert.equal(app.categoryOptions.hidden, false);
+    assert.equal(app.categoryOptions.scrollTop, 60);
+    assert.equal(app.categoryOptions.children[0], oldOption);
+    oldOption.click();
+    assert.equal(app.fields.category_id.value, '', 'Stale suggestions cannot be selected');
+    [...app.timers.values()].at(-1)();
+    assert.equal(app.categoryOptions.scrollTop, 60);
+    app.requests[2].respond({games: [{id: '30', name: 'Next'}], more_games: [{id: '40', name: 'Next extra'}]}); await flush();
+    assert.equal(app.categoryOptions.hidden, false);
+    assert.equal(app.categoryOptions.scrollTop, 0);
+    assert.equal(app.categoryOptions.children[1].children[0].textContent, 'Next extra');
+    assert.equal(app.categoryOptions.children.at(-1).textContent, 'Fewer results');
+    app.categorySearch.value = '';
+    app.search.handlers.input({target: app.categorySearch});
+    assert.equal(app.requests.length, 3, 'Clearing restores the opening results without a request');
+    assert.equal(app.categoryOptions.hidden, false);
+    assert.equal(app.categoryOptions.scrollTop, 0);
+    assert.deepEqual(app.categoryOptions.children.slice(0, 2).map(option => option.children[0].textContent),
+        ['Recent category', 'Recommended category']);
+    assert.equal(app.categoryOptions.children.at(-1).textContent, 'More results');
 });
 
 test('category picker reuses ranked game search and only filters after selecting an option', async () => {

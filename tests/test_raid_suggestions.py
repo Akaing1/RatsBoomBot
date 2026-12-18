@@ -66,6 +66,22 @@ async def test_failure_retains_previous_list_and_backs_off(cache):
 
 
 @pytest.mark.asyncio
+async def test_slow_refresh_uses_previous_suggestions_and_backs_off(cache, monkeypatch):
+    bot, fetch, clock, _ = cache
+    previous, _ = await suggestions.get_suggested_streamers(bot, "1", "owner")
+    clock[0] += 86401
+    monkeypatch.setattr(suggestions, "SHELF_REFRESH_TIMEOUT_SECONDS", 0.01)
+
+    async def stalled(_):
+        await asyncio.Future()
+
+    fetch.side_effect = stalled
+    assert await suggestions.get_suggested_streamers(bot, "1", "owner") == (previous, "stale")
+    assert await suggestions.get_suggested_streamers(bot, "1", "owner") == (previous, "stale")
+    assert fetch.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_missing_shelf_is_not_treated_as_an_empty_list(cache):
     bot, fetch, clock, _ = cache
     previous, _ = await suggestions.get_suggested_streamers(bot, "1", "owner")
@@ -83,6 +99,25 @@ async def test_parallel_requests_only_fetch_once(cache):
     results = await asyncio.gather(*(suggestions.get_suggested_streamers(bot, "1", "owner") for _ in range(5)))
     assert all(result[0] == [{"id": "2", "login": "streamertwo"}] for result in results)
     assert fetch.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_shelf_serves_cache_while_one_refresh_runs(cache):
+    bot, fetch, clock, _ = cache
+    previous, _ = await suggestions.get_suggested_streamers(bot, "1", "owner")
+    clock[0] += 86401
+    release = asyncio.Event()
+
+    async def refresh(_):
+        await release.wait()
+        return payload([])
+
+    fetch.side_effect = refresh
+    for _ in range(2):
+        assert await suggestions.get_suggested_streamers(bot, "1", "owner", allow_stale=True) == (previous, "stale")
+    release.set()
+    assert (await suggestions.get_suggested_streamers(bot, "1", "owner"))[0] == []
+    assert fetch.await_count == 2
 
 
 @pytest.mark.asyncio

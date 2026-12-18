@@ -4,6 +4,10 @@ from time import time
 from storage.transactions import immediate_transaction
 
 
+def timeout_seconds(layers: int) -> int:
+    return 5 + layers
+
+
 async def roll(db, channel, user, name):
     async with db.acquire() as conn, immediate_transaction(conn):
         key = (channel, user)
@@ -20,7 +24,7 @@ async def roll(db, channel, user, name):
         layers = row["layers"] + 1
         await conn.execute("UPDATE snowball_state_2026 SET layers=?,roll_ready=?,warned=0 WHERE channel=? AND user_id=?",
                            (layers, now + 120, *key))
-        return f"{name} has packed {layers}/5 layers of snow! Watch out!"
+        return f"{name} has packed {layers}/5 layers of snow! Next throw: {timeout_seconds(layers)} seconds on hit or miss."
 
 
 async def reserve_throw(db, channel, user, duration, consume_layers):
