@@ -48,7 +48,7 @@ class ProtectedUser:
 
 PROFILE_SETTING_DEFINITIONS = (
     ProfileSettingDefinition("stream_start_messages", "Stream start messages", "Opening messages",
-        "The bot posts these in Twitch chat when you go live. Enter up to three messages, one per line. Pin the one you want in chat. Leave blank to turn off.",
+        "When you go live, the bot posts up to three messages in order in Twitch chat. Each message can be up to 500 characters. Leave all fields blank to turn off.",
         maximum_length=1502, rows=3),
     ProfileSettingDefinition("ad_announcement_message", "Ad announcements", "Ad message", "Sent before a scheduled ad break. Use {time} for the remaining time in minutes:seconds.", maximum_length=450),
     ProfileSettingDefinition("ad_warning_seconds", "Ad announcements", "Seconds before the ad", "Send the warning this many seconds before a scheduled ad. Timing is checked every 5 seconds.", value_type="integer", minimum=5, maximum=1800, rows=1),
