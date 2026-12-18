@@ -56,6 +56,13 @@ class LiveMimicTest(unittest.IsolatedAsyncioTestCase):
                         await game.attack(channel, channel, "viewer", "rat", config)
                 async with db.acquire() as connection:
                     await connection.execute("UPDATE raid_boss_events SET current_hp=300000 WHERE boss_tier='mimic'")
+                for channel in ("A", "B"):
+                    metrics = await game.get_dashboard_metrics(channel)
+                    self.assertEqual(metrics["boss_tier"], "mimic")
+                    self.assertEqual(metrics["current_hp"], 300000)
+                    self.assertEqual(metrics["unique_attackers"], 1)
+                    self.assertEqual(await game.get_contributors(channel), [("rat", metrics["total_damage"])])
+                self.assertIsNone(await game.get_dashboard_metrics("outside"))
                 restored = RaidBossService(None, db)
                 with patch.object(mistletoe, "START", datetime.now(UTC) - timedelta(days=2)), patch.object(mistletoe, "END", datetime.now(UTC) - timedelta(days=1)):
                     await restored._holiday_clock()

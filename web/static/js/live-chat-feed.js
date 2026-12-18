@@ -412,7 +412,7 @@
                 notice.appendChild(makeElement('span', 'live-chat-notice-separator', '·'));
             }
             if (message.notice_type === 'watch_streak' && hasBody) notice.appendChild(body);
-            else {
+            else if (message.notice_type !== 'announcement' || !hasBody) {
                 const text = makeElement('span', 'live-chat-notice-text');
                 appendLinkedText(text, message.notice); notice.appendChild(text);
             }

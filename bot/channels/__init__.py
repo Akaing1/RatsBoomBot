@@ -1,5 +1,4 @@
 from bot.channels.barbatos2upusr3x.profile import BARBATOS2UPUSR3X_PROFILE
-from bot.channels.developer_ninjakaing.profile import DEVELOPER_NINJAKAING_PROFILE
 from bot.channels.lunaaratv.profile import LUNAARATV_PROFILE
 from bot.channels.meinya_yozakura.profile import MEINYA_PROFILE
 from bot.channels.milky_galaxyvt.profile import MILKY_GALAXYVT_PROFILE
@@ -16,7 +15,6 @@ def register_channel_profiles() -> None:
     clear_profiles()
 
     register_profile(NINJAKAING_PROFILE)
-    register_profile(DEVELOPER_NINJAKAING_PROFILE)
     register_profile(MEINYA_PROFILE)
     register_profile(MILKY_GALAXYVT_PROFILE)
     register_profile(STEOHANYY_PROFILE)

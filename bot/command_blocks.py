@@ -9,7 +9,7 @@ ROLES = {'everyone', 'moderator', 'broadcaster'}
 
 
 def validate_command(value, *, check_random_order=True):
-    if not isinstance(value, dict) or set(value) != {'name', 'enabled', 'permission', 'cooldown', 'blocks'}:
+    if not isinstance(value, dict) or (set(value) - {'trigger'}) != {'name', 'enabled', 'permission', 'cooldown', 'blocks'}:
         raise ValueError('Invalid command fields.')
     name = value['name']
     if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,31}', name):
@@ -18,6 +18,12 @@ def validate_command(value, *, check_random_order=True):
         raise ValueError('Invalid command permissions or enabled state.')
     if type(value['cooldown']) is not int or not 0 <= value['cooldown'] <= 3600:
         raise ValueError('Cooldown must be between 0 and 3600 seconds.')
+    if 'trigger' in value:
+        trigger = value['trigger']
+        if not isinstance(trigger, dict) or set(trigger) != {'mode', 'phrase'} or trigger['mode'] not in ('exact', 'contains'):
+            raise ValueError('Choose a chat phrase match mode.')
+        if not isinstance(trigger['phrase'], str) or not 1 <= len(trigger['phrase'].strip()) <= 100:
+            raise ValueError('Enter a chat phrase of 1–100 characters.')
     nodes = 0
 
     def text(value):
@@ -32,6 +38,8 @@ def validate_command(value, *, check_random_order=True):
         if not isinstance(blocks, list) or depth > 6:
             raise ValueError('Limit branches to six levels.')
         steps = sends = 0
+        routes = set()
+        route_steps = route_sends = 0
         for block in blocks:
             nodes += 1
             if nodes > 40 or not isinstance(block, dict):
@@ -49,10 +57,12 @@ def validate_command(value, *, check_random_order=True):
                 for choice in block['choices']: text(choice)
                 cost, output = 1, 1
             elif kind == 'if' and set(block) == {'type', 'condition', 'value', 'then', 'else'}:
-                if block['condition'] not in {'has_argument', 'argument_equals', 'is_moderator', 'is_broadcaster'}:
+                if block['condition'] not in {'has_argument', 'argument_equals', 'user_equals', 'is_moderator', 'is_broadcaster'}:
                     raise ValueError('Unknown condition.')
                 if not isinstance(block['value'], str) or len(block['value']) > 100:
                     raise ValueError('Condition values must be at most 100 characters.')
+                if block['condition'] == 'user_equals' and not re.fullmatch(r'@?[A-Za-z0-9_]{1,25}', block['value'].strip()):
+                    raise ValueError('Enter a Twitch username.')
                 a, b = walk(block['then'], depth + 1), walk(block['else'], depth + 1)
                 cost, output = 1 + max(a[0], b[0]), max(a[1], b[1])
             elif kind == 'random_number' and set(block) == {'type', 'name', 'min', 'max'}:
@@ -67,6 +77,15 @@ def validate_command(value, *, check_random_order=True):
                 if block['operation'] not in {'set', 'add', 'subtract'} or type(block['value']) is not int or not -1_000_000_000 <= block['value'] <= 1_000_000_000:
                     raise ValueError('Choose a counter operation and an integer between -1000000000 and 1000000000.')
                 cost, output = 1, 0
+            elif kind == 'subcommand' and set(block) == {'type', 'name', 'blocks'}:
+                route = block['name']
+                if depth or not isinstance(route, str) or len(route) > 100 or not re.fullmatch(r'[a-z0-9_]+(?: [a-z0-9_]+)*', route) or route in routes:
+                    raise ValueError('Use unique lowercase subcommand paths at the top level, such as reset wins.')
+                routes.add(route)
+                child_steps, child_sends = walk(block['blocks'], depth + 1)
+                route_steps = max(route_steps, child_steps)
+                route_sends = max(route_sends, child_sends)
+                cost, output = 1, 0
             elif kind == 'repeat' and set(block) == {'type', 'count', 'blocks'}:
                 if type(block['count']) is not int or not 1 <= block['count'] <= 5:
                     raise ValueError('Repeat between one and five times.')
@@ -75,7 +94,7 @@ def validate_command(value, *, check_random_order=True):
             else:
                 raise ValueError('Unknown block or unsupported block fields.')
             steps += cost; sends += output
-        return steps, sends
+        return steps + route_steps, sends + route_sends
 
     steps, sends = walk(value['blocks'])
     if steps > 64 or sends > 3:
@@ -95,6 +114,8 @@ def validate_command(value, *, check_random_order=True):
                 available.add(block['name'])
             elif kind == 'if':
                 available = check_flow(block['then'], available) & check_flow(block['else'], available)
+            elif kind == 'subcommand':
+                check_flow(block['blocks'], available)
             elif kind == 'repeat':
                 available = check_flow(block['blocks'], available)
         return available
@@ -159,8 +180,13 @@ def execute(command, *, user, channel, args='', role='everyone', choose=None, co
             elif kind == 'repeat':
                 trace.append(f"Repeat {block['count']} times")
                 for _ in range(block['count']): walk(block['blocks'])
+            elif kind == 'subcommand':
+                if ' '.join(args.casefold().split()) == block['name']:
+                    trace.append('Subcommand ' + block['name'])
+                    walk(block['blocks'])
             else:
                 match = {'has_argument': bool(args.strip()), 'argument_equals': args.strip().casefold() == block['value'].casefold(),
+                         'user_equals': user_login == block['value'].strip().lstrip('@').casefold(),
                          'is_moderator': role in {'moderator', 'broadcaster'}, 'is_broadcaster': role == 'broadcaster'}[block['condition']]
                 trace.append(f"{block['condition']}: {'True' if match else 'False'}")
                 walk(block['then'] if match else block['else'])

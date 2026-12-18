@@ -1,8 +1,10 @@
-.for-you-card { perspective: 1200px; }
-.for-you-flipper { display: grid; flex: 1; min-height: 0; transform-style: preserve-3d; transition: transform .45s ease; }
-.for-you-card.is-flipped .for-you-flipper { transform: rotateY(180deg); }
-.for-you-face { grid-area: 1 / 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
-.for-you-back { transform: rotateY(180deg); }
+.for-you-flipper { display: grid; flex: 1; min-height: 0; }
+.for-you-face { grid-area: 1 / 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.for-you-face[aria-hidden="true"] { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+    .for-you-face { animation: for-you-reveal .22s ease-out; }
+    @keyframes for-you-reveal { from { opacity: .4; transform: perspective(900px) rotateY(-8deg); } }
+}
 .for-you-face .panel-header { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
 .for-you-face .panel-header h3 { margin: 0; }
 .for-you-flip { border: 1px solid #414451; border-radius: 9px; padding: 6px 10px; color: #ddd5ff; background: transparent; font-size: .8rem; white-space: nowrap; }
@@ -28,11 +30,11 @@
 .for-you-dialog::backdrop { background: #0009; }
 .for-you-dialog h3 { color: #c4acff; }
 .for-you-dialog p { overflow-wrap: anywhere; }
-@media (prefers-reduced-motion: reduce) { .for-you-flipper { transition: none; } }
+
 .for-you-running[hidden], .for-you-summary[hidden] { display: none; }
 
 .for-you-back .dashboard-tabs.activity-tabs { padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border, #414451); }
-.for-you-duration { display: flex; gap: 12px; align-items: flex-end; }
+.for-you-duration { display: flex; gap: clamp(2px, 1vw, 8px); align-items: flex-end; }
 .for-you-duration-field { flex: 1; min-width: 0; display: grid; gap: 8px; }
 .for-you-colon { padding-bottom: 10px; font-size: 1.5rem; color: var(--muted, #aaa7b9); }
 .for-you-number { display: flex; border: 1px solid var(--border, #414451); border-radius: 9px; background: #11151c; overflow: hidden; }

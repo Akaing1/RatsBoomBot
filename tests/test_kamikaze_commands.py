@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,17 @@ async def game_bot(request, monkeypatch, tmp_path):
         bot = FakeKamikazeBot()
         bot.services.achievements.db = db
         yield bot
+
+
+@pytest.fixture(autouse=True)
+def ordinary_stream_date(monkeypatch):
+    """Exercise standard kamikaze rules independently of the holiday calendar."""
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 7, 1, 12, tzinfo=tz)
+
+    monkeypatch.setattr('bot.shared.commands.utility.kamikaze.datetime', Clock)
 
 
 def create_commands() -> KamikazeCommands:
@@ -202,3 +214,40 @@ async def test_kamikaze_respects_individual_command_toggle(monkeypatch):
     await command.kamikaze.callback(command, FakeContext(), None)
     timeout.assert_not_awaited()
     bot.services.achievements.record_kamikaze_success.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layers,draw,recipient,seconds", [
+    (0, 25, "target", 5),
+    (1, 31, "caller", 6),
+    (5, 50, "target", 10),
+    (5, 51, "caller", 10),
+])
+async def test_snowball_roll_extends_hit_and_miss_timeout(tmp_path, monkeypatch, layers, draw, recipient, seconds):
+    monkeypatch.setattr("bot.shared.commands.utility.kamikaze.datetime", SimpleNamespace(now=lambda tz: START))
+    monkeypatch.setattr("bot.shared.commands.utility.kamikaze.random.randint", lambda *_: draw)
+    now = 1000
+    monkeypatch.setattr("storage.snowball_state.time", lambda: now)
+    async with asqlite.create_pool(str(tmp_path / "snowball.db")) as db:
+        await run_migrations(db)
+        bot = FakeKamikazeBot()
+        bot.services.achievements.db = db
+        bot.services.chatters = SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(id="target", name="target")))
+        command = KamikazeCommands(bot)
+        ctx = FakeContext("caller")
+        monkeypatch.setattr(command, "is_protected_target", lambda *_: False)
+        timeout = AsyncMock(return_value=True)
+        monkeypatch.setattr(command, "timeout_with_moderator_restore", timeout)
+        for _ in range(layers):
+            await command.snowball.callback(command, ctx, "roll")
+            now += 120
+        if layers:
+            assert f"{seconds} seconds" in ctx.replies[-1]
+        await command.snowball.callback(command, ctx, "target")
+        timeout.assert_awaited_once()
+        assert timeout.await_args.args[2] == recipient
+        assert timeout.await_args.kwargs["duration"] == seconds
+        assert f"{seconds} seconds" in ctx.messages[-1]
+        async with db.acquire() as conn:
+            row = await conn.fetchone("SELECT layers FROM snowball_state_2026 WHERE channel='channel-1' AND user_id='caller'")
+            assert row["layers"] == 0

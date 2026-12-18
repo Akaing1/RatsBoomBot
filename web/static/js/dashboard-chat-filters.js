@@ -1,7 +1,7 @@
 (() => {
     const platforms = {twitch: ['vips', 'mods', 'subs', 'non_subs', 'bots'],
         youtube: ['youtube_mods', 'youtube_members', 'youtube_non_members', 'youtube_bots']};
-    const messageTypes = ['commands', 'redeems', 'messages', 'gifs', 'bits', 'watch_streaks', 'gigantified_emotes'];
+    const messageTypes = ['commands', 'redeems', 'messages', 'gifs', 'bits', 'watch_streaks', 'gigantified_emotes', 'announcements'];
     function migrateTypes(types, version = 0) {
         const keys = [...types];
         if (version < 7 && keys.includes('messages')) keys.push('gifs');
@@ -9,6 +9,7 @@
             if (keys.includes('messages')) keys.push('bits', 'gigantified_emotes');
             if (keys.includes('redeems')) keys.push('watch_streaks');
         }
+        if (version < 9 && keys.includes('messages')) keys.push('announcements');
         return [...new Set(keys)];
     }
 
@@ -27,10 +28,11 @@
         const source = {origin: message.is_shared ? 'shared' : 'local', channel: message.is_shared ? String(message.source_channel_id || '') : 'local',
             ...(redeemMessage ? {redeemMessage: true} : {}),
             ...(message.gigantified_emote ? {gigantified: true} : {})};
-        const type = message.notice_type === 'watch_streak' ? 'watch_streaks' : message.bits > 0 ? 'bits'
+        const type = message.notice_type === 'announcement' ? 'announcements'
+            : message.notice_type === 'watch_streak' ? 'watch_streaks' : message.bits > 0 ? 'bits'
             : (message.segments || []).some(segment => segment.type === 'gif') ? 'gifs' : message.is_redeem || isNotice || message.kind === 'redeem' || message.kind === 'redemption'
             ? 'redeems' : message.kind === 'command' ? 'commands' : 'messages';
-        if (message.is_bot || (isNotice && !redeemMessage)) {
+        if (message.is_bot || (isNotice && type !== 'announcements' && !redeemMessage)) {
             return {user: message.platform === 'youtube' ? 'youtube_bots' : 'bots', type, ...source};
         }
         const badges = new Set((message.badges || []).map(badge =>
@@ -201,7 +203,7 @@
         });
         document.addEventListener('click', event => { if (!control.contains(event.target)) close(); });
         document.addEventListener('dashboard-carousel-card-changed', () => close());
-        const snapshot = () => ({version: 8, origin, channels: {...channels}, connectedPlatforms, users: [...enabled.users], types: [...enabled.types]});
+        const snapshot = () => ({version: 9, origin, channels: {...channels}, connectedPlatforms, users: [...enabled.users], types: [...enabled.types]});
         const syncUrl = !window.dashboardChatDebug?.active && control.dataset.preferencesUrl;
         const syncStatus = control.querySelector('[data-chat-filter-sync-status]');
         let remoteReady = false, loading = false, dirty = false, saving = false, pending = null;

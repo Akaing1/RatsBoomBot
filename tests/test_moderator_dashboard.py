@@ -79,6 +79,8 @@ async def test_overview_moderator_role_shows_feeds_and_hides_owner_controls(env)
     assert page.headers['cache-control'] == 'no-store'
     for text in ['Combined Chat','Mod actions','Redeems','AutoMod','data-stream-player','data-stream-url="/me/mod/1/api/chat/stream']:
         assert text in page.text
+    assert 'data-personal-timer="1:2"' in page.text
+    assert 'name="hours"' in page.text
     assert 'data-raid-browser-open' not in page.text
     assert 'data-raid-browser data-' not in page.text
     assert 'data-mod-note-open' in page.text

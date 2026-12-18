@@ -16,6 +16,7 @@ SECTIONS = (
 )
 
 GROUP_SECTION = {
+    "Stream start messages": "events",
     "Ad announcements": "events",
     "Automatic shoutouts": "shoutouts",
     "Commands": "chat", "Loyalty points": "loyalty", "Timers": "timers",

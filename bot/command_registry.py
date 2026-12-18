@@ -107,7 +107,7 @@ UTILITY_COMMANDS = CommandGroupDefinition(
         ),
         CommandDefinition(
             "!snowball <username|roll>",
-            "During the holiday event, throw a snowball or pack a layer to improve your odds. Throws share the !kamikaze cooldown.",
+            "During the holiday event, each roll adds 5 percentage points to hit chance and 1 second to the timeout on hit or miss (5–10 seconds). Throws share the !kamikaze cooldown.",
             global_command=GlobalCommandName.KAMIKAZE,
         ),
         CommandDefinition(
@@ -333,7 +333,6 @@ HIDDEN_SHARED_COMMANDS = (
 
 PROFILE_TEST_COMMANDS = {
     "barbatos2upusr3x": "templatetest",
-    "developer_ninjakaing": "devtest",
     "lunaaratv": "lunatest",
     "milky_galaxyvt": "milkygalaxytest",
     "ninjakaing": "ninjatest",

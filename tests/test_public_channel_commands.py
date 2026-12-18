@@ -127,6 +127,7 @@ def test_public_raid_page_shows_live_shop_mechanics_commands_and_history(monkeyp
     assert "Boss Hunt rewards" in response.text
     assert "View leaderboard" in response.text
     assert "Training Dummy" in response.text
-    assert "Show all 12 contributors" in response.text
+    assert "Show all 12 contributors" not in response.text
+    assert "#12</strong>viewer-12" in response.text
     assert state_response.status_code == 200
     assert state_response.json()["contributors"][0] == {"rank": 1, "username": "viewer-1", "damage": 1200}

@@ -51,8 +51,8 @@
         });
     });
     function controls() {
-        save.disabled = !state || busy || !dirty;
-        notes.disabled = !state;
+        if (save) save.disabled = !state || busy || !dirty;
+        if (notes) notes.disabled = !state;
         [...form.elements].forEach(input => { input.disabled = !state || busy; });
         const action = find('[data-fy-timer-action]');
         const active = Boolean(state?.timer_id);
@@ -62,6 +62,20 @@
         dismiss.disabled = busy;
     }
     async function request(data) {
+        if (root.dataset.personalTimer) {
+            const key = 'rbb.timer.' + root.dataset.personalTimer;
+            const current = JSON.parse(sessionStorage.getItem(key) || '{}');
+            const now = Date.now() / 1000;
+            if (data?.action === 'start') {
+                current.timer_id = crypto.randomUUID();
+                current.timer_due_at = now + Number(data.minutes) * 60 + Number(data.seconds);
+                sessionStorage.setItem(key, JSON.stringify(current));
+            } else if (data?.action === 'clear' && data.timer_id === current.timer_id) {
+                sessionStorage.removeItem(key);
+                return {server_now: now};
+            }
+            return {...current, server_now: now};
+        }
         const response = await fetch('/channel/api/for-you', {
             method: data ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store',
             ...(data ? { body: new URLSearchParams({ csrf_token: root.dataset.csrfToken, ...data }) } : {}),
@@ -71,16 +85,41 @@
         if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : 'Please check the duration or note length.');
         return payload;
     }
+    let audio;
+    function enableChime() {
+        const Audio = window.AudioContext || window.webkitAudioContext;
+        if (!Audio) return;
+        try {
+            audio ||= new Audio();
+            audio.resume().catch(() => {});
+        } catch { /* Audio may be disabled in the browser. */ }
+    }
+    function chime() {
+        if (audio?.state !== 'running') return;
+        for (const [index, frequency] of [660, 880, 990].entries()) {
+            const start = audio.currentTime + index * 0.25;
+            const tone = audio.createOscillator(), gain = audio.createGain();
+            tone.frequency.value = frequency;
+            gain.gain.setValueAtTime(0.001, start);
+            gain.gain.exponentialRampToValueAtTime(0.12, start + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.32);
+            tone.connect(gain).connect(audio.destination);
+            tone.onended = () => { tone.disconnect(); gain.disconnect(); };
+            tone.start(start);
+            tone.stop(start + 0.33);
+        }
+    }
     function adopt(data) {
         state = data;
         offset = data.server_now - Date.now() / 1000;
-        if (!dirty) { notes.value = data.notes; notesRevision = data.notes_revision; saveStatus.textContent = 'Saved'; }
+        if (notes && !dirty) { notes.value = data.notes; notesRevision = data.notes_revision; saveStatus.textContent = 'Saved'; }
         if (popupId && popupId !== data.timer_id) { dialog.close(); popupId = null; }
         controls(); tick(false);
         if (data.timer_id && remaining(data.timer_due_at, data.server_now) === 0 && popupId !== data.timer_id) {
             popupId = data.timer_id;
             alertError.textContent = '';
             if (!dialog.open) dialog.showModal();
+            chime();
         }
     }
     async function pull() {
@@ -110,8 +149,8 @@
             return false;
         } finally { busy = false; controls(); }
     }
-    notes.addEventListener('input', () => { dirty = true; saveStatus.textContent = 'Unsaved changes'; controls(); });
-    save.addEventListener('click', () => {
+    notes?.addEventListener('input', () => { dirty = true; saveStatus.textContent = 'Unsaved changes'; controls(); });
+    save?.addEventListener('click', () => {
         if (!state || !dirty || notes.value.length > 20000) return;
         const submitted = notes.value;
         mutate({ action: 'notes', notes: submitted, revision: notesRevision }, submitted);
@@ -133,12 +172,14 @@
         }
         if (!form.reportValidity()) return;
         const values = new FormData(form);
-        const totalSeconds = Number(values.get('minutes')) * 60 + Number(values.get('seconds'));
+        const minutes = Number(values.get('hours')) * 60 + Number(values.get('minutes'));
+        const totalSeconds = minutes * 60 + Number(values.get('seconds'));
         if (totalSeconds < 1 || totalSeconds > 604800) {
             error.textContent = 'Set a timer between 1 second and 7 days.';
             return;
         }
-        await mutate({ action: 'start', minutes: values.get('minutes'), seconds: values.get('seconds'), timer_id: state.timer_id || '' });
+        enableChime();
+        await mutate({ action: 'start', minutes, seconds: values.get('seconds'), timer_id: state.timer_id || '' });
         // Refresh after a conflict so a stale tab can retry against the current timer.
         pull();
     });

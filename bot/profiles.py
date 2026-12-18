@@ -461,6 +461,7 @@ class ChannelProfile:
     raid_bosses: RaidBossConfig = RaidBossConfig()
     achievement_names: ChannelAchievementNames = ChannelAchievementNames()
     lurk_message: str = "{username} has been spotted by a human and scattered! See you soon!"
+    stream_start_messages: str = ""
 
     def is_user_protected(self, user_id: str) -> bool:
         return str(user_id) in self.protected_user_ids

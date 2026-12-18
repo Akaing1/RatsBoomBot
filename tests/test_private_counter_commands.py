@@ -4,7 +4,6 @@ import pytest
 
 import bot.shared.commands.counters as counter_commands
 from bot.channels.barbatos2upusr3x.profile import BARBATOS2UPUSR3X_PROFILE
-from bot.channels.developer_ninjakaing.profile import DEVELOPER_NINJAKAING_PROFILE
 from bot.channels.lunaaratv.profile import LUNAARATV_PROFILE
 from bot.channels.meinya_yozakura.profile import MEINYA_PROFILE
 from bot.channels.milky_galaxyvt.profile import MILKY_GALAXYVT_PROFILE
@@ -67,7 +66,6 @@ async def test_shared_counter_is_silent_outside_enabled_profiles(monkeypatch) ->
 def test_shared_counters_are_enabled_only_for_selected_profiles() -> None:
     profiles = (
         BARBATOS2UPUSR3X_PROFILE,
-        DEVELOPER_NINJAKAING_PROFILE,
         LUNAARATV_PROFILE,
         MEINYA_PROFILE,
         MILKY_GALAXYVT_PROFILE,
@@ -80,7 +78,7 @@ def test_shared_counters_are_enabled_only_for_selected_profiles() -> None:
     )
     enabled_channels = {profile.channel_name.lower() for profile in profiles if profile.shared_counters_enabled}
 
-    assert enabled_channels == {"ninjakaing", "developer_ninjakaing", "meinyayozakura"}
+    assert enabled_channels == {"ninjakaing", "meinyayozakura"}
 
 
 def test_shared_counters_are_hidden_from_channel_command_help() -> None:
