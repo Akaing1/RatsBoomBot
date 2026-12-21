@@ -649,7 +649,8 @@ class RedeemService:
                 return RedeemResult(True)
         else:
             # A previous grant may have been removed manually.
-            await self.temporary_vips.forget(broadcaster_id, user_id)
+            if self.db is not None:
+                await self.temporary_vips.forget(broadcaster_id, user_id)
         try:
             await broadcaster.add_vip(user=user_id)
         except Exception as error:

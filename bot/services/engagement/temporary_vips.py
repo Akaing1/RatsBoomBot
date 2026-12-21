@@ -42,6 +42,8 @@ class TemporaryVIPs:
 
     async def full_message(self, channel, username):
         message = f"@{username}, there are no VIP slots left in this channel."
+        if self.db is None:
+            return message
         async with self.db.acquire() as conn:
             row = await conn.fetchone("""
                 SELECT MAX(used) AS furthest FROM (
