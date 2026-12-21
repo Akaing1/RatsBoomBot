@@ -21,6 +21,8 @@ class FakePointsService:
 
 
 class FakeBroadcaster:
+    async def remove_vip(self, *, user):
+        self.vip_ids.remove(str(user))
 
     def __init__(self):
         self.timeouts = []
@@ -159,3 +161,47 @@ async def test_vip_redeem_grants_permanent_vip_once(tmp_path) -> None:
     assert bot.broadcaster.added_vips == ["user-1"]
     assert granted.message == "@alice is now a VIP! Welcome to the very important rat club!"
     assert duplicate.message == "@alice, you are already a VIP in this channel."
+
+
+@pytest.mark.asyncio
+async def test_temporary_vip_stream_lifetime_and_full_slots(tmp_path):
+    bot = FakeBot()
+    async with asqlite.create_pool(str(tmp_path / "vip.db")) as database:
+        await run_migrations(database)
+        service = RedeemService(bot, database, FakePointsService())
+        await service.setup()
+        service.get_redeem_config = lambda channel: RedeemConfig(vip_title="VIP")
+
+        async def redeem(user, title, receipt):
+            return await service.handle_redemption(
+                broadcaster_id="channel", user_id=user, username=user, reward_title=title,
+                stream_id="grant", redemption_id=receipt,
+            )
+
+        await redeem("permanent", "VIP", "a")
+        result = await redeem("guest", "Temporary VIP", "b")
+        assert "10 streams" in result.message
+        leases = service.temporary_vips
+        await leases.stream_changed("channel", "grant", ended=True)
+        for i in range(9):
+            await leases.stream_changed("channel", str(i))
+            await leases.stream_changed("channel", str(i), ended=True)
+            await leases.stream_changed("channel", str(i), ended=True)
+        leases = RedeemService(bot, database, FakePointsService()).temporary_vips
+        await leases.stream_changed("other", "10", ended=True)
+        await leases.stream_changed("channel", "10")
+        assert bot.broadcaster.vip_ids == {"guest", "permanent"}
+
+        async def full(*, user):
+            error = RuntimeError("full")
+            error.status = 409
+            raise error
+
+        bot.broadcaster.add_vip = full
+        for title in ("VIP", "Temporary VIP"):
+            result = await redeem("waiting", title, title)
+            assert "end of this stream" in result.message
+        await leases.stream_changed("channel", "10", ended=True)
+        assert bot.broadcaster.vip_ids == {"permanent"}
+        assert (await redeem("guest", "Temporary VIP", "b")).message is None
+        assert (await redeem("waiting", "VIP", "c")).message == "@waiting, there are no VIP slots left in this channel."

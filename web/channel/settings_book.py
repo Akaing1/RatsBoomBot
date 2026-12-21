@@ -51,7 +51,7 @@ TOGGLE_DESCRIPTIONS = {
     ("global_group", "clips"): "Create clips and share clip links from chat.",
     ("profile_feature", "league"): "Enable League of Legends builds, ranks and lobby tools.",
     ("profile_feature", "overwatch"): "Enable commands for your configured Overwatch player.",
-    **{("feature", f"redeem_{name}"): f"Let the bot process the channel's {name.upper() if name == 'vip' else name} reward." for name in ("daily", "first", "second", "vip")},
+    **{("feature", f"redeem_{name}"): f"Let the bot process the channel's {name.replace('_', ' ').replace('vip', 'VIP')} reward." for name in ("daily", "first", "second", "vip", "temporary_vip")},
 }
 
 
@@ -80,7 +80,7 @@ def build_settings_sections(groups, channel_features, profile_features, global_g
             if kind == "global_command" and value == "eight_ball":
                 label = "!8ball"
             if kind == "feature" and value.startswith("redeem_"):
-                label = value.removeprefix("redeem_").title() + " redeem"
+                label = value.removeprefix("redeem_").replace("_", " ").title().replace("Vip", "VIP") + " redeem"
             if kind == "global_group" and value != "globals":
                 label += " commands"
             commands = [command for command in definitions if (
@@ -113,7 +113,7 @@ def build_settings_sections(groups, channel_features, profile_features, global_g
             'follow_responses', 'subscription_responses', 'resubscription_responses', 'gifted_subscription_responses')},
     }
     setting_controls = {
-        **{("feature", f"redeem_{name}"): f"redeems.{name}_title" for name in ("daily", "first", "second", "vip")},
+        **{("feature", f"redeem_{name}"): f"redeems.{name}_title" for name in ("daily", "first", "second", "vip", "temporary_vip")},
         ('feature', 'follow_responses'): 'community_messages.follow',
         ('feature', 'subscription_responses'): 'community_messages.subscription',
         ('feature', 'resubscription_responses'): 'community_messages.resubscription',
