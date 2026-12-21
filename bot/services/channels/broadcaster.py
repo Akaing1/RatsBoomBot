@@ -32,6 +32,7 @@ class StreamCategoryObservation:
     category_id: str
     first_seen: float
     recorded: bool = False
+    name: str = ""
 
 
 class BroadcasterService:
@@ -260,7 +261,7 @@ class BroadcasterService:
         now = time.monotonic()
         observation = self._stream_categories.get(broadcaster_id)
         if observation is None or (observation.stream_id, observation.category_id) != (stream_id, category_id):
-            self._stream_categories[broadcaster_id] = StreamCategoryObservation(stream_id, category_id, now)
+            self._stream_categories[broadcaster_id] = StreamCategoryObservation(stream_id, category_id, now, name=category_name)
             return
         if observation.recorded or now - observation.first_seen < STREAM_CATEGORY_MINIMUM_SECONDS:
             return
@@ -273,6 +274,12 @@ class BroadcasterService:
             if isinstance(error, asyncio.CancelledError):
                 raise
             LOGGER.exception("[Broadcasters] Could not record stream category for %s.", broadcaster_id)
+
+    def current_category(self, broadcaster_id, stream_id):
+        observation = self._stream_categories.get(broadcaster_id)
+        if observation and observation.stream_id == stream_id:
+            return observation.name
+        return None
 
     def update_live_state(self, broadcaster_id: str, is_live: bool) -> None:
         broadcaster = self.broadcasters.get(str(broadcaster_id))

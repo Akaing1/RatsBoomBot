@@ -4,15 +4,58 @@ from collections import Counter
 from datetime import date
 
 SUMS = (
-    "messages", "points_earned", "wins", "losses", "watch_minutes", "streams",
+    "messages", "points_earned", "wins", "losses", "streams",
     "check_ins", "points_given", "points_received", "wager_wins", "wager_losses", "gambling_won", "gambling_lost",
     "boss_attacks", "boss_damage", "bosses_defeated", "final_hits", "pet_summons",
-    "duplicate_summons", "pets_collected", "pet_levels",
+    "duplicate_summons", "pets_collected", "pet_levels", "wagered", "all_ins", "zero_balances",
+    "critical_hits", "boss_rewards", "pet_xp",
 )
-PEAKS = ("biggest_win", "biggest_hit")
+PEAKS = ("biggest_win", "biggest_hit", "biggest_bet", "peak_balance")
 # Automatic rewards, received gifts and boss resolutions can happen while offline.
 ACTIVITY = ("messages", "watch_minutes", "streams", "check_ins", "points_given",
             "wins", "losses", "wager_wins", "wager_losses", "gambling_won", "gambling_lost", "boss_attacks")
+
+
+async def attendance(connection, bounds, rows):
+    # Reuse the payout ledger. Consecutive two-minute samples form one session.
+    async with connection.execute("""
+        SELECT p.broadcaster_id, p.interval_started_at, c.category
+        FROM passive_point_payouts p LEFT JOIN recap_categories c
+            USING (broadcaster_id, stream_id, interval_started_at)
+        WHERE p.user_id = ? AND p.interval_started_at >= unixepoch(?)
+            AND p.interval_started_at < unixepoch(?)
+        ORDER BY p.interval_started_at
+    """, bounds) as cursor:
+        last, run, best, minutes, categories = {}, Counter(), Counter(), Counter(), Counter()
+        while windows := await cursor.fetchmany(1024):
+            for sample in windows:
+                interval = sample["interval_started_at"]
+                for scope in ("", sample["broadcaster_id"]):
+                    if last.get(scope) == interval:
+                        continue
+                    run[scope] = run[scope] + 2 if last.get(scope) == interval - 120 else 2
+                    best[scope] = max(best[scope], run[scope])
+                    minutes[scope] += 2
+                    last[scope] = interval
+                if sample["category"]:
+                    categories[sample["category"]] += 2
+    claims = Counter()
+    dates = set()
+    for row in rows:
+        if row["check_ins"]:
+            claims[row["broadcaster_id"]] += row["check_ins"]
+            dates.add(row["day"])
+    return {
+        "watch_minutes": minutes[""],
+        "longest_session_minutes": best[""],
+        "check_in_days": len(dates),
+        "category_channel_minutes": dict(categories),
+        "channel_attendance": {
+            channel: {"watch_minutes": minutes[channel], "longest_session_minutes": best[channel],
+                      "check_ins": claims[channel]}
+            for channel in (set(minutes) | set(claims)) - {""}
+        },
+    }
 
 
 async def yearly_recap(connection, user_id: str, year: int) -> dict:
@@ -46,6 +89,7 @@ async def yearly_recap(connection, user_id: str, year: int) -> dict:
     """, bounds)
     return {
         **totals,
+        **await attendance(connection, bounds, rows),
         "gambling_net": totals["gambling_won"] - totals["gambling_lost"],
         "active_days": active_days,
         "longest_streak": longest,

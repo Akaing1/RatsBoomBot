@@ -331,6 +331,10 @@ class TwitchBot(commands.AutoBot):
 
         await self.onboard_broadcaster(user_id=payload.user_id, token=payload.access_token, refresh=payload.refresh_token)
 
+    async def event_command_completed(self, ctx) -> None:
+        if self.services is not None and ctx.command is not None:
+            await self.services.chatter_stats.record_command(ctx, ctx.command.qualified_name)
+
     async def event_command_error(self, payload) -> None:
         exception = getattr(payload, "exception", None)
         if isinstance(exception, CommandNotFound):

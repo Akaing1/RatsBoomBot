@@ -526,7 +526,7 @@ class PointsCommandHandler:
                 user_id=user_id,
                 username=username,
                 bet=bet,
-                payout=payout
+                payout=payout, color=selected_color
             )
         except Exception:
             LOGGER.exception("[Points] Failed to resolve roulette for %s in broadcaster %s.", username, broadcaster_id)
@@ -716,8 +716,14 @@ class PointsCommandHandler:
             loser_name = duel.challenger_name
 
         try:
-            await services.points.remove_points(broadcaster_id=broadcaster_id, user_id=loser_id, amount=duel.amount)
-            await services.points.add_points(broadcaster_id=broadcaster_id, user_id=winner_id, username=winner_name, amount=duel.amount, earned=False)
+            remaining = await services.points.transfer_points(
+                broadcaster_id, loser_id, winner_id, winner_name, duel.amount, duel=True
+            )
+            if remaining is None:
+                services.points.remove_duel_for_user(broadcaster_id, opponent_id)
+                await self.send_message(ctx, config.messages.duel_cancelled, challenger=duel.challenger_name,
+                                        opponent=duel.opponent_name, amount=duel.amount, command=command_name)
+                return
         except Exception:
             LOGGER.exception(
                 "[Points] Failed to resolve duel between %s and %s.",
