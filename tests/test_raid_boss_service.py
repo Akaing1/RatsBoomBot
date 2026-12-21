@@ -1507,17 +1507,19 @@ async def test_obsidian_brutalizer_stacks_across_streams_for_one_encounter(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_forgotten_daggers_add_boss_max_hp_damage(tmp_path) -> None:
+@pytest.mark.parametrize(("roll", "expected"), [(1.0, 200), (0.0, 300)])
+async def test_forgotten_daggers_add_boss_max_hp_damage(tmp_path, monkeypatch, roll, expected) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
         service = RaidBossService(bot=None, db=database)
         await run_migrations(database)
         config = build_config(max_hp=10000)
         await service.spawn("channel-1", "ranged", config)
         await equip_blessed_weapon(service, database, "channel-1", "user-1", "alice", "forgotten_daggers", config)
+        monkeypatch.setattr("bot.services.engagement.raid_boss.random.random", lambda: roll)
 
         result = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
 
-        assert result.damage == 200
+        assert result.damage == expected
         assert result.weapon_passive_damage == 25
 
 

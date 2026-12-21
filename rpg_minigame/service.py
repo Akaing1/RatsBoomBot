@@ -861,10 +861,10 @@ class RaidBossService(LiveMimic):
         if critical_hit:
             damage_multipliers.append(config.critical_multiplier)
 
-        damage = self.apply_damage_multipliers(damage, tuple(damage_multipliers))
-
         if weapon_used == "forgotten_daggers":
             damage += weapon_passive_damage
+
+        damage = self.apply_damage_multipliers(damage, tuple(damage_multipliers))
 
         if self.pets is not None:
             damage += (damage * await self.pets.bonus_bps(user_id, RAID_DAMAGE)) // 10_000
