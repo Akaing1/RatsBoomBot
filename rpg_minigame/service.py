@@ -1498,16 +1498,17 @@ class RaidBossService(LiveMimic):
                (SELECT COUNT(DISTINCT user_id) FROM raid_boss_attacks WHERE event_id = events.id) AS unique_attackers,
                (SELECT COALESCE(SUM(damage), 0) FROM raid_boss_contributions WHERE event_id = events.id) AS total_damage
         FROM raid_boss_events AS events
-        WHERE events.broadcaster_id = ?
+        WHERE (events.broadcaster_id = ?1 OR (events.boss_tier = 'mimic' AND events.id IN
+               (SELECT event_id FROM mimic_channels WHERE broadcaster_id = ?1)))
           AND events.status IN ('defeated', 'failed')
         ORDER BY events.id DESC
         LIMIT ?
         """
         contributor_query = """
-        SELECT username, SUM(damage) AS total_damage
+        SELECT MAX(username) AS username, SUM(damage) AS total_damage
         FROM raid_boss_contributions
         WHERE event_id = ?
-        GROUP BY user_id, username
+        GROUP BY user_id
         ORDER BY total_damage DESC, username COLLATE NOCASE
         LIMIT 10
         """
@@ -1573,24 +1574,48 @@ class RaidBossService(LiveMimic):
 
         return [(str(row["username"]), int(row["total_damage"])) for row in rows]
 
-    async def get_latest_loot(self, broadcaster_id: str, user_id: str) -> dict[str, object] | None:
+    async def get_latest_loot(self, broadcaster_id: str, user_id: str, *, mimic_only: bool = False) -> dict[str, object] | None:
         query = """
-        SELECT events.id, events.boss_name, summaries.contribution_points, summaries.final_hit_points, summaries.bonus_points
+        SELECT events.id, events.boss_name, events.boss_tier, events.current_hp, summaries.contribution_points, summaries.final_hit_points, summaries.bonus_points
         FROM raid_boss_events AS events
         LEFT JOIN raid_boss_reward_summaries AS summaries
           ON summaries.event_id = events.id
-         AND summaries.user_id = ?
-        WHERE events.broadcaster_id = ?
+         AND summaries.user_id = ?2
+        WHERE (events.broadcaster_id = ?1 OR (events.boss_tier = 'mimic' AND events.id IN
+               (SELECT event_id FROM mimic_channels WHERE broadcaster_id = ?1)))
           AND events.status IN ('defeated', 'failed')
+          AND (?3 = 0 OR events.boss_tier = 'mimic')
         ORDER BY events.id DESC
         LIMIT 1
         """
 
         async with self.db.acquire() as connection:
-            row = await connection.fetchone(query, (str(user_id), str(broadcaster_id)))
+            row = await connection.fetchone(query, (str(broadcaster_id), str(user_id), mimic_only))
 
             if row is None:
                 return None
+
+            if row["boss_tier"] == "mimic":
+                # Match settle_mimic's global ordering. Historical random rolls were never logged.
+                participant = await connection.fetchone("""
+                    WITH ranks AS (
+                        SELECT user_id, ROW_NUMBER() OVER (ORDER BY SUM(damage) DESC, user_id) AS place
+                        FROM mistletoe_2026_contributions GROUP BY user_id
+                    )
+                    SELECT place, EXISTS (
+                        SELECT 1 FROM raid_boss_contributions
+                        WHERE event_id=? AND broadcaster_id=? AND user_id=ranks.user_id
+                    ) AS local FROM ranks WHERE user_id=?
+                """, (row["id"], str(broadcaster_id), str(user_id)))
+                if participant:
+                    reward = mistletoe.finale_reward(int(row["current_hp"]), participant["place"])
+                    return {
+                        "boss_name": row["boss_name"],
+                        "total_points": reward.points_per_participating_channel if participant["local"] else 0,
+                        "global_pet_tickets": reward.global_pet_tickets,
+                        "guaranteed_mythicals": reward.guaranteed_mythicals,
+                        "rank": participant["place"],
+                    }
 
             items = await connection.fetchall(
                 "SELECT item_id FROM raid_boss_reward_items WHERE event_id = ? AND user_id = ? ORDER BY item_id",

@@ -30,7 +30,7 @@
         }, 30000);
     }
     const panels = [...document.querySelectorAll('.public-raid-guide > details')];
-    const labels = ['Shop', 'Crafting', 'How to play', 'Rewards', 'Commands', 'History'];
+    const labels = ['Shop', 'Mythics', 'Crafting', 'How to play', 'Rewards', 'Commands', 'History'];
     const buttons = panels.map((panel, index) => {
         const button = document.createElement('button');
         button.type = 'button'; button.textContent = labels[index];
