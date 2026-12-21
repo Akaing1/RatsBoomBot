@@ -440,6 +440,15 @@ class PointsService:
                         return None
 
                     await connection.execute(credit_query, (broadcaster_id, recipient_id, recipient_name, amount))
+                    # Standalone points stores may not have the application migrations.
+                    if await connection.fetchone("SELECT 1 FROM pragma_table_info('recap_daily') WHERE name='points_given'"):
+                        await connection.execute("""
+                            INSERT INTO recap_daily (user_id, day, broadcaster_id, points_given, points_received)
+                            VALUES (?, date('now'), ?, ?, 0), (?, date('now'), ?, 0, ?)
+                            ON CONFLICT(user_id, day, broadcaster_id) DO UPDATE SET
+                                points_given = points_given + excluded.points_given,
+                                points_received = points_received + excluded.points_received
+                        """, (sender_id, broadcaster_id, amount, recipient_id, broadcaster_id, amount))
                     balance = await connection.fetchone("SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?", (broadcaster_id, sender_id))
                     await connection.commit()
                 except Exception:

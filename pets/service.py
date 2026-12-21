@@ -278,6 +278,13 @@ class PetService:
                     if equipped:
                         await connection.execute("INSERT INTO user_pet_loadouts (user_id, user_pet_id) VALUES (?, ?)", (user_id, owned["id"]))
                 await connection.execute("DELETE FROM pet_summon_tickets WHERE id = ?", (ticket["id"],))
+                await connection.execute("""
+                    INSERT INTO recap_daily (user_id, day, broadcaster_id, pet_summons, duplicate_summons)
+                    VALUES (?, date('now'), '', 1, ?)
+                    ON CONFLICT(user_id, day, broadcaster_id) DO UPDATE SET
+                        pet_summons = pet_summons + 1,
+                        duplicate_summons = duplicate_summons + excluded.duplicate_summons
+                """, (user_id, int(duplicate)))
                 result = SummonResult(pet_id, str(definition["display_name"]), rarity, duplicate, refund if duplicate else 0, source, equipped)
         return result
 
