@@ -53,6 +53,13 @@ async def test_summon_boundaries_fixed_passives_and_duplicate_refund(tmp_path, m
         with pytest.raises(ValueError, match='no summon tickets'):
             await pets.summon('viewer', 'viewer')
         assert await balance(database) == refund
+        async with database.acquire() as c:
+            await c.execute("UPDATE user_pets SET level = 4 WHERE user_id = 'viewer'")
+            row = await c.fetchone("""
+                SELECT pet_summons, duplicate_summons, pets_collected, pet_levels
+                FROM recap_daily WHERE user_id = 'viewer' AND broadcaster_id = ''
+            """)
+            assert tuple(row) == (2, 1, 1, 3)
 
 
 @pytest.mark.asyncio

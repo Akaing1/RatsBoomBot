@@ -301,7 +301,7 @@ class LiveChatService:
             user_id="" if getattr(payload, "anonymous", False) else str(getattr(chatter, "id", "") or ""),
             **(notice or {}),
             badges=badges,
-            segments=self._twitch_message_segments(broadcaster_id, payload, message_text),
+            segments=self.twitch_message_segments(broadcaster_id, payload, message_text),
             accent=self._twitch_message_accent(payload),
             mentioned=any(
                 getattr(fragment, "type", None) == "mention"
@@ -465,7 +465,7 @@ class LiveChatService:
             return "subscriber"
         return None
 
-    def _twitch_message_segments(self, broadcaster_id: str, payload, message_text: str) -> tuple[ChatSegment, ...]:
+    def twitch_message_segments(self, broadcaster_id: str, payload, message_text: str) -> tuple[ChatSegment, ...]:
         fragments = getattr(payload, "fragments", None)
 
         if not fragments:

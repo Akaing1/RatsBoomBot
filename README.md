@@ -124,7 +124,28 @@ Chatter level combines XP from permanent achievement unlocks and contributed bos
 
 ### Rat’s Recap
 
-Rat’s Recap will cover the 2027 calendar year. Once migration 90 is applied, the bot silently records daily totals for messages sent, loyalty points earned, and gambling wins and losses. Each row in `recap_daily` belongs to one viewer in one channel on one UTC day. Collection starts with new activity after migration.
+Rat’s Recap covers the 2027 UTC calendar year. Apply migrations through 98 before 2027-01-01 00:00 UTC for full coverage. Collection is silent and forward-only. Migration 90 records messages, earned loyalty points and Gamble outcomes. Migration 97 adds daily counters without copying lifetime totals into the current year.
+
+- Attendance uses two minutes per live presence payout, one visit per channel stream at first detection, and successful daily check-ins. Watch time is an estimate.
+- Gifts count points sent and received on successful transfers. Wager totals include Gamble and roulette, with wins, losses, profit, points lost after refunds, and the largest single profit. Gamble-only outcome counts remain separate.
+- Mini and main Boss Hunt stats include damaging attacks, credited damage including flag bonuses, biggest direct hit, bosses defeated with a contribution, and final hits. Defeats count on the day the boss reaches zero HP and resolves.
+- Global pet totals include summons, duplicates, new pets acquired and levels gained. Achievement counts use dated unlocks, counting distinct achievements per scope and tiers separately.
+
+The internal `storage.recap.yearly_recap` reader groups `recap_daily` rows by viewer and UTC year. Home community uses the most active days, then messages, then channel ID. Passive receipts, automatic rewards and global pet activity alone do not establish attendance. Multiple communities on the same date count once toward active days and streaks.
+
+Migration 98 silently collects additional stats so the final cards can be chosen later.
+
+| Source | What it captures |
+| --- | --- |
+| `recap_daily` | Wager volume, largest bet, all-ins, highest observed channel balance, transitions from positive to zero, critical hits, Boss Hunt reward points and pet XP actually applied |
+| `recap_counts` | Annual counts by UTC chat hour, registered command, recognized Twitch or 7TV emote, mentioned Twitch ID, gift recipient (points), duel opponent (wins and losses), boss type and damage placement, equipped pet (minutes) and highest balance after hitting zero |
+| `recap_wagers` | Uncapped winning and losing streaks across Gamble and roulette with record dates, both per channel and globally |
+| `recap_streams` and `recap_categories` | Observed streams and cached category names at payout intervals when available |
+| `passive_point_payouts` | Existing two-minute windows for watch hours and longest sessions. Retain these records for the recap year. |
+
+Global watch time counts overlapping intervals once. Each channel retains its own minutes, so category minutes summed across channels can exceed global time. An absent sample breaks a session. Global daily claims and distinct UTC check-in dates are separate. Passive attendance depends on the bot having chatter access and passive points enabled. Stream categories and 7TV emotes depend on loaded catalogs and live status updates.
+
+The recap stores interaction counts keyed by account IDs. It does not save message bodies, command arguments, or a separate per-message history. These records are internal. No public sharing is enabled.
 
 Viewers will first see their recap at the end of 2027. The planned stat card features their home community by active days and four personal highlights drawn from communities, attendance, chat, points and generosity, gambling, Boss Hunt, pets, and achievements.
 
@@ -320,7 +341,7 @@ League statistics are stored separately in `.data/league.db`. This database cont
 
 Migrations run automatically during startup. The authoritative ordered registry is [`storage/migrations/__init__.py`](storage/migrations/__init__.py). It includes the original engagement schema, Boss Hunt progression, achievements, YouTube chat, viewer sessions, quotes, global pets, and raid-browser settings.
 
-Migrations 81–85 add custom commands and counters, moderation observations, guided setup, and recent Stream Together partners. Migrations 86–90 add pet XP tracking, Loyalty Gain progression, the Gamble Luck cap, Mimic participation, and daily recap counters. Applied migration versions and names are recorded in `schema_migrations`.
+Migrations 81–85 add custom commands and counters, moderation observations, guided setup, and recent Stream Together partners. Migrations 86–90 add pet XP tracking, Loyalty Gain progression, the Gamble Luck cap, Mimic participation, and daily recap counters. Migrations 97–98 extend daily and yearly recap tracking. Applied migration versions and names are recorded in `schema_migrations`.
 
 Migrations are grouped into core, loyalty, achievements, Boss Hunts, and pets while retaining one global version sequence. See the [migration contributor guide](docs/migrations.md) for numbering, registration, upgrade tests, and recovery. Use a new migration for schema changes instead of rebuilding the production database.
 

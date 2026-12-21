@@ -3,6 +3,7 @@ from secrets import randbelow
 from typing import Any
 
 from pets.passives import GAMBLE_LOSS_REFUND, GAMBLE_ODDS, LOYALTY_GAIN, PASSIVES, RAID_DAMAGE, RAID_PROFIT, scaled_bps
+from storage import recap_events
 from storage.transactions import immediate_transaction
 
 LOYALTY_GAIN_PASSIVE = LOYALTY_GAIN
@@ -124,17 +125,23 @@ class PetService:
             return
 
         row = await connection.fetchone("""
-            SELECT owned.level, owned.xp, definitions.max_level
+            SELECT owned.pet_id, owned.level, owned.xp, definitions.max_level
             FROM user_pets AS owned JOIN pet_definitions AS definitions ON definitions.id = owned.pet_id
             WHERE owned.id = ?
         """, (loadout["user_pet_id"],))
         level, max_level = row["level"], row["max_level"]
+        await recap_events.count(connection, user_id, "", "pet_minutes", row["pet_id"], 2)
         if level >= max_level:
             return
         xp = row["xp"] + WATCH_XP
         while level < max_level and xp >= xp_to_next_level(level):
             xp -= xp_to_next_level(level)
             level += 1
+        earned = WATCH_XP - (xp if level == max_level else 0)
+        await connection.execute("""
+            INSERT INTO recap_daily(user_id,day,broadcaster_id,pet_xp) VALUES(?,date('now'),'',?)
+            ON CONFLICT DO UPDATE SET pet_xp = pet_xp + excluded.pet_xp
+        """, (user_id, earned))
         await connection.execute(
             "UPDATE user_pets SET level = ?, xp = ? WHERE id = ?",
             (level, 0 if level == max_level else xp, loadout["user_pet_id"]),
@@ -278,6 +285,13 @@ class PetService:
                     if equipped:
                         await connection.execute("INSERT INTO user_pet_loadouts (user_id, user_pet_id) VALUES (?, ?)", (user_id, owned["id"]))
                 await connection.execute("DELETE FROM pet_summon_tickets WHERE id = ?", (ticket["id"],))
+                await connection.execute("""
+                    INSERT INTO recap_daily (user_id, day, broadcaster_id, pet_summons, duplicate_summons)
+                    VALUES (?, date('now'), '', 1, ?)
+                    ON CONFLICT(user_id, day, broadcaster_id) DO UPDATE SET
+                        pet_summons = pet_summons + 1,
+                        duplicate_summons = duplicate_summons + excluded.duplicate_summons
+                """, (user_id, int(duplicate)))
                 result = SummonResult(pet_id, str(definition["display_name"]), rarity, duplicate, refund if duplicate else 0, source, equipped)
         return result
 
