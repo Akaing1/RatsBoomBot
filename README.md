@@ -297,6 +297,8 @@ In **For You → Custom Commands**, choose **Add command**, name it, and build a
 
 Administrators create and review drafts in **Admin → Patch notes**. Drafts are not public. Publishing makes an article public and can announce it through the configured Discord patch-note webhook. The combined pets-through-v16 draft is also available in [`docs/release_16_community_dashboard.md`](docs/release_16_community_dashboard.md).
 
+Set `DISCORD_PATCH_NOTES_WEBHOOK_URL` in the running web app environment and restart the service. A GitHub Actions secret alone does not configure the app. Verify `PUBLIC_BASE_URL` points to the public site. Publishing saves the article first. Discord receives the title, a shortened synopsis if needed, and a link. If delivery is unconfirmed, check the channel first, then use **Send to Discord** on the existing published note. Older announcements may have no delivery record. Editing a note does not send it again.
+
 ### Administrator Dashboard
 
 The administrator dashboard at `/admin` provides:
