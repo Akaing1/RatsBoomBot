@@ -127,6 +127,48 @@
             </details>
 
             <details class="panel public-command-group">
+                <summary class="public-command-group-summary">
+                    <span class="public-command-group-copy"><span class="eyebrow">Shared across channels</span><span class="public-command-group-title">Mythic weapons</span><span class="public-command-group-description">Five Blessed Unique weapons usable against every boss type.</span></span>
+                    <span class="public-command-chevron" aria-hidden="true">&#8964;</span>
+                </summary>
+                <div class="public-raid-section-content">
+                    <p>Check <code>!raid inventory</code> for your weapons. The {{ config.all_weapon_multiplier }}× universal bonus applies to the ATK shown below.</p>
+                    <div class="hunt-mythics">
+                        <article>
+                            <span>+{{ config.heavens_judgement_attack }} ATK</span>
+                            <h3>{{ config.weapon_names.heavens_judgement }}</h3>
+                            <strong>Slayer of the Mighty</strong>
+                            <p>Gain +50% damage while the boss has more than half its HP left.</p>
+                        </article>
+                        <article>
+                            <span>+{{ config.fools_dagger_attack }} ATK</span>
+                            <h3>{{ config.weapon_names.fools_dagger }}</h3>
+                            <strong>Gambler’s Fervor</strong>
+                            <p>Gain {{ (config.fools_dagger_critical_bonus * 100) | int }} percentage points of crit chance. Earn points equal to {{ (config.fools_dagger_points_min * 100) | int }}–{{ (config.fools_dagger_points_max * 100) | int }}% of your credited damage.</p>
+                        </article>
+                        <article>
+                            <span>+{{ config.obsidian_brutalizer_attack }} ATK</span>
+                            <h3>{{ config.weapon_names.obsidian_brutalizer }}</h3>
+                            <strong>Blunt Force</strong>
+                            <p>Gain +{{ config.obsidian_brutalizer_stack_damage }} ATK for each previous attack you made with this weapon in the same encounter.</p>
+                        </article>
+                        <article>
+                            <span>+{{ config.forgotten_daggers_attack }} ATK</span>
+                            <h3>{{ config.weapon_names.forgotten_daggers }}</h3>
+                            <strong>Corrosive Edge</strong>
+                            <p>Deal extra damage equal to {{ config.forgotten_daggers_max_hp_damage * 100 }}% of the boss’s maximum HP on every hit.</p>
+                        </article>
+                        <article>
+                            <span>+{{ config.branch_of_yggdrasil_attack }} ATK</span>
+                            <h3>{{ config.weapon_names.branch_of_yggdrasil }}</h3>
+                            <strong>Hymn of the Spirits</strong>
+                            <p>Gain +{{ config.branch_of_yggdrasil_chatter_damage }} ATK per live chatter, up to +{{ config.branch_of_yggdrasil_chatter_cap }}. Magic bosses double this bonus after the cap.</p>
+                        </article>
+                    </div>
+                    <p>These global weapons have {{ config.blessed_unique_durability }} durability and cost up to {{ "{:,}".format(config.blessed_unique_repair_cost) }} points to repair. They can drop from main bosses ({{ (config.blessed_unique_drop_chance * 100) | int }}%) or special events.</p>
+                </div>
+            </details>
+            <details class="panel public-command-group">
                 <summary class="public-command-group-summary"><span class="public-command-group-copy"><span class="eyebrow">Linear progression</span><span class="public-command-group-title">Weapon crafting</span><span class="public-command-group-description">Combine two copies of a tier to create the next one. Mythical drops remain separate.</span></span><span class="public-command-chevron" aria-hidden="true">&#8964;</span></summary>
                 <div class="public-raid-section-content public-crafting-guide">
                     <div class="public-crafting-recipes">
@@ -141,7 +183,6 @@
                     </div>
 
                     <div class="public-crafting-mythical"><strong>Mythical weapons</strong><span>{{ config.weapon_names.mythical_blade }}, {{ config.weapon_names.mythical_longbow }}, and {{ config.weapon_names.mythical_grimoire }} deal +{{ config.unique_weapon_attack }} damage and are raid drops only.</span></div>
-                    <div class="public-crafting-mythical"><strong>Blessed Unique weapons</strong><span>Main-boss-only 1% drops with [ALL] typing, 35 durability, and repairs costing up to {{ "{:,}".format(config.blessed_unique_repair_cost) }} points: Heaven's Judgement (+200; +50% damage above half HP), The Fool's Dagger (+80; +50 percentage-point crit chance and 10–50% damage as points), Obsidian Brutalizer (+150; gains +25 weapon damage after each attack for the encounter), Forgotten Daggers of the Faithless (+50; adds 0.25% boss max HP), and Branch of Yggdrasil (+100; +2 per live chatter capped at +200 and doubled against magic bosses).</span></div>
                     <div class="public-crafting-mythical"><strong>Participant drops</strong><span>Every participant has an independent 5% chance to find a random Basic weapon after a successful mini or main boss. This roll is separate from Mythical and Blessed Unique drops.</span></div>
                     <div class="public-crafting-mythical"><strong>Weapon selling</strong><span>Basic, Refined, Masterwork, and Overclocked weapons sell for 50% of their value regardless of durability. Spare copies start at full durability. Selling takes the lowest-durability copy first. If it was equipped, a remaining copy stays equipped. Mythical and Blessed Unique weapons cannot be sold, and an equipped last copy must be unequipped first.</span></div>
                     <p class="public-crafting-command">Use <code>!raid craft sword</code>, <code>!raid craft bow</code>, or <code>!raid craft tome</code>. Sell one copy with <code>!raid sell &lt;weapon&gt;</code>.</p>
@@ -200,8 +241,8 @@
                         <div class="public-raid-history-list">
                             {% for event in recent_events %}
                                 <article>
-                                    <div><span>{{ event.boss_tier | title }} {{ event.boss_type | title }} boss</span><h3>{{ event.boss_name }}</h3><p>{{ event.spawned_at[:10] }}</p></div>
-                                    <div><strong>{{ "{:,}".format(event.total_damage) }} damage</strong><span>{{ event.unique_attackers }} attackers</span></div>
+                                    <div><span>{% if event.boss_tier == 'mimic' %}Shared holiday boss{% else %}{{ event.boss_tier | title }} {{ event.boss_type | title }} boss{% endif %}</span><h3>{{ event.boss_name }}</h3><p>{{ event.spawned_at[:10] }}</p></div>
+                                    <div><strong>{{ "{:,}".format(event.total_damage) }} damage</strong><span>{{ event.unique_attackers }} attackers{% if event.boss_tier == 'mimic' %} across channels</span><span>Personal rewards · <code>!raid loot mimic</code>{% endif %}</span></div>
                                     <b class="channel-state {% if event.status in ('cleared', 'defeated') %}live{% endif %}">{{ event.status | title }}</b>
                                     {% if event.contributors %}
                                         <details class="public-raid-history-leaderboard">
