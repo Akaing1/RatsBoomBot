@@ -232,6 +232,7 @@ class StreamLogService:
         )
 
         self.active_sessions[broadcaster_id] = session
+        await self._update_vips(broadcaster_id, stream_id, ended=False)
 
         if resumed:
             self.write(
@@ -258,6 +259,15 @@ class StreamLogService:
 
         return session
 
+    async def _update_vips(self, channel, stream, *, ended):
+        redeems = getattr(getattr(self.bot, "services", None), "redeems", None)
+        leases = getattr(redeems, "temporary_vips", None)
+        if leases is not None:
+            try:
+                await leases.stream_changed(channel, stream, ended=ended)
+            except Exception:
+                LOGGER.exception("Failed to update temporary VIPs in %s", channel)
+
     async def end_session(self, broadcaster_id: str) -> None:
         broadcaster_id = str(broadcaster_id)
         session = self.active_sessions.get(broadcaster_id)
@@ -276,6 +286,7 @@ class StreamLogService:
 
         self.write(broadcaster_id, "SYSTEM", message)
         self.active_sessions.pop(broadcaster_id, None)
+        await self._update_vips(broadcaster_id, session.stream_id, ended=True)
         self.prune_all_channels()
 
         LOGGER.info(

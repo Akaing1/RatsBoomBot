@@ -60,19 +60,37 @@ class RaidBossCommands(commands.Component):
         await ctx.send(f"{event.boss_name} [{event.boss_tier.title()} Boss / {event.boss_type.title()}] — {event.current_hp:,}/{event.max_hp:,} HP ({percent:.1f}%). {duration} Use !raid attack once this stream!")
 
     @raid.command(name="loot")
-    async def loot(self, ctx: commands.Context) -> None:
+    async def loot(self, ctx: commands.Context, *, encounter: str | None = None) -> None:
         context = self.get_context(ctx)
 
         if context is None:
             return
 
-        loot = await self.bot.services.raid_bosses.get_latest_loot(context[0], str(ctx.chatter.id))
+        service = self.bot.services.raid_bosses
+        if encounter and encounter.strip().lower() == "mimic":
+            loot = await service.get_latest_loot(context[0], str(ctx.chatter.id), mimic_only=True)
+            if loot is None:
+                await ctx.reply("No completed Mistletoe Mimic encounter in this channel.")
+                return
+        else:
+            loot = await service.get_latest_loot(context[0], str(ctx.chatter.id))
 
         if loot is None:
             await ctx.reply("No completed raid rewards are available yet.")
             return
 
         total_points = int(loot["total_points"])
+        if "global_pet_tickets" in loot:
+            message = (
+                f"{loot['boss_name']} finale | Global rank #{loot['rank']} | "
+                f"{total_points:,} finale points here (milestones separate) | "
+                f"{loot['global_pet_tickets']} global pet tickets"
+            )
+            if loot["guaranteed_mythicals"]:
+                message += " | 1 guaranteed global Mythic. Check !raid inventory for your weapons."
+            await ctx.reply(message)
+            return
+
         items = tuple(loot["items"])
 
         if total_points == 0 and not items:
