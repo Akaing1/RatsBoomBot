@@ -13,8 +13,8 @@ from web.channel.settings_book import build_settings_sections
 from web.shared.common import templates
 
 
-def settings_context(section='general'):
-    profile = ChannelProfile(channel_name='example')
+def settings_context(section='general', opening_messages=''):
+    profile = ChannelProfile(channel_name='example', stream_start_messages=opening_messages)
     activate_profile('settings-test', profile)
     features = FeatureToggleService(None)
     groups = ProfileSettingsService(None).get_setting_groups('settings-test')
@@ -203,7 +203,7 @@ def test_related_response_switches_render_inside_their_message_cards():
         assert '<details class="settings-field-editor">' not in card
         assert '<div class="settings-field-body">' in card
         assert 'settings-finder-note' not in html
-        for name in ('daily', 'first', 'second', 'vip'):
+        for name in ('daily', 'first', 'second', 'vip', 'temporary_vip'):
             assert f'form="settings-toggle-feature-redeem_{name}"' in html
         assert 'settings-toggle-feature-redeems' not in html
     finally:
@@ -338,5 +338,17 @@ def test_ad_controls_are_in_stream_events_and_obs_exposes_one_url():
         assert '?view=chat' not in html
         assert '?view=commands' not in html
         assert 'ad-announcement-settings.js' in html
+    finally:
+        clear_profiles()
+
+
+def test_opening_messages_use_a_list_and_keep_existing_posts_in_order():
+    try:
+        context, _, _ = settings_context('events', 'Welcome!\nQ&A today')
+        html = templates.env.get_template('channel/settings.html').render(**context)
+        editor = html.split('data-opening-messages', 1)[1].split('</div>', 1)[0]
+        assert 'data-entry-limit="1502"' in editor
+        assert 'data-settings-list-value>Welcome!\nQ&A today</textarea>' in unescape(editor)
+        assert 'three messages, one per line' not in html
     finally:
         clear_profiles()

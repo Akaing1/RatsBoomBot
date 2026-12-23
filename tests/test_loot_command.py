@@ -160,3 +160,22 @@ async def test_sell_command_reports_item_value_and_new_balance() -> None:
 
     item_name = profile.raid_bosses.weapon_names.display("basic_sword")
     assert context.replies == [f"You sold {item_name} for 2,500 points. New balance: 7,500 points."]
+
+
+@pytest.mark.asyncio
+async def test_mimic_loot_reports_global_and_channel_rewards():
+    class MimicService:
+        async def get_latest_loot(self, broadcaster_id, user_id, *, mimic_only):
+            assert mimic_only
+            return dict(boss_name="Mistletoe Mimic", rank=12, total_points=100000,
+                        global_pet_tickets=2, guaranteed_mythicals=1)
+
+    features = SimpleNamespace(is_enabled=lambda broadcaster_id, feature: True)
+    bot = SimpleNamespace(services=SimpleNamespace(features=features, raid_bosses=MimicService()))
+    activate_profile("channel-1", ChannelProfile(channel_name="channel", features=FeatureDefaults(points=True, raid_bosses=True), raid_bosses=RaidBossConfig(enabled=True)))
+    command = RaidBossCommands(bot)
+    context = FakeContext()
+    await command.loot.callback(command, context, encounter="mimic")
+    assert "100,000 finale points here" in context.replies[0]
+    assert "2 global pet tickets" in context.replies[0]
+    assert "!raid inventory" in context.replies[0]

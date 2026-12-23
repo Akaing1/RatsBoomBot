@@ -1507,17 +1507,19 @@ async def test_obsidian_brutalizer_stacks_across_streams_for_one_encounter(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_forgotten_daggers_add_boss_max_hp_damage(tmp_path) -> None:
+@pytest.mark.parametrize(("roll", "expected"), [(1.0, 200), (0.0, 300)])
+async def test_forgotten_daggers_add_boss_max_hp_damage(tmp_path, monkeypatch, roll, expected) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
         service = RaidBossService(bot=None, db=database)
         await run_migrations(database)
         config = build_config(max_hp=10000)
         await service.spawn("channel-1", "ranged", config)
         await equip_blessed_weapon(service, database, "channel-1", "user-1", "alice", "forgotten_daggers", config)
+        monkeypatch.setattr("bot.services.engagement.raid_boss.random.random", lambda: roll)
 
         result = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
 
-        assert result.damage == 200
+        assert result.damage == expected
         assert result.weapon_passive_damage == 25
 
 
@@ -1898,3 +1900,38 @@ async def test_offline_event_expires_flag_and_keeps_earned_contributions(tmp_pat
             assert await connection.fetchone("SELECT 1 FROM raid_boss_flag_bearers") is None
         assert ("alice", 30) in await service.get_contributors("channel-1")
         assert await service.get_active_event("channel-1") is not None
+
+
+@pytest.mark.asyncio
+async def test_completed_mimic_history_and_personal_finale(tmp_path):
+    async with asqlite.create_pool(str(tmp_path / "shared.db")) as database:
+        await run_migrations(database)
+        service = RaidBossService(bot=None, db=database)
+        async with database.acquire() as conn:
+            await conn.execute("""
+                INSERT INTO raid_boss_events (
+                    broadcaster_id, boss_name, boss_type, boss_tier, max_hp, current_hp,
+                    reward_pool, final_hit_reward, status, spawned_at, stream_limit
+                ) VALUES ('holiday-2026','Mistletoe Mimic','magic','mimic',500000,0,0,0,'defeated','2026-12-07',0)
+            """)
+            for channel in ("a", "b"):
+                await conn.execute("INSERT INTO mimic_channels SELECT ?, id FROM raid_boss_events", (channel,))
+                await conn.execute("INSERT INTO mistletoe_2026_contributions VALUES (?, 'u', 250000)", (channel,))
+                await conn.execute("""
+                    INSERT INTO raid_boss_attacks (
+                        event_id,broadcaster_id,stream_id,user_id,username,damage,attack_number,
+                        potion_used,critical_hit,blessing_active,weapon_shattered,attacked_at
+                    ) SELECT id, ?, ?, 'u','alice',250000,1,0,0,0,0,'2026-12-08' FROM raid_boss_events
+                """, (channel, channel))
+        assert await service.get_recent_events("other") == []
+        assert await service.get_latest_loot("other", "u") is None
+        for channel in ("a", "b"):
+            event, = await service.get_recent_events(channel)
+            assert event["unique_attackers"] == 1
+            assert event["contributors"] == [("alice", 500000)]
+            loot = await service.get_latest_loot(channel, "u")
+            assert loot["total_points"] == 120000
+            assert loot["global_pet_tickets"] == 3
+            assert loot["guaranteed_mythicals"] == 1
+            assert loot == await service.get_latest_loot(channel, "u", mimic_only=True)
+            assert (await service.get_latest_loot(channel, "visitor"))["total_points"] == 0

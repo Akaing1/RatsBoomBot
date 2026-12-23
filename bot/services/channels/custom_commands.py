@@ -100,6 +100,9 @@ class CustomCommandService:
                 logging.getLogger(__name__).warning('Custom command %s in channel %s failed: %s', command['name'], channel, error)
                 return
             await self._deliver(ctx, channel, result['messages'])
+            stats = getattr(ctx.bot.services, "chatter_stats", None)
+            if stats is not None and "trigger" not in command:
+                await stats.record_command(ctx, command["name"])
         finally:
             self.delivering.discard(channel)
 

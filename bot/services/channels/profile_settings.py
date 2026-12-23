@@ -48,7 +48,7 @@ class ProtectedUser:
 
 PROFILE_SETTING_DEFINITIONS = (
     ProfileSettingDefinition("stream_start_messages", "Stream start messages", "Opening messages",
-        "The bot posts these in Twitch chat when you go live. Enter up to three messages, one per line. Pin the one you want in chat. Leave blank to turn off.",
+        "When you go live, the bot posts up to three messages in order in Twitch chat. Each message can be up to 500 characters. Leave all fields blank to turn off.",
         maximum_length=1502, rows=3),
     ProfileSettingDefinition("ad_announcement_message", "Ad announcements", "Ad message", "Sent before a scheduled ad break. Use {time} for the remaining time in minutes:seconds.", maximum_length=450),
     ProfileSettingDefinition("ad_warning_seconds", "Ad announcements", "Seconds before the ad", "Send the warning this many seconds before a scheduled ad. Timing is checked every 5 seconds.", value_type="integer", minimum=5, maximum=1800, rows=1),
@@ -69,6 +69,7 @@ PROFILE_SETTING_DEFINITIONS = (
     ProfileSettingDefinition("redeems.daily_title", "Redeems", "Daily redeem", "Exact Twitch reward title used for the daily claim.", maximum_length=100, rows=1),
     ProfileSettingDefinition("redeems.first_title", "Redeems", "First redeem", "Exact Twitch reward title used for first place.", maximum_length=100, rows=1),
     ProfileSettingDefinition("redeems.second_title", "Redeems", "Second redeem", "Exact Twitch reward title used for second place.", maximum_length=100, rows=1),
+    ProfileSettingDefinition("redeems.temporary_vip_title", "Redeems", "Temporary VIP redeem", "Exact Twitch reward title. Grants VIP immediately through the end of the next 10 streams. Use a different title from permanent VIP.", maximum_length=100, rows=1),
     ProfileSettingDefinition("redeems.vip_title", "Redeems", "VIP redeem", "Exact Twitch reward title that permanently grants VIP status.", maximum_length=100, rows=1),
     ProfileSettingDefinition("league.game_name", "League of Legends", "Riot game name", "Saved in the database. If blank or cleared after an account lookup failure, enter the current Riot game name and verify the tag and region.", maximum_length=100, rows=1),
     ProfileSettingDefinition("league.tag_line", "League of Legends", "Riot tag line", "The tag-line portion of your Riot ID.", maximum_length=20, rows=1),

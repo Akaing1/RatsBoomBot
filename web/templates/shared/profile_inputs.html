@@ -147,6 +147,12 @@
                                 <button class="button secondary" type="button" data-shoutout-user-add>Add user</button><p data-shoutout-user-status role="status"></p>
                             </div>
                             {% endif %}
+                        {% elif setting.definition.key == "stream_start_messages" %}
+                            <div class="settings-entry-editor" data-settings-list data-opening-messages
+                                 data-entry-label="Opening message" data-entry-placeholder="Write an opening message…"
+                                 data-entry-limit="{{ setting.definition.maximum_length }}">
+                                <textarea class="profile-setting-input" name="value" rows="3" maxlength="{{ setting.definition.maximum_length }}" aria-label="{{ setting.definition.label }}" data-settings-list-value>{{ setting.effective_value }}</textarea>
+                            </div>
                         {% elif settings_notebook | default(false) and setting.definition.value_type == "names" %}
                             <div class="settings-entry-editor" data-settings-list data-entry-label="{{ setting.definition.label }}" data-entry-placeholder="{{ (setting.default_value | string).splitlines()[0] if setting.default_value else 'Enter a name' }}" data-entry-limit="{{ setting.definition.maximum_length }}">
                                 <textarea class="profile-setting-input" name="value" rows="1" maxlength="{{ setting.definition.maximum_length }}" aria-label="{{ setting.definition.label }}" data-settings-list-value>{{ setting.override_value if setting.override_value is not none else '' }}</textarea>
@@ -178,7 +184,7 @@
         </div>
 
         {% if group_name == "Redeems" %}
-            <p class="settings-hint">Daily, First, and VIP are the recurring redeem types available for self-service customization. Please contact the developer to add or change other custom redeems for your channel.</p>
+            <p class="settings-hint">Daily, First, Second, VIP, and Temporary VIP are the recurring redeem types available for self-service customization. Please contact the developer to add or change other custom redeems for your channel.</p>
         {% endif %}
         {% if group_name == "Commands" and not settings_notebook | default(false) %}
             <div data-command-panel="protected"{% if command_tab | default('responses') != 'protected' %} hidden{% endif %}>
