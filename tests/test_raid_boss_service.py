@@ -1332,6 +1332,45 @@ async def test_flag_bearer_sacrifices_attack_and_receives_bonus_credit(tmp_path,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("buy_after_activation", [False, True])
+async def test_flag_bearer_blocks_second_wind_berserk_combo(tmp_path, buy_after_activation) -> None:
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(max_hp=5000, weapon_cost=100, flag_bearer_cost=100,
+                              second_wind_cost=100, berserk_cost=100)
+        await points.add_points("channel-1", "user-1", "alice", 1000)
+        await service.spawn("channel-1", "melee", config)
+        assert await service.buy("channel-1", "user-1", "alice", "sword", config) == "purchased"
+        await service.equip("channel-1", "user-1", "alice", "sword")
+        if not buy_after_activation:
+            assert await service.buy("channel-1", "user-1", "alice", {"second_wind": 1, "berserk": 1}, config, "stream-1") == "purchased"
+        assert await service.buy("channel-1", "user-1", "alice", "flag", config, "stream-1") == "purchased"
+        activated = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
+        assert activated.flag_bearer_activated and activated.damage == 0
+        if buy_after_activation:
+            assert await service.buy("channel-1", "user-1", "alice", {"second_wind": 1, "berserk": 1}, config, "stream-1") == "purchased"
+
+        result = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
+        assert result.error and "cannot grant another attack" in result.error
+        assert result.damage == 0
+        _, _, durability, consumables = await service.get_inventory("channel-1", "user-1")
+        assert consumables["second_wind"] == 1
+        assert consumables["berserk"] == 1
+        assert durability == config.weapon_durability
+        async with database.acquire() as connection:
+            attacks = await connection.fetchone("SELECT COUNT(*) AS count FROM raid_boss_attacks WHERE user_id = 'user-1'")
+        assert attacks["count"] == 1
+        assert (await service.get_active_event("channel-1")).current_hp == activated.current_hp
+
+        # The restriction is not a permanent ban on the player's saved buffs.
+        next_stream = await service.attack("channel-1", "stream-2", "user-1", "alice", config)
+        assert not next_stream.error and next_stream.damage > 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("weapon_durability", [None, 0, 1])
 async def test_flag_bearer_works_without_usable_weapon(tmp_path, weapon_durability) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
