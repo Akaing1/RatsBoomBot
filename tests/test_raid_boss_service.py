@@ -1686,6 +1686,74 @@ async def test_selling_removes_worn_copy_and_equips_full_spare(tmp_path) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("item_id", "alias", "inventory_key"), [
+    ("potion", "power potion", "power"),
+    ("second_wind", "second wind", "second_wind"),
+    ("berserk", "berserk", "berserk"),
+    ("lucky_dice", "dice", "lucky_dice"),
+    ("fools_card", "fool", "fools_card"),
+])
+async def test_sell_personal_consumable_from_chat(tmp_path, item_id, alias, inventory_key):
+    from twitchio.ext.commands.view import StringView
+    from bot.shared.commands.raid_boss import RaidBossCommands
+
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(potion_attacks=2, potion_cost=301, second_wind_cost=301,
+                              berserk_cost=301, lucky_dice_cost=301, fools_card_cost=301)
+        await points.add_points("c", "u", "alice", 301)
+        assert await service.buy("c", "u", "alice", item_id, config, "live") == "purchased"
+        assert await points.get_points("c", "u") == 0
+        if item_id == "berserk":
+            await service.spawn("c", "melee", config)
+            blocked = await service.attack("c", "live", "u", "alice", config)
+            assert blocked.error and "durability" in blocked.error
+
+        command = RaidBossCommands(SimpleNamespace(services=SimpleNamespace(raid_bosses=service)))
+        command.get_context = lambda ctx: ("c", config)
+
+        async def sell(text):
+            ctx = SimpleNamespace(chatter=SimpleNamespace(id="u", name="alice"), reply=AsyncMock(),
+                                  _view=StringView(text))
+            _, kwargs = await command.sell._parse_arguments(ctx)
+            await command.sell.callback(command, ctx, **kwargs)
+            ctx.reply.assert_awaited_once()
+            return ctx.reply.call_args.args[0]
+
+        assert "for 150 points" in await sell(alias)
+        assert await points.get_points("c", "u") == 150
+        assert (await service.get_inventory("c", "u"))[3][inventory_key] == 0
+        assert "not have enough unused charges" in await sell(alias)
+        for buff in ("blessing", "pact", "flag"):
+            assert "cannot be sold" in await sell(buff)
+        assert await points.get_points("c", "u") == 150
+
+        if item_id == "berserk":
+            normal = await service.attack("c", "live", "u", "alice", config)
+            assert not normal.error and normal.damage == 100 and normal.buff_used != "berserk"
+
+
+@pytest.mark.asyncio
+async def test_sell_potion_requires_full_purchase_of_unused_charges(tmp_path):
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(max_hp=5000, potion_attacks=2, potion_cost=300)
+        await points.add_points("c", "u", "alice", 1000)
+        await service.spawn("c", "melee", config)
+        assert await service.buy("c", "u", "alice", "potion", config, "live") == "purchased"
+        assert (await service.attack("c", "live", "u", "alice", config)).potion_used
+        assert await service.sell("c", "u", "alice", "potion", config) == "not_owned"
+        assert await points.get_points("c", "u") == 700
+        assert (await service.get_inventory("c", "u"))[3]["power"] == 1
+
+
+@pytest.mark.asyncio
 async def test_selling_waits_for_an_existing_database_writer(tmp_path) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
         points = PointsService(bot=None, db=database)
