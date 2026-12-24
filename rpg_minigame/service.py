@@ -84,6 +84,14 @@ BOSS_TYPES = frozenset({"melee", "ranged", "magic"})
 ALL_WEAPON_TYPE = "all"
 ITEM_ALIASES = {"sword": "basic_sword", "bow": "basic_bow", "tome": "apprentice_tome", "spellbook": "apprentice_tome", "refined_tome": "enchanted_tome", "refined_spellbook": "enchanted_tome", "masterwork_tome": "archmage_grimoire", "masterwork_spellbook": "archmage_grimoire", "power": "potion", "power_potion": "potion", "secondwind": "second_wind", "lucky": "lucky_dice", "dice": "lucky_dice", "fool": "fools_card", "fool_card": "fools_card", "the_fools_card": "fools_card", "ancient": "ancient_pact", "pact": "ancient_pact", "flag": "flag_bearer", "flag_bearer": "flag_bearer", "flag_bearers_will": "flag_bearer", "blessing_of_the_gods": "blessing", "heaven": "heavens_judgement", "heavens_judgement": "heavens_judgement", "heaven's_judgement": "heavens_judgement", "fools_dagger": "fools_dagger", "the_fool's_dagger": "fools_dagger", "brutalizer": "obsidian_brutalizer", "faithless": "forgotten_daggers", "forgotten_daggers_of_the_faithless": "forgotten_daggers", "yggdrasil": "branch_of_yggdrasil", "archmage's_grimoire": "archmage_grimoire", "archmage’s_grimoire": "archmage_grimoire"}
 ITEM_IGNORABLE_PATTERN = re.compile(r"[\u200B-\u200D\u2060\uFE00-\uFE0F\uFEFF\U000E0100-\U000E01EF]")
+CONSUMABLE_COLUMNS = {
+    "potion": "potion_attacks_remaining",
+    "second_wind": "second_wind_charges",
+    "berserk": "berserk_charges",
+    "lucky_dice": "lucky_dice_charges",
+    "fools_card": "fools_card_charges",
+}
+MAX_BUY_QUANTITY = 99
 BUFF_ITEMS = frozenset({"potion", "second_wind", "berserk", "lucky_dice", "fools_card", "blessing", "ancient_pact", "flag_bearer"})
 CRAFTING_RECIPES = {
     "refined_sword": "basic_sword", "refined_bow": "basic_bow", "enchanted_tome": "apprentice_tome",
@@ -1086,15 +1094,33 @@ class RaidBossService(LiveMimic):
             (count, max_durability, channel, user, weapon)
         )
 
-    async def buy(self, broadcaster_id: str, user_id: str, username: str, item_id: str, config: RaidBossConfig, stream_id: str | None = None) -> str | None:
-        item_id = self.normalize_item(item_id, config)
-        costs = {"potion": config.potion_cost, "second_wind": config.second_wind_cost, "berserk": config.berserk_cost, "lucky_dice": config.lucky_dice_cost, "fools_card": config.fools_card_cost, "blessing": config.blessing_cost, "ancient_pact": config.ancient_pact_cost, "flag_bearer": config.flag_bearer_cost}
-        cost = config.overclocked_weapon_cost if item_id in OVERCLOCKED_WEAPON_TYPES else costs.get(item_id, config.weapon_cost)
+    async def buy(
+        self, broadcaster_id: str, user_id: str, username: str, item_id: str | dict[str, int],
+        config: RaidBossConfig, stream_id: str | None = None,
+    ) -> str | None:
+        # A cart accepts only canonical personal consumables. Exclusive items
+        # still go through their individual stock and ownership checks.
+        if isinstance(item_id, dict):
+            cart = item_id.copy()
+            if not cart or not cart.keys() <= CONSUMABLE_COLUMNS.keys():
+                return None
+            if any(type(q) is not int or not 1 <= q <= MAX_BUY_QUANTITY for q in cart.values()):
+                return "invalid_quantity"
+            item_id = None  # No individual stock or weapon path for a cart.
+        else:
+            item_id = self.normalize_item(item_id, config)
+            cart = {item_id: 1} if item_id in CONSUMABLE_COLUMNS else {}
 
-        if item_id not in (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES, *costs):
+        costs = {key: getattr(config, f"{key}_cost") for key in BUFF_ITEMS}
+        if cart:
+            cost = sum(costs[key] * quantity for key, quantity in cart.items())
+        else:
+            cost = config.overclocked_weapon_cost if item_id in OVERCLOCKED_WEAPON_TYPES else costs.get(item_id, config.weapon_cost)
+
+        if not cart and item_id not in (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES, *costs):
             return None
 
-        if self.is_buff(item_id) and stream_id is None:
+        if (cart or self.is_buff(item_id)) and stream_id is None:
             return "stream_required"
 
         event = await self.get_active_event(broadcaster_id) if item_id in {"blessing", "ancient_pact", "flag_bearer"} else None
@@ -1103,7 +1129,7 @@ class RaidBossService(LiveMimic):
             return "active_raid_required"
 
         async with self.db.acquire() as connection, immediate_transaction(connection):
-            if stream_id is not None:
+            if stream_id is not None and not cart:
                 await connection.execute("DELETE FROM raid_boss_flag_bearers WHERE broadcaster_id = ? AND stream_id != ?", (str(broadcaster_id), str(stream_id)))
             if item_id in {"blessing", "ancient_pact"}:
                 existing = await connection.fetchone("SELECT blessing_user_id, blessing_username, ancient_pact_user_id, ancient_pact_username FROM raid_boss_stream_effects WHERE broadcaster_id = ? AND stream_id = ?", (str(broadcaster_id), str(stream_id)))
@@ -1151,13 +1177,14 @@ class RaidBossService(LiveMimic):
             )
             await self._ensure_player(connection, broadcaster_id, user_id, username)
 
-            if item_id in {"potion", "second_wind", "berserk", "lucky_dice", "fools_card"}:
-                column = {"potion": "potion_attacks_remaining", "second_wind": "second_wind_charges", "berserk": "berserk_charges", "lucky_dice": "lucky_dice_charges", "fools_card": "fools_card_charges"}[item_id]
-                amount = config.potion_attacks if item_id == "potion" else 1
-                await connection.execute(
-                    f"UPDATE raid_boss_players SET {column} = {column} + ? WHERE broadcaster_id = ? AND user_id = ?",
-                    (amount, str(broadcaster_id), str(user_id))
-                )
+            if cart:
+                for key, quantity in cart.items():
+                    column = CONSUMABLE_COLUMNS[key]
+                    amount = config.potion_attacks * quantity if key == "potion" else quantity
+                    await connection.execute(
+                        f"UPDATE raid_boss_players SET {column} = {column} + ? WHERE broadcaster_id = ? AND user_id = ?",
+                        (amount, str(broadcaster_id), str(user_id))
+                    )
             elif item_id == "flag_bearer":
                 inserted = await connection.fetchone("INSERT INTO raid_boss_flag_bearers (event_id, broadcaster_id, user_id, username, purchased_at, stream_id) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING RETURNING username", (event.id, str(broadcaster_id), str(user_id), username, datetime.now(UTC).isoformat(), str(stream_id)))
 
@@ -1198,9 +1225,9 @@ class RaidBossService(LiveMimic):
             category = "weapons" if item_id in (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES) else "buffs" if item_id in {"blessing", "ancient_pact", "flag_bearer"} else "consumables"
             await connection.execute("""
                 INSERT INTO raid_purchase_totals (user_id, broadcaster_id, category, purchases)
-                VALUES (?, ?, ?, 1)
-                ON CONFLICT(user_id, broadcaster_id, category) DO UPDATE SET purchases = purchases + 1
-            """, (str(user_id), str(broadcaster_id), category))
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, broadcaster_id, category) DO UPDATE SET purchases = purchases + excluded.purchases
+            """, (str(user_id), str(broadcaster_id), category, sum(cart.values()) if cart else 1))
 
         return "purchased"
 
@@ -1287,7 +1314,7 @@ class RaidBossService(LiveMimic):
                 if normalized == configured:
                     return candidate
 
-        return canonical
+        return "fools_card" if normalized in {"fool_s_card", "the_fool_s_card"} else canonical
 
     async def equip(self, broadcaster_id: str, user_id: str, username: str, weapon: str) -> bool:
         weapon = self.normalize_item(weapon)
