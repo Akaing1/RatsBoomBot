@@ -2,6 +2,7 @@ from time import perf_counter
 
 from twitchio.ext import commands
 
+from bot.command_resolution import resolve_chat
 from bot.command_timing import log_command_timing
 from bot.profiles import get_active_profile
 
@@ -15,6 +16,11 @@ class ChannelContext(commands.Context):
         profile = get_active_profile(str(self.broadcaster.id))
         if profile is not None and self.invoked_with.casefold() == profile.points.command_alias:
             self._command = self.bot.get_command("points")
+
+    async def prepare(self) -> None:
+        await super().prepare()
+        if self.prefix and self.invoked_with:
+            resolve_chat(self)
 
     async def _send_with_timing(self, content: str, *, me: bool, reply: bool):
         started = perf_counter()

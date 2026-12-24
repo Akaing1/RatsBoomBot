@@ -287,6 +287,12 @@ The For You sidebar workspace contains **Notes, Quotes, Clips, and Custom Comman
 
 The Overview's personal reminder timer uses Minutes : Seconds, survives refreshes, and supports reminders from one second to seven days. Keep the dashboard open for the completion popup; overdue timers appear when you return. These reminders do not post chat messages and are separate from automated chat timers in Settings.
 
+#### Command typos
+
+Chat accepts one missing, extra, substituted or transposed adjacent character per command word when only one registered command matches. For example, `!raidf buyt berserk` runs `!raid buy berserk` at the normal price. The bot never corrects items, quantities, targets or message text. Use `!raid help` if a raid command is unclear.
+
+Correction covers raid, socials, help, stats, choice, 8ball, dailies, lucky, smart, height, stinky, lurk and queue, including their registered aliases. Within raid it covers attack, buy, help, shop, inventory, loot and leaderboard. Social link subcommands also support correction. Exact names always win. Custom commands, currency aliases, moderation, transfers, gambling and other unlisted routes require exact spelling. Only alphanumeric tokens of 2–64 characters are considered for correction.
+
 #### Custom commands and counters
 
 In **For You → Custom Commands**, choose **Add command**, name it, and build a response on the block canvas. Commands start disabled with a zero-second cooldown. Use **Run test** to preview a flow before enabling it. Blocks can send messages, branch on arguments or roles, pick a random reply, roll a named random number, and update a channel counter. For example, increment `deaths` and send `Deaths: {counter.deaths}`. Open **Counters** in the editor to see which commands use each saved value, edit it, or reset it between streams. See the [editor guide](docs/custom_commands.md).
