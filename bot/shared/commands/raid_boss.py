@@ -389,7 +389,7 @@ class RaidBossCommands(commands.Component):
             elif item_id == "ancient_pact":
                 await self.bot.services.raid_bosses.send_announcement(broadcaster_id, f"@{chatter.name} activated {config.item_names.ancient_pact}! Everyone's base attack ceiling increases by {config.ancient_pact_ceiling_bonus:,} for the rest of this stream.", "purple")
             elif item_id == "flag_bearer":
-                await ctx.reply(f"{config.item_names.flag_bearer} acquired! Your next raid attack will be sacrificed to empower the next {config.flag_bearer_charges} eligible attacks from other players. Unused charges expire when this stream ends.")
+                await ctx.reply(f"{config.item_names.flag_bearer} acquired! Your next raid attack will be sacrificed to empower the next {config.flag_bearer_charges} eligible attacks from other players. You cannot use {config.item_names.second_wind} to attack this boss again after raising the flag this stream. Unused charges expire when this stream ends.")
 
     @raid.command(name="craft")
     async def craft(self, ctx: commands.Context, *, item: str | None = None) -> None:
