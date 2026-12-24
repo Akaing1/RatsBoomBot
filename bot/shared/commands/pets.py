@@ -67,11 +67,16 @@ class PetsCommands(commands.Component):
             await ctx.reply("Use !pets summon or !pets summon ticket.")
             return
         try:
-            result = await self.bot.services.pets.summon(str(ctx.chatter.id), str(ctx.chatter.name))
+            result = await self.bot.services.pets.summon(
+                str(ctx.chatter.id), str(ctx.chatter.name), broadcaster_id=get_context_broadcaster_id(ctx)
+            )
         except ValueError as error:
             await ctx.reply(self.currency_text(str(error), get_context_broadcaster_id(ctx)))
             return
-        status = f"Duplicate! {result.refund:,} {self.currency_name(result.refund_channel)} has been gifted as compensation." if result.duplicate else ("Equipped!" if result.equipped else f"Added to your collection. Equip with !pets equip {result.display_name}.")
+        if result.duplicate:
+            status = f"Duplicate! Refunded {result.refund:,} {self.currency_name(result.refund_channel)} in this channel."
+        else:
+            status = "Equipped!" if result.equipped else f"Added to your collection. Equip with !pets equip {result.display_name}."
         await ctx.reply(f"Summoned {result.display_name} ({rarity_label(result.rarity)}). {status}")
 
     @pets.command(name="equip")
