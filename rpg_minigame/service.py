@@ -1356,6 +1356,32 @@ class RaidBossService(LiveMimic):
     async def sell(self, broadcaster_id: str, user_id: str, username: str, weapon: str, config: RaidBossConfig) -> str:
         weapon = self.normalize_item(weapon, config)
 
+        if weapon in CONSUMABLE_COLUMNS:
+            # One sale returns half of one current shop purchase. A potion
+            # purchase grants multiple attack charges, so require the full bundle.
+            column = CONSUMABLE_COLUMNS[weapon]
+            charges = config.potion_attacks if weapon == "potion" else 1
+            sale_value = getattr(config, f"{weapon}_cost") // 2
+            if charges <= 0:
+                return "invalid"
+            # Serialize with attacks, which read charges before applying effects.
+            async with self._shared_inventory_lock, self.db.acquire() as connection, immediate_transaction(connection):
+                owned = await connection.fetchone(
+                    f"UPDATE raid_boss_players SET {column} = {column} - ? WHERE broadcaster_id = ? AND user_id = ? AND {column} >= ? RETURNING {column}",
+                    (charges, str(broadcaster_id), str(user_id), charges)
+                )
+                if owned is None:
+                    return "not_owned"
+                await self._add_points(connection, broadcaster_id, user_id, username, sale_value)
+                balance = await connection.fetchone(
+                    "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
+                    (str(broadcaster_id), str(user_id))
+                )
+            return f"sold:{weapon}:{sale_value}:{int(balance['points']) if balance else 0}"
+
+        if weapon in BUFF_ITEMS:
+            return "unsellable"
+
         if weapon not in WEAPON_TYPES:
             return "invalid"
 
