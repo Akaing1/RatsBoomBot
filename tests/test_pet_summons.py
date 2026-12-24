@@ -38,20 +38,20 @@ async def test_summon_boundaries_fixed_passives_and_duplicate_refund(tmp_path, m
         pets = PetService(database)
         assert await pets.buy_ticket('source', 'viewer') == 50_000
         assert await pets.ticket_count('viewer') == 1
-        result = await pets.summon('viewer', 'viewer')
+        result = await pets.summon('viewer', 'viewer', broadcaster_id='source')
         assert (result.pet_id, result.rarity, result.duplicate, result.equipped) == (pet_id, rarity, False, True)
         pet = await pets.get_equipped_pet('viewer')
         assert pet.passive_type == passive
         assert (pet.level, pet.xp) == (1, 0)
         await pets.buy_ticket('source', 'viewer')
-        duplicate = await pets.summon('viewer', 'viewer')
+        duplicate = await pets.summon('viewer', 'viewer', broadcaster_id='source')
         assert duplicate.duplicate and duplicate.refund == refund
         assert duplicate.refund_channel == 'source'
         assert await balance(database) == refund
         assert await pets.ticket_count('viewer') == 0
         assert len(await pets.get_collection('viewer')) == 1
         with pytest.raises(ValueError, match='no summon tickets'):
-            await pets.summon('viewer', 'viewer')
+            await pets.summon('viewer', 'viewer', broadcaster_id='source')
         assert await balance(database) == refund
         async with database.acquire() as c:
             await c.execute("UPDATE user_pets SET level = 4 WHERE user_id = 'viewer'")
@@ -86,7 +86,7 @@ async def test_global_collection_equip_and_concurrent_summons(tmp_path, monkeypa
         pets = PetService(database)
         bat = await pets.grant_bat('viewer')
         await pets.buy_ticket('source', 'viewer')
-        results = await asyncio.gather(pets.summon('viewer', 'viewer'), pets.summon('viewer', 'viewer'), return_exceptions=True)
+        results = await asyncio.gather(pets.summon('viewer', 'viewer', broadcaster_id='source'), pets.summon('viewer', 'viewer', broadcaster_id='source'), return_exceptions=True)
         assert sum(isinstance(result, ValueError) for result in results) == 1
         assert (await pets.get_equipped_pet('viewer')).user_pet_id == bat.user_pet_id
         assert len(await pets.get_collection('viewer')) == 2
@@ -108,7 +108,7 @@ async def test_failed_summon_rolls_back_ticket_and_pet(tmp_path, monkeypatch):
             raise RuntimeError('roll failed')
         monkeypatch.setattr('pets.service.randbelow', fail)
         with pytest.raises(RuntimeError, match='roll failed'):
-            await pets.summon('viewer', 'viewer')
+            await pets.summon('viewer', 'viewer', broadcaster_id='source')
         assert await pets.ticket_count('viewer') == 1
         assert await pets.get_collection('viewer') == []
         assert await balance(database) == 50_000
@@ -195,7 +195,7 @@ async def test_rarity_roll_boundaries_before_pet_selection(tmp_path, monkeypatch
         rates = await pets.get_summon_rates()
         assert [tier['effective_percent'] for tier in rates] == [70, 20, 10]
         await pets.buy_ticket('source', 'viewer')
-        assert (await pets.summon('viewer', 'viewer')).pet_id == expected
+        assert (await pets.summon('viewer', 'viewer', broadcaster_id='source')).pet_id == expected
         assert draws == [100, 1]
 
 
@@ -224,12 +224,50 @@ async def test_partial_pool_normalizes_and_empty_catalog_keeps_ticket(tmp_path, 
         pets = PetService(database)
         assert [tier['effective_percent'] for tier in await pets.get_summon_rates()] == [87.5, 0, 12.5]
         await pets.buy_ticket('source', 'viewer')
-        assert (await pets.summon('viewer', 'viewer')).pet_id == 'sleepy_fox'
+        assert (await pets.summon('viewer', 'viewer', broadcaster_id='source')).pet_id == 'sleepy_fox'
         await pets.buy_ticket('source', 'viewer')
         # Unsupported tiers cannot be summoned even if catalog rows exist.
         async with database.acquire() as connection:
             await connection.execute("UPDATE pet_definitions SET rarity = 'unavailable'")
             await connection.commit()
         with pytest.raises(ValueError, match='No pets are available'):
-            await pets.summon('viewer', 'viewer')
+            await pets.summon('viewer', 'viewer', broadcaster_id='source')
         assert await pets.ticket_count('viewer') == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel, currency", [("source", "Stale Bread"), ("other", "Petals")])
+async def test_duplicate_chat_names_credited_channel(tmp_path, monkeypatch, channel, currency):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from bot.shared.commands.pets import PetsCommands
+
+    profiles = {
+        "source": SimpleNamespace(channel_name="BreadShop", points=SimpleNamespace(display_name="Stale Bread")),
+        "other": SimpleNamespace(channel_name="Garden", points=SimpleNamespace(display_name="Petals")),
+    }
+    monkeypatch.setattr("bot.shared.commands.pets.get_active_profile", profiles.get)
+    monkeypatch.setattr("pets.service.randbelow", lambda _: 0)
+    async with asqlite.create_pool(str(tmp_path / "refund.db")) as db:
+        await run_migrations(db)
+        await fund(db)
+        pets = PetService(db)
+        await pets.buy_ticket("source", "viewer")
+        await pets.summon("viewer", "viewer", broadcaster_id="source")
+        await pets.buy_ticket("source", "viewer")
+        async with db.acquire() as connection:
+            await connection.execute("INSERT INTO pet_summon_tickets (user_id, broadcaster_id) VALUES ('viewer', 'later')")
+            await connection.commit()
+        command = PetsCommands(SimpleNamespace(services=SimpleNamespace(pets=pets)))
+        command.enabled = lambda ctx: True
+        ctx = SimpleNamespace(broadcaster=SimpleNamespace(id=channel),
+                              chatter=SimpleNamespace(id="viewer", name="viewer"), reply=AsyncMock())
+        await command.summon.callback(command, ctx)
+        ctx.reply.assert_awaited_once()
+        assert f"12,500 {currency} in this channel" in ctx.reply.call_args.args[0]
+        assert await balance(db) == (12500 if channel == "source" else 0)
+        async with db.acquire() as connection:
+            row = await connection.fetchone("SELECT points FROM viewers WHERE broadcaster_id=? AND user_id='viewer'", (channel,))
+            assert row["points"] == 12500
+            tickets = await connection.fetchall("SELECT broadcaster_id FROM pet_summon_tickets WHERE user_id='viewer'")
+            assert [row["broadcaster_id"] for row in tickets] == ["later"]

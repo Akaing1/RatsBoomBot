@@ -239,12 +239,14 @@ class PetService:
                 balance = int(row["points"]) - TICKET_PRICE
         return balance
 
-    async def summon(self, user_id: str, username: str) -> SummonResult:
+    async def summon(self, user_id: str, username: str, *, broadcaster_id: str) -> SummonResult:
+        if not broadcaster_id:
+            raise ValueError("Summon a pet in a channel.")
         user_id = str(user_id)
         async with self.db.acquire() as connection:
             async with immediate_transaction(connection):
                 ticket = await connection.fetchone(
-                    "SELECT id, broadcaster_id FROM pet_summon_tickets WHERE user_id = ? ORDER BY id LIMIT 1",
+                    "SELECT id FROM pet_summon_tickets WHERE user_id = ? ORDER BY id LIMIT 1",
                     (user_id,),
                 )
                 if ticket is None:
@@ -265,14 +267,14 @@ class PetService:
                 owned = await connection.fetchone("SELECT id FROM user_pets WHERE user_id = ? AND pet_id = ?", (user_id, pet_id))
                 duplicate = owned is not None
                 equipped = False
-                source = str(ticket["broadcaster_id"])
+                destination = str(broadcaster_id)
                 if duplicate:
                     # Refund purchased points directly, without earned-point bonuses or XP.
                     await connection.execute(
                         """INSERT INTO viewers (broadcaster_id, user_id, username, points)
                            VALUES (?, ?, ?, ?) ON CONFLICT(broadcaster_id, user_id)
                            DO UPDATE SET points = viewers.points + excluded.points""",
-                        (source, user_id, username, refund),
+                        (destination, user_id, username, refund),
                     )
                 else:
                     await connection.execute(
@@ -292,7 +294,7 @@ class PetService:
                         pet_summons = pet_summons + 1,
                         duplicate_summons = duplicate_summons + excluded.duplicate_summons
                 """, (user_id, int(duplicate)))
-                result = SummonResult(pet_id, str(definition["display_name"]), rarity, duplicate, refund if duplicate else 0, source, equipped)
+                result = SummonResult(pet_id, str(definition["display_name"]), rarity, duplicate, refund if duplicate else 0, destination, equipped)
         return result
 
     async def equip(self, user_id: str, name: str) -> EquippedPet:

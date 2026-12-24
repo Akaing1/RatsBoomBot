@@ -151,7 +151,7 @@ Viewers will first see their recap at the end of 2027. The planned stat card fea
 
 ### Pets
 
-The `pets/` package owns global pet collections, summon tickets, equipment, and passive bonuses. One pet is equipped across all channels. `!pets buy ticket` costs 50,000 loyalty points in the current channel; `!pets summon` consumes a ticket, and `!pets equip <full pet name>` changes the equipped pet. Duplicate refunds return to the ticket's purchase channel.
+The `pets/` package owns global pet collections, summon tickets, equipment, and passive bonuses. One pet is equipped across all channels. `!pets buy ticket` costs 50,000 loyalty points in the current channel; `!pets summon` consumes a ticket, and `!pets equip <full pet name>` changes the equipped pet. Duplicate refunds return to the channel where the pet was summoned.
 
 The eight current Common pets each have a 12.5% summon chance. Their fixed passives cover Loyalty Gain, Gamble Luck, Boss Hunt Damage, and Boss Hunt Profit. The equipped pet earns 10 XP per two-minute live watch payout, once per viewer per interval across channels. Level 2 costs 100 XP and each later level costs 20 more than the last. Progress stays with the pet when switching equipment. Passives upgrade at levels 10, 20, 30, 40, and 50. Loyalty Gain rises from 10% to 15%, with fractional points carried forward in each channel. Gamble Luck adds 5 to 7.5 percentage points to win chance. Boss Hunt Damage and Profit rise from 10% to 20%. Use `!pets` or the profile’s Pets tab to check progress. See [`docs/pets.md`](docs/pets.md) for rates, passives, and the asset workflow.
 
@@ -286,6 +286,12 @@ Tabs retain form drafts and mark unsaved changes. Each form saves independently,
 The For You sidebar workspace contains **Notes, Quotes, Clips, and Custom Commands**. Notes can be created, titled, edited, reordered, and deleted; untitled notes receive sequential names. The Overview note editor shares this storage, and delegated moderator notes are available to the streamer. Quote management uses the same channel collection as `!quote`.
 
 The Overview's personal reminder timer uses Minutes : Seconds, survives refreshes, and supports reminders from one second to seven days. Keep the dashboard open for the completion popup; overdue timers appear when you return. These reminders do not post chat messages and are separate from automated chat timers in Settings.
+
+#### Command typos
+
+Chat accepts one missing, extra, substituted or transposed adjacent character per command word when only one registered command matches. For example, `!raidf buyt berserk` runs `!raid buy berserk` at the normal price. The bot never corrects items, quantities, targets or message text. Use `!raid help` if a raid command is unclear.
+
+Correction covers raid, socials, help, stats, choice, 8ball, dailies, lucky, smart, height, stinky, lurk and queue, including their registered aliases. Within raid it covers attack, buy, help, shop, inventory, loot and leaderboard. Social link subcommands also support correction. Exact names always win. Custom commands, currency aliases, moderation, transfers, gambling and other unlisted routes require exact spelling. Only alphanumeric tokens of 2–64 characters are considered for correction.
 
 #### Custom commands and counters
 

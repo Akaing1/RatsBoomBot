@@ -63,7 +63,7 @@ Sleepy Fox is Common. Administrator grants use the fixed mappings below by defau
 
 Summons first roll rarity with 70% Common / 20% Rare / 10% UR weights, excluding empty tiers and normalizing the remaining weights. They then choose uniformly within that rarity. All eight pets are Common, so currently Common is 100% and each pet has a 12.5% chance. The Pets tab has an expandable Rates popup anchored to the Rates control, showing the standard rarity rates and the available pets in each tier. The rat keeps its stable internal ID and sprite URL after being renamed Little Rat. Migration 58 aligns previously owned UAT pets with these fixed mappings without changing equipment, level, or XP.
 
-Duplicates return points to the ticket's original purchase channel, without loyalty bonuses or earned-point XP. Purchases and summons are atomic to prevent double spending. Existing pets are aligned with the selected mappings on migration.
+Duplicates return points to the channel where the pet was summoned, without loyalty bonuses or earned-point XP. Purchases and summons are atomic to prevent double spending. Existing pets are aligned with the selected mappings on migration.
 
 ### UAT check
 
@@ -71,7 +71,7 @@ Duplicates return points to the ticket's original purchase channel, without loya
 2. Run each purchase alias and confirm exactly 50,000 points is deducted per ticket.
 3. Run `!pets summon`, then `!pets`, and check the sprite and collection on the linked profile.
 4. Obtain a second pet and run `!pets equip Little Rat` (or its full name). Check that it is equipped in another channel too.
-5. Summon a duplicate and verify the refund against the table in the ticket's purchase channel, even if summoned elsewhere.
+5. Summon a duplicate and verify the refund against the table in the summon channel, even if the ticket was purchased elsewhere.
 6. Confirm an empty balance cannot buy and an empty ticket inventory cannot summon.
 
 ### Horned Wolf preview
