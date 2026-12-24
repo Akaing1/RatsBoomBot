@@ -1703,7 +1703,7 @@ async def test_sell_personal_consumable_from_chat(tmp_path, item_id, alias, inve
         await points.setup()
         await run_migrations(database)
         config = build_config(potion_attacks=2, potion_cost=301, second_wind_cost=301,
-                              berserk_cost=301, lucky_dice_cost=301, fools_card_cost=301)
+                              berserk_cost=301, lucky_dice_cost=301, fools_card_cost=301, critical_chance=0)
         await points.add_points("c", "u", "alice", 301)
         assert await service.buy("c", "u", "alice", item_id, config, "live") == "purchased"
         assert await points.get_points("c", "u") == 0
