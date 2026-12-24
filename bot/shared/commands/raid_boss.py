@@ -445,23 +445,28 @@ class RaidBossCommands(commands.Component):
             return
 
         if not weapon:
-            await ctx.reply("Use !raid sell <weapon> to sell one unequipped copy for half its value.")
+            await ctx.reply("Use !raid sell <weapon or consumable> to sell one item for half its value.")
             return
 
         chatter = ctx.chatter
         result = await self.bot.services.raid_bosses.sell(context[0], str(chatter.id), chatter.name, weapon, context[1])
 
         if result == "invalid":
-            await ctx.reply("That is not a recognized raid weapon.")
+            await ctx.reply("That is not a recognized raid weapon or consumable.")
         elif result == "unsellable":
-            await ctx.reply("Mythical and Blessed Unique weapons cannot be sold.")
+            await ctx.reply("Stream-wide buffs, Mythical and Blessed Unique weapons cannot be sold.")
         elif result == "not_owned":
-            await ctx.reply("You do not own that weapon.")
+            item_id = self.bot.services.raid_bosses.normalize_item(weapon, context[1])
+            if item_id in CONSUMABLE_COLUMNS:
+                await ctx.reply("You do not have enough unused charges to sell one of that consumable.")
+            else:
+                await ctx.reply("You do not own that weapon.")
         elif result == "equipped":
             await ctx.reply("That is your last copy and it is equipped. Unequip it before selling.")
         else:
             _, weapon_id, sale_value, balance = result.split(":", 3)
-            sold_item = context[1].weapon_names.display(weapon_id)
+            labels = context[1].item_names if weapon_id in CONSUMABLE_COLUMNS else context[1].weapon_names
+            sold_item = labels.display(weapon_id)
             await ctx.reply(f"You sold {sold_item} for {int(sale_value):,} points. New balance: {int(balance):,} points.")
 
     @raid.command(name="inventory")
