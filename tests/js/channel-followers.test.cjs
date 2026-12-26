@@ -232,14 +232,18 @@ test('partner checkmarks sit to the right of names and remain pinned across colu
         const badge = page.locator('.follower-name .follower-partner').first();
         await badge.waitFor();
         assert.equal(await badge.getAttribute('aria-label'), 'Twitch Partner');
-        const placement = await badge.evaluate(node => {
-            const range = document.createRange();
-            range.selectNodeContents(node.previousSibling);
-            const lines = [...range.getClientRects()];
-            const icon = node.getBoundingClientRect(), text = lines.at(-1);
-            return {wrapped: lines.length > 1, adjacent: icon.left >= text.right && icon.left - text.right < 8, sameLine: icon.top < text.bottom && icon.bottom > text.top};
-        });
-        assert.deepEqual(placement, {wrapped: true, adjacent: true, sameLine: true});
+        for (const width of [180, 145, 160, 175, 190, 205]) {
+            const placement = await badge.evaluate((node, width) => {
+                node.closest('.follower-name').style.maxWidth = width + 'px';
+                const range = document.createRange();
+                range.selectNodeContents(node.closest('.follower-person-text'));
+                range.setEndBefore(node);
+                const lines = [...range.getClientRects()];
+                const icon = node.getBoundingClientRect(), text = lines.at(-1);
+                return {wrapped: lines.some(line => line.bottom <= text.top), adjacent: icon.left >= text.right && icon.left - text.right < 8, sameLine: icon.top < text.bottom && icon.bottom > text.top};
+            }, width);
+            assert.deepEqual(placement, {wrapped: true, adjacent: true, sameLine: true}, 'Width ' + width);
+        }
         await page.locator('[data-followers-columns]').click();
         assert.equal(await badge.count(), 1);
         await page.evaluate(() => { window.rowUpdates = {'1': {is_partner: false}}; });

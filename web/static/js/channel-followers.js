@@ -178,12 +178,21 @@
     document.addEventListener('pointercancel', endColumnDrag);
     const rendered = new Map(), heights = new Map(), images = new Map(), imageQueue = new Set(), imageRetry = new Map(), partners = new Map();
     function partnerMarker(name, enabled) {
-        name.querySelector('.follower-partner')?.remove();
+        const text = name.querySelector('.follower-person-text');
+        const label = text.textContent;
+        if (text.querySelector('.follower-partner')) text.textContent = label;
         if (!enabled) return;
         const badge = document.createElement('span'); badge.className = 'follower-partner';
         badge.title = 'Twitch Partner'; badge.setAttribute('role', 'img'); badge.setAttribute('aria-label', 'Twitch Partner');
         badge.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 1 3 3 4-.2.2 4 3 3-3 3-.2 4-4-.2-3 3-3-3-4 .2-.2-4-3-3 3-3 .2-4 4 .2z"/><path d="m7.5 12 3 3 6-6" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-        name.querySelector('.follower-person-text').append(badge);
+        // Keep the final grapheme and badge together even when the login wraps.
+        const last = typeof Intl.Segmenter === 'function'
+            ? new Intl.Segmenter().segment(label).containing(label.length - 1)?.segment
+            : Array.from(label).at(-1);
+        const tail = document.createElement('span');
+        tail.className = 'follower-partner-tail';
+        tail.append(last || '', badge);
+        text.replaceChildren(label.slice(0, label.length - (last?.length || 0)), tail);
     }
     let rows = [], rowsSignature = '', renderDay = '', offsets = [0], page = 1, controller, timer, debounce, sequence = 0, frame = 0, windowDirty = true;
     let imageTimer, imageController, imageBusy = false, stopped = false;
