@@ -1332,6 +1332,45 @@ async def test_flag_bearer_sacrifices_attack_and_receives_bonus_credit(tmp_path,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("buy_after_activation", [False, True])
+async def test_flag_bearer_blocks_second_wind_berserk_combo(tmp_path, buy_after_activation) -> None:
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(max_hp=5000, weapon_cost=100, flag_bearer_cost=100,
+                              second_wind_cost=100, berserk_cost=100)
+        await points.add_points("channel-1", "user-1", "alice", 1000)
+        await service.spawn("channel-1", "melee", config)
+        assert await service.buy("channel-1", "user-1", "alice", "sword", config) == "purchased"
+        await service.equip("channel-1", "user-1", "alice", "sword")
+        if not buy_after_activation:
+            assert await service.buy("channel-1", "user-1", "alice", {"second_wind": 1, "berserk": 1}, config, "stream-1") == "purchased"
+        assert await service.buy("channel-1", "user-1", "alice", "flag", config, "stream-1") == "purchased"
+        activated = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
+        assert activated.flag_bearer_activated and activated.damage == 0
+        if buy_after_activation:
+            assert await service.buy("channel-1", "user-1", "alice", {"second_wind": 1, "berserk": 1}, config, "stream-1") == "purchased"
+
+        result = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
+        assert result.error and "cannot grant another attack" in result.error
+        assert result.damage == 0
+        _, _, durability, consumables = await service.get_inventory("channel-1", "user-1")
+        assert consumables["second_wind"] == 1
+        assert consumables["berserk"] == 1
+        assert durability == config.weapon_durability
+        async with database.acquire() as connection:
+            attacks = await connection.fetchone("SELECT COUNT(*) AS count FROM raid_boss_attacks WHERE user_id = 'user-1'")
+        assert attacks["count"] == 1
+        assert (await service.get_active_event("channel-1")).current_hp == activated.current_hp
+
+        # The restriction is not a permanent ban on the player's saved buffs.
+        next_stream = await service.attack("channel-1", "stream-2", "user-1", "alice", config)
+        assert not next_stream.error and next_stream.damage > 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("weapon_durability", [None, 0, 1])
 async def test_flag_bearer_works_without_usable_weapon(tmp_path, weapon_durability) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
@@ -1644,6 +1683,74 @@ async def test_selling_removes_worn_copy_and_equips_full_spare(tmp_path) -> None
         assert durability == config.weapon_durability
         assert equipped == "basic_sword"
         assert await points.get_points("channel-1", "user-1") == 2500
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("item_id", "alias", "inventory_key"), [
+    ("potion", "power potion", "power"),
+    ("second_wind", "second wind", "second_wind"),
+    ("berserk", "berserk", "berserk"),
+    ("lucky_dice", "dice", "lucky_dice"),
+    ("fools_card", "fool", "fools_card"),
+])
+async def test_sell_personal_consumable_from_chat(tmp_path, item_id, alias, inventory_key):
+    from twitchio.ext.commands.view import StringView
+    from bot.shared.commands.raid_boss import RaidBossCommands
+
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(potion_attacks=2, potion_cost=301, second_wind_cost=301,
+                              berserk_cost=301, lucky_dice_cost=301, fools_card_cost=301, critical_chance=0)
+        await points.add_points("c", "u", "alice", 301)
+        assert await service.buy("c", "u", "alice", item_id, config, "live") == "purchased"
+        assert await points.get_points("c", "u") == 0
+        if item_id == "berserk":
+            await service.spawn("c", "melee", config)
+            blocked = await service.attack("c", "live", "u", "alice", config)
+            assert blocked.error and "durability" in blocked.error
+
+        command = RaidBossCommands(SimpleNamespace(services=SimpleNamespace(raid_bosses=service)))
+        command.get_context = lambda ctx: ("c", config)
+
+        async def sell(text):
+            ctx = SimpleNamespace(chatter=SimpleNamespace(id="u", name="alice"), reply=AsyncMock(),
+                                  _view=StringView(text))
+            _, kwargs = await command.sell._parse_arguments(ctx)
+            await command.sell.callback(command, ctx, **kwargs)
+            ctx.reply.assert_awaited_once()
+            return ctx.reply.call_args.args[0]
+
+        assert "for 150 points" in await sell(alias)
+        assert await points.get_points("c", "u") == 150
+        assert (await service.get_inventory("c", "u"))[3][inventory_key] == 0
+        assert "not have enough unused charges" in await sell(alias)
+        for buff in ("blessing", "pact", "flag"):
+            assert "cannot be sold" in await sell(buff)
+        assert await points.get_points("c", "u") == 150
+
+        if item_id == "berserk":
+            normal = await service.attack("c", "live", "u", "alice", config)
+            assert not normal.error and normal.damage == 100 and normal.buff_used != "berserk"
+
+
+@pytest.mark.asyncio
+async def test_sell_potion_requires_full_purchase_of_unused_charges(tmp_path):
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(max_hp=5000, potion_attacks=2, potion_cost=300)
+        await points.add_points("c", "u", "alice", 1000)
+        await service.spawn("c", "melee", config)
+        assert await service.buy("c", "u", "alice", "potion", config, "live") == "purchased"
+        assert (await service.attack("c", "live", "u", "alice", config)).potion_used
+        assert await service.sell("c", "u", "alice", "potion", config) == "not_owned"
+        assert await points.get_points("c", "u") == 700
+        assert (await service.get_inventory("c", "u"))[3]["power"] == 1
 
 
 @pytest.mark.asyncio

@@ -725,7 +725,7 @@ class RaidBossService(LiveMimic):
 
         async with self.db.acquire() as connection:
             prior = await connection.fetchone(
-                "SELECT COUNT(*) AS attacks, COALESCE(SUM(CASE WHEN buff_used = 'berserk' THEN 1 ELSE 0 END), 0) AS berserks, COALESCE(SUM(overdrive_attempted), 0) AS overdrive_attempts, COALESCE(SUM(CASE WHEN overdrive_consumable = 'second_wind' THEN 1 ELSE 0 END), 0) AS overdrive_second_winds FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?",
+                "SELECT COUNT(*) AS attacks, COALESCE(SUM(CASE WHEN buff_used = 'berserk' THEN 1 ELSE 0 END), 0) AS berserks, COALESCE(SUM(CASE WHEN buff_used = 'flag_bearer' THEN 1 ELSE 0 END), 0) AS flag_sacrifices, COALESCE(SUM(overdrive_attempted), 0) AS overdrive_attempts, COALESCE(SUM(CASE WHEN overdrive_consumable = 'second_wind' THEN 1 ELSE 0 END), 0) AS overdrive_second_winds FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?",
                 (event.id, stream_id, user_id)
             )
             brutalizer = await connection.fetchone("SELECT COUNT(*) AS attacks FROM raid_boss_attacks WHERE event_id = ? AND user_id = ? AND weapon = 'obsidian_brutalizer'", (event.id, user_id))
@@ -743,6 +743,11 @@ class RaidBossService(LiveMimic):
                 flag_weapons = await connection.fetchall("SELECT item_id FROM raid_boss_inventory WHERE broadcaster_id IN (?, '') AND user_id = ? AND quantity > 0 AND durability > 0", (broadcaster_id, str(flag_bearer["user_id"])))
 
         attack_number = int(prior["attacks"]) + 1
+
+        # Raising the flag forfeits the attack allowance for this encounter and
+        # stream, even when an unused Second Wind or Overdrive charge remains.
+        if int(prior["flag_sacrifices"]) > 0:
+            return RaidAttackResult(0, event.current_hp, event.boss_name, weapon, False, False, error=f"You sacrificed your attack with {config.item_names.flag_bearer}. {config.item_names.second_wind} cannot grant another attack against this boss this stream.")
 
         if attack_number > 2 or (attack_number == 2 and second_wind_charges <= 0 and int(prior["overdrive_second_winds"]) <= 0):
             return RaidAttackResult(0, event.current_hp, event.boss_name, weapon, False, False, error="You already attacked during this stream.")
@@ -1350,6 +1355,32 @@ class RaidBossService(LiveMimic):
 
     async def sell(self, broadcaster_id: str, user_id: str, username: str, weapon: str, config: RaidBossConfig) -> str:
         weapon = self.normalize_item(weapon, config)
+
+        if weapon in CONSUMABLE_COLUMNS:
+            # One sale returns half of one current shop purchase. A potion
+            # purchase grants multiple attack charges, so require the full bundle.
+            column = CONSUMABLE_COLUMNS[weapon]
+            charges = config.potion_attacks if weapon == "potion" else 1
+            sale_value = getattr(config, f"{weapon}_cost") // 2
+            if charges <= 0:
+                return "invalid"
+            # Serialize with attacks, which read charges before applying effects.
+            async with self._shared_inventory_lock, self.db.acquire() as connection, immediate_transaction(connection):
+                owned = await connection.fetchone(
+                    f"UPDATE raid_boss_players SET {column} = {column} - ? WHERE broadcaster_id = ? AND user_id = ? AND {column} >= ? RETURNING {column}",
+                    (charges, str(broadcaster_id), str(user_id), charges)
+                )
+                if owned is None:
+                    return "not_owned"
+                await self._add_points(connection, broadcaster_id, user_id, username, sale_value)
+                balance = await connection.fetchone(
+                    "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
+                    (str(broadcaster_id), str(user_id))
+                )
+            return f"sold:{weapon}:{sale_value}:{int(balance['points']) if balance else 0}"
+
+        if weapon in BUFF_ITEMS:
+            return "unsellable"
 
         if weapon not in WEAPON_TYPES:
             return "invalid"
