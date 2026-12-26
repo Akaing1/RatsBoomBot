@@ -94,7 +94,9 @@ Run from the repository root with the virtual environment active:
 
 ```bash
 python -m pytest
-node --test tests/js/*.test.cjs
+CHAT_TEST_BROWSER_PATH=/usr/bin/chromium node --test --test-concurrency=2 tests/js/*.test.cjs
 ```
 
-Open changes against the active release branch (`release/15.0.0`) and verify the feature in UAT before the release is merged into `master`. See the [README deployment sections](../README.md#production-deployment) and [UAT setup guide](../deploy/linux/UAT.md).
+Install Playwright for Node and set `CHAT_TEST_BROWSER_PATH` to your Chromium executable. Use the local dummy environment above. Check the Node summary for zero skips, as browser tests skip when the executable or Playwright is missing.
+
+Open changes against the active release branch (currently `release/19.0.0`) and verify the feature in UAT before the release is merged into `master`. See the [README deployment sections](../README.md#production-deployment) and [UAT setup guide](../deploy/linux/UAT.md).

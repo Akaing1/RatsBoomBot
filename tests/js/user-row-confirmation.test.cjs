@@ -20,8 +20,11 @@ test('user-row removals require the sliding X and cancel on outside click or Esc
         });
         await page.addScriptTag({path: 'web/static/js/user-row-confirmation.js'});
         const remove = page.locator('#one [data-user-row-remove]');
-        await page.evaluate(() => document.querySelector('#one [data-user-row-remove]').click());
-        assert.ok(await page.locator('#one [data-user-row-confirm]').evaluate(button => button.getAnimations().length > 0), 'First opening has a slide animation');
+        const animating = await page.evaluate(() => {
+            document.querySelector('#one [data-user-row-remove]').click();
+            return document.querySelector('#one [data-user-row-confirm]').getAnimations().length > 0;
+        });
+        assert.ok(animating, 'First opening has a slide animation');
         assert.equal(await remove.textContent(), 'Remove');
         assert.deepEqual(await page.evaluate(() => submits), []);
         await page.locator('#outside').click();

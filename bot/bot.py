@@ -131,13 +131,7 @@ class TwitchBot(commands.AutoBot):
     async def add_token(self, token: str, refresh: str):
         LOGGER.debug("[OAuth] Adding OAuth token to Twitch client.")
 
-        try:
-            response = await super().add_token(token, refresh)
-        except Exception:
-            LOGGER.exception(
-                "[OAuth] Failed to add OAuth token to Twitch client."
-            )
-            raise
+        response = await super().add_token(token, refresh)
 
         LOGGER.info(
             "[OAuth] OAuth token accepted for user %s.",

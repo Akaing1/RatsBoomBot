@@ -16,7 +16,17 @@ WITCH_CAT_ID = "witch_cat"
 SUN_DOG_ID = "dog_of_the_sun"
 HONEY_HEN_ID = "honey_hen"
 TICKET_PRICE = 50_000
-SUMMON_PASSIVES = {BAT_ID: GAMBLE_ODDS, RAT_ID: LOYALTY_GAIN, FOX_ID: RAID_DAMAGE, WOLF_ID: RAID_DAMAGE, RAVEN_ID: RAID_PROFIT, WITCH_CAT_ID: GAMBLE_ODDS, SUN_DOG_ID: RAID_PROFIT, HONEY_HEN_ID: LOYALTY_GAIN}
+PET_CATALOG = {
+    "bat": (BAT_ID, GAMBLE_ODDS),
+    "rat": (RAT_ID, LOYALTY_GAIN),
+    "fox": (FOX_ID, RAID_DAMAGE),
+    "wolf": (WOLF_ID, RAID_DAMAGE),
+    "raven": (RAVEN_ID, RAID_PROFIT),
+    "cat": (WITCH_CAT_ID, GAMBLE_ODDS),
+    "dog": (SUN_DOG_ID, RAID_PROFIT),
+    "hen": (HONEY_HEN_ID, LOYALTY_GAIN),
+}
+SUMMON_PASSIVES = dict(PET_CATALOG.values())
 RARITY_WEIGHTS = (("common", 70), ("rare", 20), ("ultra_rare", 10))
 DUPLICATE_REFUNDS = {"common": 12_500, "rare": 25_000, "ultra_rare": 50_000}
 
@@ -340,58 +350,48 @@ class PetService:
         return (bet * await self.bonus_bps(user_id, GAMBLE_LOSS_REFUND, connection)) // 10_000
 
     async def grant_bat(self, user_id: str) -> EquippedPet:
-        return await self.grant_pet(user_id, BAT_ID, GAMBLE_ODDS)
+        return await self.grant_pet(user_id, BAT_ID, SUMMON_PASSIVES[BAT_ID])
 
-    async def grant_rat(self, user_id: str, passive_type: str = LOYALTY_GAIN) -> EquippedPet:
+    async def grant_rat(self, user_id: str, passive_type: str = SUMMON_PASSIVES[RAT_ID]) -> EquippedPet:
         return await self.grant_pet(user_id, RAT_ID, passive_type)
 
-    async def grant_fox(self, user_id: str, passive_type: str = RAID_DAMAGE) -> EquippedPet:
+    async def grant_fox(self, user_id: str, passive_type: str = SUMMON_PASSIVES[FOX_ID]) -> EquippedPet:
         return await self.grant_pet(user_id, FOX_ID, passive_type)
 
     async def grant_pet(self, user_id: str, pet_id: str, passive_type: str) -> EquippedPet:
-        if pet_id not in {BAT_ID, RAT_ID, FOX_ID, WOLF_ID, RAVEN_ID, WITCH_CAT_ID, SUN_DOG_ID, HONEY_HEN_ID} or passive_type not in PASSIVES:
+        if pet_id not in SUMMON_PASSIVES or passive_type not in PASSIVES:
             raise ValueError("Unknown pet or passive.")
 
         user_id = str(user_id)
 
-        async with self.db.acquire() as connection:
-            await connection.execute("BEGIN")
-
-            try:
-                await connection.execute(
-                    """
-                    INSERT OR IGNORE INTO user_pets (
-                        user_id, pet_id, level, xp, passive_type, passive_value_bps
-                    )
-                    VALUES (?, ?, 1, 0, ?, ?)
-                    """,
-                    (user_id, pet_id, passive_type, PASSIVES[passive_type].min_bps)
+        async with self.db.acquire() as connection, immediate_transaction(connection):
+            await connection.execute(
+                """
+                INSERT OR IGNORE INTO user_pets (
+                    user_id, pet_id, level, xp, passive_type, passive_value_bps
                 )
-                owned = await connection.fetchone(
-                    "SELECT id FROM user_pets WHERE user_id = ? AND pet_id = ?",
-                    (user_id, pet_id)
-                )
-                await connection.execute(
-                    """
-                    INSERT INTO user_pet_loadouts (user_id, user_pet_id)
-                    VALUES (?, ?)
-                    ON CONFLICT(user_id) DO UPDATE SET
-                        user_pet_id = excluded.user_pet_id,
-                        equipped_at = CURRENT_TIMESTAMP
-                    """,
-                    (user_id, int(owned["id"]))
-                )
-                await connection.commit()
-            except Exception:
-                await connection.rollback()
-                raise
-
-        pet = await self.get_equipped_pet(user_id)
-
-        if pet is None:
-            raise RuntimeError("The pet was granted but could not be loaded.")
-
-        return pet
+                VALUES (?, ?, 1, 0, ?, ?)
+                """,
+                (user_id, pet_id, passive_type, PASSIVES[passive_type].min_bps)
+            )
+            owned = await connection.fetchone(
+                "SELECT id FROM user_pets WHERE user_id = ? AND pet_id = ?",
+                (user_id, pet_id)
+            )
+            await connection.execute(
+                """
+                INSERT INTO user_pet_loadouts (user_id, user_pet_id)
+                VALUES (?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    user_pet_id = excluded.user_pet_id,
+                    equipped_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, int(owned["id"]))
+            )
+            pet = await self.get_equipped_pet(user_id, connection)
+            if pet is None:
+                raise RuntimeError("The granted pet could not be loaded.")
+            return pet
 
     @staticmethod
     def _from_row(row: Any) -> EquippedPet:

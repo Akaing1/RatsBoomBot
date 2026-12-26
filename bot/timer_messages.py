@@ -1,4 +1,5 @@
 import json
+from string import Formatter
 from dataclasses import dataclass
 
 
@@ -53,3 +54,18 @@ def format_timers(entries) -> str:
     if all(entry.kind == "message" and entry.enabled and entry.interval_minutes == 30 and entry.require_active_chat and entry.minimum_messages == 20 for entry in timers) and not any(entry.message.lstrip().startswith("[") for entry in timers):
         return "\n".join(entry.message for entry in timers)
     return json.dumps([[entry.message, entry.kind, entry.color, entry.enabled, entry.interval_minutes, entry.require_active_chat, entry.minimum_messages] for entry in timers], ensure_ascii=False)
+
+
+def render_timer(template: str, discord_url: str = "", youtube_url: str = "") -> str:
+    """Render only supported fields. Double braces represent literal text."""
+    values = {"discord_url": discord_url, "youtube_url": youtube_url}
+    parts = []
+    missing = False
+    for literal, field, spec, conversion in Formatter().parse(template):
+        parts.append(literal)
+        if field is not None:
+            if field not in values or spec or conversion:
+                raise ValueError("Use {discord_url}, {youtube_url}, or double braces for literal text.")
+            missing |= not values[field]
+            parts.append(values[field])
+    return "" if missing else "".join(parts).strip()

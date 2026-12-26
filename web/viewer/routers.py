@@ -272,15 +272,15 @@ async def viewer_gamble(request: Request, channel_name: str, amount: str = Form(
         pets = getattr(services, "pets", None)
         win_chance = await pets.gamble_win_chance(user_id, config.gamble_win_chance) if pets is not None else config.gamble_win_chance
         won = random.random() < win_chance
-        new_balance = await services.points.settle_wager(
+        settlement = await services.points.settle_wager(
             broadcaster_id, user_id, str(profile["identity"]["login"]), bet,
-            bet * 2 if won else 0, game="gamble", channel_name=str(profile["channel"]["login"]),
+            bet * 2 if won else 0, game="gamble", with_refund=True, channel_name=str(profile["channel"]["login"]),
         )
         request.session[GAMBLE_RESULT_KEY] = (
             {"channel_id": broadcaster_id, "message": "Your balance changed before the bet was placed. Please try again."}
-            if new_balance is None else {
-                "channel_id": broadcaster_id, "won": won, "bet": bet, "balance": new_balance,
-                "refund": await pets.gamble_loss_refund(user_id, bet) if not won and pets is not None else 0,
+            if settlement is None else {
+                "channel_id": broadcaster_id, "won": won, "bet": bet, "balance": settlement[0],
+                "refund": settlement[1],
             }
         )
 

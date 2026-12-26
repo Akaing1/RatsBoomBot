@@ -302,10 +302,11 @@ async def save_custom_command(request: Request, csrf_token: str = Form(...),
         ):
             raise HTTPException(status_code=400, detail='This name is already used by a built-in command. Choose another name.')
     try:
-        await change_command(db, channel, command, revision, delete=action == 'delete', original_name=original_name or None)
+        next_revision = await change_command(db, channel, command, revision, delete=action == 'delete',
+                                             original_name=original_name or None)
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     runtime = getattr(getattr(get_bot(), 'services', None), 'custom_commands', None)
     if runtime is not None:
         await runtime.reload(channel)
-    return JSONResponse({'revision': revision + 1}, headers={'Cache-Control': 'no-store'})
+    return JSONResponse({'revision': next_revision}, headers={'Cache-Control': 'no-store'})

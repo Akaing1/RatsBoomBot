@@ -8,7 +8,7 @@ const executablePath = process.env.CHAT_TEST_BROWSER_PATH || chromium?.executabl
 test('raid controls stay side by side with the countdown at the end', {skip: !chromium || !fs.existsSync(executablePath || '')}, async () => {
     const browser = await chromium.launch({executablePath, headless: true});
     try {
-        const template = fs.readFileSync('web/templates/channel/dashboard.html', 'utf8');
+        const template = fs.readFileSync('web/templates/channel/_combined_chat.html', 'utf8');
         const start = template.indexOf('<div class="dashboard-pending-raid"');
         const end = template.indexOf('<div class="dashboard-raid-progress"', start);
         const markup = (template.slice(start, end) + '</div>').replace(/\{%[\s\S]*?%\}/g, '');
