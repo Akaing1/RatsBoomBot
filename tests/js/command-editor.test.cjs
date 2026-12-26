@@ -29,16 +29,17 @@ test('command editor builds branches, preserves drafts, tests without saving and
         await page.getByRole('button',{name:'+ Add command',exact:true}).click();
         await page.getByLabel('Command name (without !)').fill('welcome');
         await page.getByLabel('Message',{exact:true}).fill('Hello {user}');
-        await page.getByRole('button',{name:'Refresh counters',exact:true}).click();
+        await page.getByRole('button',{name:'Manage Counters',exact:true}).click();
         await page.getByText('Saved values refreshed.',{exact:true}).waitFor();
         assert.equal(await page.locator('.cc-counter-value').textContent(),'9');
+        await page.getByRole('button',{name:'Close counter manager'}).click();
         assert.equal(await page.getByLabel('Command name (without !)').inputValue(),'welcome');
         assert.equal(await page.getByLabel('Message',{exact:true}).inputValue(),'Hello {user}');
 
         assert.equal(await page.getByRole('button',{name:'+ Repeat',exact:true}).count(),0);
         await page.getByRole('button',{name:'+ Counter',exact:true}).click();
         await page.getByLabel('Counter name',{exact:true}).fill('wins');
-        await page.getByLabel('Operation',{exact:true}).selectOption('set');
+        await page.getByRole('combobox',{name:'Operation',exact:true}).selectOption('set');
         await page.getByLabel('Value',{exact:true}).fill('4');
         const counterNode=page.getByRole('button',{name:'Counter 2',exact:true});
         await counterNode.click({button:'right'});
@@ -114,4 +115,51 @@ test('command editor builds branches, preserves drafts, tests without saving and
         assert.equal(definition.blocks[1].then[0].message,'Welcome {arg1}!');
         assert.deepEqual(errors,[]);
     } finally {await browser.close();}
+});
+
+test('counter saves distinguish blank from zero and preserve other drafts on success and failure',
+    {skip: !chromium || !fs.existsSync(executablePath || '')}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        const page = await browser.newPage();
+        const posts = [];
+        await page.route('http://editor.test/**', route => {
+            const request = route.request();
+            if (!request.url().includes('/api/')) return route.fulfill({contentType: 'text/html', body: '<html></html>'});
+            if (request.method() === 'GET') return route.fulfill({json: {items: [], counters: {goals: 20, wins: 9}}});
+            const {name, value} = Object.fromEntries(new URLSearchParams(request.postData()));
+            posts.push([name, value]);
+            if (posts.length === 1) return route.fulfill({status: 409, json: {detail: 'Save failed.'}});
+            return route.fulfill({json: {name, value: Number(value)}});
+        });
+        await page.goto('http://editor.test/channel/for-you');
+        await page.setContent(`<div data-workspace-page data-csrf="test">
+            <button data-workspace-tab="commands">Custom Commands</button>
+            ${fs.readFileSync('web/templates/channel/command_editor.html', 'utf8')}</div>`);
+        for (const path of ['web/static/js/command-canvas-model.js', 'web/static/js/command-editor.js']) {
+            await page.addScriptTag({path});
+        }
+        await page.locator('[data-workspace-tab]').click();
+        await page.getByRole('button', {name: 'Manage Counters'}).click();
+        await page.getByText('Saved values refreshed.').waitFor();
+        const goals = page.getByLabel('Value for goals');
+        const wins = page.getByLabel('Value for wins');
+        const saveWins = page.locator('.cc-counter-card').filter({has: wins}).getByText('Save', {exact: true});
+        await goals.fill('31');
+        await wins.fill('');
+        await saveWins.click();
+        await page.getByText('Enter a whole number', {exact: false}).waitFor();
+        assert.deepEqual(posts, []);
+        assert.equal(await goals.inputValue(), '31');
+        await wins.fill('0');
+        await saveWins.click();
+        await page.getByText('Save failed.').waitFor();
+        assert.equal(await goals.inputValue(), '31');
+        assert.equal(await wins.inputValue(), '0');
+        await saveWins.click();
+        await page.getByText('Saved wins.').waitFor();
+        assert.deepEqual(posts, [['wins', '0'], ['wins', '0']]);
+        assert.equal(await goals.inputValue(), '31');
+        assert.equal(await wins.inputValue(), '0');
+    } finally { await browser.close(); }
 });

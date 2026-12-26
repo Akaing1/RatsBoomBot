@@ -156,6 +156,8 @@ class ServiceContainer:
         while True:
             self.custom_commands.prune_expired()
             self.command_slowmode.prune_expired()
+            if getattr(self, "points", None) is not None:
+                self.points.prune_expired()
             await asyncio.sleep(60)
 
     async def _stop_command_cleanup(self):

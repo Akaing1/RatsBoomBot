@@ -183,8 +183,10 @@ test('opening follower stats expands and fades with reduced-motion support', {sk
         assert.equal(animation.frames[0].height, '0px');
         assert.equal(animation.frames[0].opacity, '0');
         await page.waitForFunction(() => document.querySelector('.follower-detail-content').getAnimations().length === 0);
-        await page.locator('.follower-expand').first().click();
-        const closing = await page.locator('.follower-detail-content').first().evaluate(node => node.getAnimations()[0].effect.getKeyframes().at(-1));
+        const closing = await page.evaluate(() => {
+            document.querySelector('.follower-expand').click();
+            return document.querySelector('.follower-detail-content').getAnimations()[0].effect.getKeyframes().at(-1);
+        });
         assert.equal(closing.height, '0px');
         assert.equal(closing.opacity, '0');
         await page.waitForFunction(() => document.querySelector('.follower-details').hidden);
@@ -687,10 +689,16 @@ test('details build on demand and horizontal slides do not rebuild rows', {skip}
         await page.locator('[data-followers-columns]').evaluate(button => button.click());
         await page.waitForFunction(() => !document.querySelector('[data-followers-columns]').disabled);
         assert.equal(await page.evaluate(() => rowMutations), 0);
-        await page.evaluate(() => { rowMutationObserver.disconnect(); document.querySelector('.followers-table-wrap').scrollLeft = 200; });
-        await page.locator('.follower-expand').first().click();
-        await page.waitForTimeout(100);
+        // Stay at the completed column snap point. A synthetic intermediate offset
+        // would start another snap independently of expanding the row.
+        const offset = await page.evaluate(() => {
+            rowMutationObserver.disconnect();
+            return document.querySelector('.followers-table-wrap').scrollLeft;
+        });
+        assert.ok(offset > 0);
+        await page.locator('.follower-expand').first().evaluate(button => button.click());
+        await page.waitForFunction(() => document.querySelector('.follower-detail-content')?.getAnimations().length === 0);
         assert.equal(await page.locator('.follower-detail-content').count(), 1);
-        assert.equal(await page.locator('.followers-table-wrap').evaluate(node => node.scrollLeft), 200, 'Expanding a row does not reset horizontal scrolling');
+        assert.equal(await page.locator('.followers-table-wrap').evaluate(node => node.scrollLeft), offset, 'Expanding a row does not reset horizontal scrolling');
     } finally { await browser.close(); }
 });

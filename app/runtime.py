@@ -6,6 +6,7 @@ import logging
 import sys
 from pathlib import Path
 from time import perf_counter
+from aiohttp import ClientError
 from aiohttp.web_runner import GracefulExit
 
 import asqlite
@@ -19,7 +20,7 @@ from app.runtime_logs import runtime_log_buffer
 from app.performance_log import record_performance
 from config.settings import settings
 from config.version import APP_NAME, APP_VERSION
-from storage.database import delete_token, setup_database
+from storage.database import setup_database
 from web.app import app as admin_app
 from web.state import clear_runtime, set_runtime
 
@@ -74,12 +75,31 @@ async def load_stored_tokens(bot: TwitchBot, database, tokens) -> tuple[str, ...
     invalid_user_ids = []
 
     for user_id, token, refresh_token in tokens:
-        try:
-            await bot.add_token(token, refresh_token)
-        except InvalidTokenException:
-            LOGGER.warning("[OAuth] Stored token for user %s is invalid and will be removed. Reauthorization is required.", user_id)
-            await delete_token(database, user_id)
-            invalid_user_ids.append(user_id)
+        for attempt in range(3):
+            try:
+                await bot.add_token(token, refresh_token)
+                break
+            except InvalidTokenException as error:
+                # TwitchIO also wraps outages and invalid application credentials.
+                message = (error.extra or {}).get("message", "")
+                if (error.invalid_type == "refresh" and error.status in (400, 401)
+                        and str(message).strip().casefold() == "invalid refresh token"):
+                    async with database.acquire() as connection:
+                        await connection.execute(
+                            "DELETE FROM tokens WHERE user_id = ? AND token = ? AND refresh = ?",
+                            (user_id, token, refresh_token),
+                        )
+                    LOGGER.warning("[OAuth] Refresh rejected for user %s. Reloading authorizations.", user_id)
+                    invalid_user_ids.append(user_id)
+                    break
+            except (ClientError, TimeoutError):
+                pass
+
+            # Leave the exception handler before raising. TwitchIO may include
+            # the raw token in its exception message and chained traceback.
+            if attempt == 2:
+                raise RuntimeError(f"Could not verify OAuth for user {user_id}. Stored authorization retained.")
+            await asyncio.sleep(2 ** attempt)
 
     return tuple(invalid_user_ids)
 
@@ -125,7 +145,7 @@ async def run_runtime() -> None:
                     invalid_user_ids = await load_stored_tokens(bot, database, tokens)
 
                     if invalid_user_ids:
-                        LOGGER.warning("[OAuth] Removed %d invalid stored token(s); rebuilding runtime state.", len(invalid_user_ids))
+                        LOGGER.warning("[OAuth] Detected %d rejected refresh token(s); rebuilding runtime state.", len(invalid_user_ids))
                         continue
 
                     LOGGER.info("[OAuth] Stored OAuth tokens loaded.")

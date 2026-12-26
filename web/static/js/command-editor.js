@@ -8,6 +8,7 @@
     const values={'user.name':'Caller → name','user.mention':'Caller → @mention','user.channel':'Caller → Twitch channel URL','arg.name':'Argument → username','arg.mention':'Argument → @mention','arg.channel':'Argument → Twitch channel URL','channel.name':'This channel → name','channel.url':'This channel → URL',args:'All arguments',arg1:'First argument',user:'Caller name (legacy)',channel:'Channel name (legacy)'};
     let items=[],selected=null,draft=null,active=null,insertion=null,dirty=false,busy=false,loaded=false,loading=false,expanded=false,zoom=1;
     let testUser='TestViewer',testArgs='',testRole='everyone',testResult=null,testBusy=false, generation=0;
+    const counterDrafts = new Map();
     let knownCounters={}, countersLoading=false, counterFeedback='', counterSaving=false, counterOpen=false, counterOpener=null;
     let scroll={left:0,top:0}, clipboard=null, menu=null, menuOrigin=null;
     function el(tag,text,cls) {const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
@@ -195,10 +196,10 @@
     async function saveCounter(name,value){
         if(counterSaving)return;
         if(!Number.isSafeInteger(value)||Math.abs(value)>1000000000000){counterFeedback='Enter a whole number between -1 trillion and 1 trillion.';renderCounters();return;}
-        counterSaving=true;
+        counterSaving=true;renderCounters();
         try{
             const result=await request({name,value:String(value)},endpoint+'/counters');
-            knownCounters[name]=result.value;counterFeedback='Saved '+name+'.';
+            counterDrafts.delete(name);knownCounters[name]=result.value;counterFeedback='Saved '+name+'.';
         }catch(error){counterFeedback=error.message;}
         finally{counterSaving=false;renderCounters();}
     }
@@ -223,8 +224,9 @@
                 details.append(heading,el('p',usage.has(name)?'Used by '+usage.get(name).join(', '):'Not used by saved commands','cc-hint'));
                 card.append(details);
                 const actions=el('div',undefined,'cc-counter-actions'),input=el('input');
-                input.type='number';input.step='1';input.min='-1000000000000';input.max='1000000000000';input.value=String(current);input.setAttribute('aria-label','Value for '+name);
-                const save=button('Save',()=>saveCounter(name,Number(input.value)));
+                input.type='number';input.step='1';input.min='-1000000000000';input.max='1000000000000';input.value=counterDrafts.get(name) ?? String(current);input.setAttribute('aria-label','Value for '+name);
+                input.addEventListener('input',()=>counterDrafts.set(name,input.value));
+                const save=button('Save',()=>saveCounter(name,input.valueAsNumber));
                 const reset=button('Reset',()=>{if(confirm('Reset counter '+name+' to 0?'))return saveCounter(name,0);});
                 input.disabled=counterSaving;save.disabled=counterSaving;reset.disabled=counterSaving;
                 actions.append(input,save,reset);card.append(actions);grid.append(card);

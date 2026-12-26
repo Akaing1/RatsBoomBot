@@ -2846,3 +2846,33 @@ async def test_youtube_watcher_recovers_after_http_failure(monkeypatch, caplog, 
     service._stream_live_chat.assert_awaited_once_with("channel-1", "new-chat")
     assert f"HTTP {code}" in caplog.text
 
+
+
+async def test_delete_before_publication_suppresses_subscribers_and_history(monkeypatch):
+    from bot.shared.events.moderation import ModerationEvents
+    service = LiveChatService(None, bot=SimpleNamespace(get_command=lambda _: object()))
+    listener = ModerationEvents(SimpleNamespace(services=SimpleNamespace(live_chat=service)))
+    queue = service.subscribe("channel-1")
+    payload = twitch_payload("!points", "early")
+    await listener.event_message_delete(SimpleNamespace(broadcaster=payload.broadcaster, message_id="early"))
+    service.publish_twitch(payload)
+    assert queue.empty()
+    for view in ("both", "chat", "commands"):
+        assert not service.history("channel-1", view)
+    payload.broadcaster.id = "channel-2"
+    service.publish_twitch(payload)
+    assert len(service.history("channel-2")) == 1
+
+
+async def test_recent_deletions_bound_and_expire(monkeypatch):
+    service = LiveChatService(None)
+    monkeypatch.setattr(service, "DELETE_LIMIT", 2)
+    clock = SimpleNamespace(monotonic=lambda: 100)
+    monkeypatch.setattr("bot.services.channels.live_chat.time", clock)
+    for key in ("1", "2", "1", "3"):
+        await service.remove_message("channel-1", f"twitch:{key}")
+    assert list(service.deleted_ids["channel-1"]) == ["twitch:1", "twitch:3"]
+    clock.monotonic = lambda: 100 + service.DELETE_TTL_SECONDS
+    service.publish_twitch(twitch_payload("Later", "1"))
+    assert not service.deleted_ids["channel-1"]
+    assert len(service.history("channel-1")) == 1

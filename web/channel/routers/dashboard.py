@@ -932,6 +932,44 @@ async def channel_raid_preview(request: Request, target_id: str = ""):
         return JSONResponse({"follower_count": None})
 
 
+def rank_raid_channels(channels, sort, favorite_id_set, category_mix):
+    channels = list(channels)
+    if sort == "for_you":
+        channels.sort(key=lambda item: (item["search_score"], item["relevance"], item["viewers"]), reverse=True)
+    elif sort == "viewers_asc":
+        channels.sort(key=lambda item: (item["viewers"], item["login"]))
+    elif sort in {"name_asc", "name_desc"}:
+        channels.sort(key=lambda item: (item["display_name"].casefold(), item["login"]), reverse=sort == "name_desc")
+    elif sort in {"uptime_asc", "uptime_desc"}:
+        def uptime_key(item):
+            try:
+                started_at = datetime.fromisoformat((item.get("started_at") or "").replace("Z", "+00:00")).timestamp()
+            except (ValueError, TypeError, OverflowError):
+                started_at = 0
+            return started_at == 0, started_at if sort == "uptime_desc" else -started_at
+
+        channels.sort(key=uptime_key)
+    else:
+        channels.sort(key=lambda item: item["viewers"], reverse=True)
+    channels.sort(key=lambda item: (item["id"] not in favorite_id_set, not item["dev_priority"]))
+    if category_mix:
+        pinned = []
+        by_category = {}
+        for channel in channels:
+            if channel["id"] in favorite_id_set or channel["dev_priority"]:
+                pinned.append(channel)
+            else:
+                by_category.setdefault(channel["category"], deque()).append(channel)
+        groups = deque(by_category.values())
+        channels = pinned
+        while groups:
+            group = groups.popleft()
+            channels.append(group.popleft())
+            if group:
+                groups.append(group)
+    return channels
+
+
 @router.get("/channel/api/raid-browser", response_class=JSONResponse)
 async def channel_raid_browser(
     request: Request, query: str = "", after: str = "", same_category: bool = False,
@@ -1454,39 +1492,7 @@ async def channel_raid_browser(
                     sizes.get(broadcaster_id), sizes.get(channel["id"]))
             if recommended:
                 channel["relevance"] = sum(channel["match_breakdown"].values())
-        if sort == "for_you":
-            channels.sort(key=lambda item: (item["search_score"], item["relevance"], item["viewers"]), reverse=True)
-        elif sort == "viewers_asc":
-            channels.sort(key=lambda item: (item["viewers"], item["login"]))
-        elif sort in {"name_asc", "name_desc"}:
-            channels.sort(key=lambda item: (item["display_name"].casefold(), item["login"]), reverse=sort == "name_desc")
-        elif sort in {"uptime_asc", "uptime_desc"}:
-            def uptime_key(item):
-                try:
-                    started_at = datetime.fromisoformat(item["started_at"].replace("Z", "+00:00")).timestamp()
-                except (ValueError, TypeError, OverflowError):
-                    started_at = 0
-                return started_at == 0, started_at if sort == "uptime_desc" else -started_at
-
-            channels.sort(key=uptime_key)
-        else:
-            channels.sort(key=lambda item: item["viewers"], reverse=True)
-        channels.sort(key=lambda item: (item["id"] not in favorite_id_set, not item["dev_priority"]))
-        if category_mix:
-            pinned = []
-            by_category = {}
-            for channel in channels:
-                if channel["id"] in favorite_id_set or channel["dev_priority"]:
-                    pinned.append(channel)
-                else:
-                    by_category.setdefault(channel["category"], deque()).append(channel)
-            groups = deque(by_category.values())
-            channels = pinned
-            while groups:
-                group = groups.popleft()
-                channels.append(group.popleft())
-                if group:
-                    groups.append(group)
+        channels = rank_raid_channels(channels, sort, favorite_id_set, category_mix)
         for channel in channels:
             profile = profiles.get(channel["id"])
             channel["verified"] = profile.get("broadcaster_type") == "partner" if profile else None

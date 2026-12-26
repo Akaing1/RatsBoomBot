@@ -84,3 +84,15 @@ async def test_equip_parser_preserves_full_pet_name(text):
     await command.equip.callback(command, ctx, **kwargs)
     service.equip.assert_awaited_once_with('viewer', text)
     assert ctx.reply.call_args.args[0] == 'Little Rat equipped: 10% bonus Shards earned.'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1, 3])
+async def test_pet_status_ticket_count(count):
+    command, ctx, service = setup_command()
+    service.ticket_count.return_value = count
+    if count == 0:
+        service.get_equipped_pet.return_value = None
+    await command.pets.callback(command, ctx)
+    service.ticket_count.assert_awaited_once_with("viewer")
+    assert f"Summon tickets: {count}." in ctx.reply.call_args.args[0]

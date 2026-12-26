@@ -187,7 +187,7 @@ async def test_measurement_command_awards_target_not_caller(tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 async def test_gamble_loss_reply_uses_balance_including_achievement_reward(monkeypatch):
-    points = SimpleNamespace(get_points=AsyncMock(return_value=100),settle_wager=AsyncMock(return_value=25090))
+    points = SimpleNamespace(get_points=AsyncMock(return_value=100),settle_wager=AsyncMock(return_value=(25090, 0)))
     handler = PointsCommandHandler(SimpleNamespace(services=SimpleNamespace(points=points)))
     monkeypatch.setattr(handler,"get_context",AsyncMock(return_value=('channel',PointsConfig())))
     monkeypatch.setattr(handler,"send_message",AsyncMock())

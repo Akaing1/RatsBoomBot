@@ -10,7 +10,7 @@ async def list_commands(db, channel):
     return [{'command': json.loads(row['definition']), 'revision': row['revision']} for row in rows]
 
 
-async def change_command(db, channel, command, revision, delete=False, original_name=None):
+async def change_command(db, channel, command, revision, delete=False, original_name=None) -> int:
     validate_command(command, check_random_order=not delete)
     original_name = original_name or command['name']
     async with db.acquire() as connection:
@@ -24,9 +24,17 @@ async def change_command(db, channel, command, revision, delete=False, original_
                 occupied = await connection.fetchone('SELECT 1 FROM custom_commands WHERE broadcaster_id = ? AND name = ?', (str(channel), command['name']))
                 if occupied:
                     raise ValueError('That command name is already in use.')
+            # Reserve the next revision within this write transaction. Removing the
+            # command never resets the sequence, even when it was the last one.
+            version = await connection.fetchone("""
+                INSERT INTO custom_command_revisions (broadcaster_id, last_revision) VALUES (?, ?)
+                ON CONFLICT(broadcaster_id) DO UPDATE SET last_revision = last_revision + 1
+                RETURNING last_revision
+            """, (str(channel), 1 << 32))
+            next_revision = version['last_revision']
             if delete:
                 await connection.execute('DELETE FROM custom_commands WHERE broadcaster_id = ? AND name = ?', (str(channel), original_name))
-                return
+                return next_revision
             if row is None:
                 count = await connection.fetchone('SELECT COUNT(*) AS n FROM custom_commands WHERE broadcaster_id = ?', (str(channel),))
                 if count['n'] >= 50: raise ValueError('A channel can have at most 50 custom commands.')
@@ -34,7 +42,8 @@ async def change_command(db, channel, command, revision, delete=False, original_
                 await connection.execute('DELETE FROM custom_commands WHERE broadcaster_id = ? AND name = ?', (str(channel), original_name))
             await connection.execute('''INSERT INTO custom_commands (broadcaster_id, name, definition, revision) VALUES (?, ?, ?, ?)
                 ON CONFLICT(broadcaster_id, name) DO UPDATE SET definition = excluded.definition, revision = excluded.revision''',
-                (str(channel), command['name'], json.dumps(command), revision + 1))
+                (str(channel), command['name'], json.dumps(command), next_revision))
+            return next_revision
 
 
 async def run_command(db, channel, command, *, preview=False, **context):

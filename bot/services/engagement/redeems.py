@@ -1,7 +1,8 @@
 import asyncio
+from contextlib import nullcontext
+from storage.transactions import immediate_transaction
 import logging
 import random
-import sqlite3
 import time
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -444,16 +445,13 @@ class RedeemService:
         return RedeemResult(handled=False)
 
     async def claim_daily(self, *, broadcaster_id: str, user_id: str, username: str, stream_id: str, config: RedeemConfig, redemption_id: str | None = None) -> RedeemResult:
-        try:
-            await self._insert_claim(
-                broadcaster_id=broadcaster_id,
-                user_id=user_id,
-                username=username,
-                redeem_type=self.DAILY_REDEEM_TYPE,
-                stream_id=stream_id,
-                redemption_id=redemption_id
-            )
-        except sqlite3.IntegrityError:
+        is_double = self.is_daily_double(config)
+        amount = config.daily_amount * (2 if is_double else 1)
+        claim_count = await self._pay_claim(
+            broadcaster_id=broadcaster_id, user_id=user_id, username=username,
+            redeem_type=self.DAILY_REDEEM_TYPE, stream_id=stream_id, redemption_id=redemption_id, amount=amount,
+        )
+        if claim_count is None:
             LOGGER.debug(
                 "[Redeems] User %s already claimed the daily reward for stream %s.",
                 username,
@@ -463,27 +461,7 @@ class RedeemService:
             message = render_profile_message(config.messages.daily_already_claimed, username=username)
             return RedeemResult(handled=True, message=message)
 
-        claim_count = await self.get_claim_count(
-            broadcaster_id=broadcaster_id,
-            user_id=user_id,
-            redeem_type=self.DAILY_REDEEM_TYPE
-        )
-
-        is_double = self.is_daily_double(config)
-
-        if is_double:
-            amount = config.daily_amount * 2
-            template = config.messages.daily_double
-        else:
-            amount = config.daily_amount
-            template = config.messages.daily_success
-
-        await self.points.add_points(
-            broadcaster_id=broadcaster_id,
-            user_id=user_id,
-            username=username,
-            amount=amount
-        )
+        template = config.messages.daily_double if is_double else config.messages.daily_success
 
         LOGGER.info(
             "[Redeems] User %s claimed %d daily points for broadcaster %s%s.",
@@ -520,16 +498,12 @@ class RedeemService:
         return RedeemResult(handled=True, message=message)
 
     async def claim_first(self, *, broadcaster_id: str, user_id: str, username: str, stream_id: str, config: RedeemConfig, redemption_id: str | None = None) -> RedeemResult:
-        try:
-            await self._insert_claim(
-                broadcaster_id=broadcaster_id,
-                user_id=user_id,
-                username=username,
-                redeem_type=self.FIRST_REDEEM_TYPE,
-                stream_id=stream_id,
-                redemption_id=redemption_id
-            )
-        except sqlite3.IntegrityError:
+        amount = config.first_amount
+        claim_count = await self._pay_claim(
+            broadcaster_id=broadcaster_id, user_id=user_id, username=username,
+            redeem_type=self.FIRST_REDEEM_TYPE, stream_id=stream_id, redemption_id=redemption_id, amount=amount,
+        )
+        if claim_count is None:
             winner = await self.get_first_winner(broadcaster_id=broadcaster_id, stream_id=stream_id)
 
             LOGGER.debug(
@@ -548,15 +522,6 @@ class RedeemService:
                 message = render_profile_message(config.messages.first_already_claimed, username=username)
 
             return RedeemResult(handled=True, message=message)
-
-        if config.first_amount > 0:
-            await self.points.add_points(broadcaster_id=broadcaster_id, user_id=user_id, username=username, amount=config.first_amount)
-
-        claim_count = await self.get_claim_count(
-            broadcaster_id=broadcaster_id,
-            user_id=user_id,
-            redeem_type=self.FIRST_REDEEM_TYPE
-        )
 
         LOGGER.info(
             "[Redeems] User %s claimed first for stream %s and received %d points.",
@@ -592,16 +557,12 @@ class RedeemService:
         return RedeemResult(handled=True, message=message)
 
     async def claim_second(self, *, broadcaster_id: str, user_id: str, username: str, stream_id: str, config: RedeemConfig, redemption_id: str | None = None) -> RedeemResult:
-        try:
-            await self._insert_claim(
-                broadcaster_id=broadcaster_id,
-                user_id=user_id,
-                username=username,
-                redeem_type=self.SECOND_REDEEM_TYPE,
-                stream_id=stream_id,
-                redemption_id=redemption_id
-            )
-        except sqlite3.IntegrityError:
+        amount = config.second_amount
+        claim_count = await self._pay_claim(
+            broadcaster_id=broadcaster_id, user_id=user_id, username=username,
+            redeem_type=self.SECOND_REDEEM_TYPE, stream_id=stream_id, redemption_id=redemption_id, amount=amount,
+        )
+        if claim_count is None:
             winner = await self.get_position_winner(broadcaster_id=broadcaster_id, stream_id=stream_id, redeem_type=self.SECOND_REDEEM_TYPE)
             LOGGER.debug("[Redeems] Second reward for stream %s was already claimed by %s.", stream_id, winner or "an unknown viewer")
 
@@ -612,10 +573,6 @@ class RedeemService:
 
             return RedeemResult(handled=True, message=message)
 
-        if config.second_amount > 0:
-            await self.points.add_points(broadcaster_id=broadcaster_id, user_id=user_id, username=username, amount=config.second_amount)
-
-        claim_count = await self.get_claim_count(broadcaster_id=broadcaster_id, user_id=user_id, redeem_type=self.SECOND_REDEEM_TYPE)
         LOGGER.info("[Redeems] User %s claimed second for stream %s and received %d points.", username, stream_id, config.second_amount)
         message = render_profile_message(config.messages.second_success, username=username, amount=config.second_amount, claim_count=claim_count)
 
@@ -797,7 +754,7 @@ class RedeemService:
 
         return RedeemResult(handled=True, message=message)
 
-    async def get_claim_count(self, *, broadcaster_id: str, user_id: str, redeem_type: str) -> int:
+    async def get_claim_count(self, *, broadcaster_id: str, user_id: str, redeem_type: str, connection=None) -> int:
         broadcaster_id = str(broadcaster_id)
         user_id = str(user_id)
 
@@ -828,7 +785,7 @@ class RedeemService:
         )
 
         try:
-            async with self.db.acquire() as connection:
+            async with (self.db.acquire() if connection is None else nullcontext(connection)) as connection:
                 row = await connection.fetchone(query, values)
         except Exception:
             LOGGER.exception(
@@ -939,38 +896,20 @@ class RedeemService:
     def is_milestone(config: RedeemConfig, claim_count: int) -> bool:
         return claim_count in config.claim_milestones
 
-    async def _insert_claim(self, *, broadcaster_id: str, user_id: str, username: str, redeem_type: str, stream_id: str, redemption_id: str | None = None) -> None:
-        query = """
-        INSERT INTO redeem_claims (
-            broadcaster_id,
-            user_id,
-            username,
-            redeem_type,
-            stream_id,
-            redemption_id
-        )
-        VALUES (?, ?, ?, ?, ?, ?)
-        """
-
-        values = (
-            str(broadcaster_id),
-            str(user_id),
-            username,
-            redeem_type,
-            str(stream_id),
-            redemption_id
-        )
-
-        try:
-            async with self.db.acquire() as connection:
-                await connection.execute(query, values)
-        except sqlite3.IntegrityError:
-            raise
-        except Exception:
-            LOGGER.exception(
-                "[Redeems] Failed to save %s claim for user %s in broadcaster %s.",
-                redeem_type,
-                username,
-                broadcaster_id
+    async def _pay_claim(self, *, broadcaster_id, user_id, username, redeem_type, stream_id, redemption_id, amount) -> int | None:
+        async with self.db.acquire() as connection, immediate_transaction(connection):
+            receipt = await connection.fetchone("""
+                INSERT INTO redeem_claims (broadcaster_id, user_id, username, redeem_type, stream_id, redemption_id)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING RETURNING id
+            """, (str(broadcaster_id), str(user_id), username, redeem_type, str(stream_id), redemption_id))
+            if receipt is None:
+                return None
+            if amount > 0:
+                await self.points.add_points(
+                    broadcaster_id=broadcaster_id, user_id=user_id, username=username,
+                    amount=amount, connection=connection,
+                )
+            return await self.get_claim_count(
+                broadcaster_id=broadcaster_id, user_id=user_id, redeem_type=redeem_type, connection=connection,
             )
-            raise

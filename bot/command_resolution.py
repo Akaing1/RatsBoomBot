@@ -63,7 +63,16 @@ def resolve_chat(ctx):
         return
     if ctx.message is None or is_shared_message(ctx.message) or not are_channel_commands_enabled(bot, ctx):
         return
-    channel = str(ctx.broadcaster.id)
+    result = resolve_tokens(bot, str(ctx.broadcaster.id), ctx.invoked_with, root, ctx._view)
+    if result:
+        command, ctx._view = result
+        if root is None:
+            ctx._command = command
+            ctx._invoked_with = command.name
+
+
+def resolve_tokens(bot, channel, invoked_with, root, view):
+    """Resolve without invoking callbacks or modifying the source view."""
     features = bot.services.features
 
     def enabled(name):
@@ -76,10 +85,10 @@ def resolve_chat(ctx):
     if correcting_root:
         custom = getattr(bot.services, "custom_commands", None)
         local = custom.commands.get(channel, {}) if custom else {}
-        token = ctx.invoked_with.casefold()
+        token = invoked_with.casefold()
         if token in local:
             return
-        root = unique_command(ctx.invoked_with, bot._commands, enabled)
+        root = unique_command(invoked_with, bot._commands, enabled)
         if root is None or root.name not in ROOTS or root.name not in DEFINITIONS:
             return
 
@@ -93,7 +102,6 @@ def resolve_chat(ctx):
 
     # Read a token only from groups whose fallback does not take a user argument.
     # Keep the original payload and every character after the token untouched.
-    view = ctx._view
     if root.name in SCOPES and enabled(root.name):
         word = WORD.search(view.buffer, view.index)
         if word:
@@ -102,10 +110,22 @@ def resolve_chat(ctx):
             if sub is None:
                 sub = unique_command(token, root._commands, lambda _: True)
                 if sub and sub.name in SCOPES[root.name]:
-                    ctx._view = StringView(view.buffer[:word.start()] + sub.name + view.buffer[word.end():])
-                    ctx._view.index = view.index
+                    corrected = StringView(view.buffer[:word.start()] + sub.name + view.buffer[word.end():])
+                    corrected.index = view.index
+                    view = corrected
             if correcting_root and (not sub or sub.name not in SCOPES[root.name]):
                 return
-    if correcting_root:
-        ctx._command = root
-        ctx._invoked_with = root.name
+    return root, view
+
+
+def is_channel_command(bot, channel, token, arguments):
+    """Classify additional Twitch commands for the overlay without dispatching."""
+    services = getattr(bot, "services", None)
+    features = getattr(services, "features", None)
+    if not features or not features.get_profile_enabled(channel) or not features.get_globals_enabled(channel):
+        return False
+    custom = getattr(services, "custom_commands", None)
+    if custom and token in custom.commands.get(channel, {}):
+        command = custom.commands[channel][token]
+        return command.get("enabled", False) and "trigger" not in command
+    return resolve_tokens(bot, channel, token, None, StringView(arguments)) is not None

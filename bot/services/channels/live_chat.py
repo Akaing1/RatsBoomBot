@@ -4,7 +4,7 @@ import logging
 import re
 import secrets
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
@@ -126,10 +126,14 @@ class YouTubeReconnectRequired(ValueError):
 
 
 class LiveChatService:
+    DELETE_TTL_SECONDS = 120
+    DELETE_LIMIT = 1000
+
 
     def __init__(self, db, *, bot=None):
         self.db = db
         self.bot = bot
+        self.deleted_ids = defaultdict(OrderedDict)
         self.chat_preferences: dict[str, dict] = {}
         self.shared_chat_rosters: dict[str, tuple[float, list[dict]]] = {}
         self.shared_chat_active: dict[str, bool] = {}
@@ -290,7 +294,7 @@ class LiveChatService:
             source_channel_name=str(getattr(source or payload.broadcaster, "display_name", "") or getattr(source or payload.broadcaster, "name", "") or source_id),
             source_message_id=str(getattr(payload, "source_id", "") or message_id),
             platform="twitch",
-            kind="chat" if notice else "command" if self._consume_command_response(broadcaster_id, message_id) else self._classify(broadcaster_id, message_text),
+            kind="chat" if notice else "command" if self._consume_command_response(broadcaster_id, message_id) else self._classify(broadcaster_id, message_text, twitch=not shared),
             username=username,
             display_name=display_name,
             message=message_text,
@@ -1029,9 +1033,18 @@ class LiveChatService:
         self.command_response_ids[broadcaster_id].discard(message_id)
         return True
 
+    def _recent_deletions(self, channel):
+        ids = self.deleted_ids[channel]
+        cutoff = time.monotonic() - self.DELETE_TTL_SECONDS
+        while ids and next(iter(ids.values())) <= cutoff:
+            ids.popitem(last=False)
+        return ids
+
     def publish(self, broadcaster_id: str, message: UnifiedChatMessage) -> bool:
         broadcaster_id = str(broadcaster_id)
 
+        if message.id in self._recent_deletions(broadcaster_id):
+            return False
         if message.platform == "youtube" and message.id in self.youtube_message_ids[broadcaster_id]:
             return False
         if message.id in self.message_ids[broadcaster_id]:
@@ -1131,6 +1144,12 @@ class LiveChatService:
 
     async def remove_message(self, broadcaster_id: str, message_id: str) -> None:
         broadcaster_id = str(broadcaster_id)
+        # EventSub deletion can arrive while the original is awaiting moderation.
+        ids = self._recent_deletions(broadcaster_id)
+        ids[message_id] = time.monotonic()
+        ids.move_to_end(message_id)
+        if len(ids) > self.DELETE_LIMIT:
+            ids.popitem(last=False)
         commands = self.activity_history.commands.get(broadcaster_id, ())
         remaining = deque((message for message in commands if message['id'] != message_id), maxlen=100)
         if len(remaining) != len(commands):
@@ -1936,7 +1955,10 @@ class LiveChatService:
         message = error.get("message")
         return str(reason) if reason else None, str(message) if message else None
 
-    def _classify(self, broadcaster_id: str, message: str) -> str:
+    def _classify(self, broadcaster_id: str, message: str, *, twitch=False) -> str:
+        # The command registry also imports channel services during startup.
+        from bot.command_resolution import is_channel_command
+
         prefix = settings.PREFIX or "!"
         stripped = message.lstrip()
 
@@ -1954,6 +1976,10 @@ class LiveChatService:
         profile = get_active_profile(str(broadcaster_id))
 
         if profile is not None and invoked_with == profile.points.command_alias.casefold():
+            return "command"
+
+        if twitch and is_channel_command(self.bot, str(broadcaster_id), invoked_with,
+                                         command_parts[1] if len(command_parts) > 1 else ""):
             return "command"
 
         return "chat"

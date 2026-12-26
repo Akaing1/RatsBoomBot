@@ -140,3 +140,30 @@ async def test_scoped_alias_and_non_command_text(chat, monkeypatch):
     assert await dispatch("!raidf buyt berserk") is None
     async with bot.services.raid_bosses.db.acquire() as conn:
         assert (await conn.fetchone("SELECT points FROM viewers WHERE user_id='2'"))["points"] == 20000
+
+
+async def test_overlay_recognizes_commands_without_dispatching(chat):
+    from bot.services.channels.live_chat import LiveChatService
+
+    bot, _ = chat
+    service = LiveChatService(None, bot=bot)
+    bot.services.command_slowmode.enabled_channels.add("1")
+    bot.services.custom_commands.commands["1"] = {"local": {"enabled": True}, "off": {"enabled": False}}
+
+    def publish(text):
+        service.publish_twitch(NS(text=text, id=text, broadcaster=NS(id="1"), chatter=NS(id="2", name="alice")))
+
+    commands = ["!raid shop", "!raidf buyt berserk", "!local", "!petals"]
+    for text in commands:
+        publish(text)
+    bot._commands["raidz"] = bot.get_command("socials")
+    ordinary = ["!raidx buy berserk", "!off", "hello"]
+    for text in ordinary:
+        publish(text)
+    assert [row["message"] for row in service.history("1", "commands")] == commands
+    assert [row["message"] for row in service.history("1", "chat")] == ordinary
+    assert service._classify("1", "!raidf buyt berserk") == "chat"  # YouTube
+    bot.dispatch.assert_not_called()
+    assert not bot.services.command_slowmode.deadlines
+    async with bot.services.raid_bosses.db.acquire() as conn:
+        assert (await conn.fetchone("SELECT points FROM viewers WHERE user_id='2'"))["points"] == 20000
