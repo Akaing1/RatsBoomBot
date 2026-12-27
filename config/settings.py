@@ -74,6 +74,7 @@ class Settings:
     YOUTUBE_CLIENT_ID = os.getenv("YOUTUBE_CLIENT_ID")
     YOUTUBE_CLIENT_SECRET = os.getenv("YOUTUBE_CLIENT_SECRET")
     YOUTUBE_REDIRECT_URI = os.getenv("YOUTUBE_REDIRECT_URI", f"{DASHBOARD_BASE_URL}/oauth/youtube/connect")
+    YOUTUBE_DISCOVERY_BUDGET_PATH = os.getenv("YOUTUBE_DISCOVERY_BUDGET_PATH", "").strip()
     YOUTUBE_CHAT_DISCOVERY_SECONDS = max(15, int(os.getenv("YOUTUBE_CHAT_DISCOVERY_SECONDS", "30")))
 
     @property
