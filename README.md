@@ -477,6 +477,8 @@ The active release branch is `release/19.0.0`. Branch names denote planned miles
 
 Follow `docs/styling_guide.md`. Keep commands thin, put shared behavior in services, keep broadcaster customization in profiles, and use migrations for persistent schema changes.
 
+Release work is prioritized over new features. If a merge is blocked, the release manager freezes feature expansion and coordinates a focused backend/frontend/independent-QA swarm with disjoint ownership to clear the blocker. Required checks and UAT evidence remain unchanged: deploy candidates serially, verify each candidate and integrated release revision independently, and do not run competing UAT deployments. Resume feature work only after the release gate is clear. See [`docs/development.md`](docs/development.md#release-ownership) for the full release workflow.
+
 ## Licensing Status
 
 RatsBoomBot is a privately operated project and is not currently offered under an open-source license. No general source-code license is granted by this repository. All rights in copyrightable original contributions are reserved by their respective copyright holders, except where permission has already been granted or applicable law provides otherwise.
