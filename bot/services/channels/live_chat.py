@@ -148,6 +148,7 @@ class LiveChatService:
         self.widget_tokens: dict[str, str] = {}
         self.token_broadcasters: dict[str, str] = {}
         self.messages: dict[str, deque[UnifiedChatMessage]] = defaultdict(lambda: deque(maxlen=250))
+        self._pin_locks = defaultdict(asyncio.Lock)
         self.pinned_messages: dict[str, dict[str, object]] = {}
         self.activity_history = DashboardActivityHistory(db)
         self.mod_actions = self.activity_history.mod_actions
@@ -1108,39 +1109,70 @@ class LiveChatService:
                 queue.get_nowait()
             queue.put_nowait({"event": "chat-clear", "platform": platform})
 
+    def _is_deleted(self, channel: str, message_id: str) -> bool:
+        return message_id in self._recent_deletions(channel) or any(
+            message.id == message_id and message.deleted for message in self.messages.get(channel, ())
+        )
+
     def find_message(self, broadcaster_id: str, message_id: str) -> dict[str, object] | None:
         message_id = str(message_id)
         return next(
-            (message.as_dict() for message in reversed(self.messages.get(str(broadcaster_id), ())) if message.id == message_id),
+            (message.as_dict() for message in reversed(self.messages.get(str(broadcaster_id), ()))
+             if message.id == message_id and not message.deleted),
             None
         )
 
-    async def pin_message(self, broadcaster_id: str, message: dict[str, object]) -> None:
+    async def pin_message(self, broadcaster_id: str, message: dict[str, object]) -> bool:
         broadcaster_id = str(broadcaster_id)
-        self.pinned_messages[broadcaster_id] = message
-        async with self.db.acquire() as connection:
-            await connection.execute(
-                """
-                INSERT INTO pinned_chat_messages (broadcaster_id, message_id, message_json, pinned_at)
-                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(broadcaster_id) DO UPDATE SET
-                    message_id = excluded.message_id,
-                    message_json = excluded.message_json,
-                    pinned_at = CURRENT_TIMESTAMP
-                """,
-                (broadcaster_id, str(message.get("id", "")), json.dumps(message, separators=(",", ":")))
-            )
-            await connection.commit()
+        message_id = str(message.get("id", ""))
+        if not message_id or message.get("deleted") or self._is_deleted(broadcaster_id, message_id):
+            return False
+        # A Twitch response and a local deletion may arrive in either order.
+        # Serialize persistence, but let remove_message mark the ID immediately.
+        async with self._pin_locks[broadcaster_id]:
+            async with self.db.acquire() as connection:
+                if self._is_deleted(broadcaster_id, message_id):
+                    return False
+                await connection.execute(
+                    """
+                    INSERT INTO pinned_chat_messages (broadcaster_id, message_id, message_json, pinned_at)
+                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(broadcaster_id) DO UPDATE SET
+                        message_id = excluded.message_id,
+                        message_json = excluded.message_json,
+                        pinned_at = CURRENT_TIMESTAMP
+                    """,
+                    (broadcaster_id, message_id, json.dumps(message, separators=(",", ":")))
+                )
+                await connection.commit()
+            if self._is_deleted(broadcaster_id, message_id):
+                # remove_message has queued a matching DELETE behind this write.
+                self.pinned_messages.pop(broadcaster_id, None)
+                return False
+            self.pinned_messages[broadcaster_id] = message
+            return True
 
-    async def clear_pinned_message(self, broadcaster_id: str) -> None:
+    async def clear_pinned_message(self, broadcaster_id: str, *, message_id: str | None = None) -> None:
         broadcaster_id = str(broadcaster_id)
-        self.pinned_messages.pop(broadcaster_id, None)
-        async with self.db.acquire() as connection:
-            await connection.execute("DELETE FROM pinned_chat_messages WHERE broadcaster_id = ?", (broadcaster_id,))
-            await connection.commit()
+        async with self._pin_locks[broadcaster_id]:
+            if message_id is None or self.pinned_messages.get(broadcaster_id, {}).get("id") == message_id:
+                self.pinned_messages.pop(broadcaster_id, None)
+            async with self.db.acquire() as connection:
+                if message_id is None:
+                    await connection.execute("DELETE FROM pinned_chat_messages WHERE broadcaster_id = ?", (broadcaster_id,))
+                else:
+                    await connection.execute(
+                        "DELETE FROM pinned_chat_messages WHERE broadcaster_id = ? AND message_id = ?",
+                        (broadcaster_id, message_id)
+                    )
+                await connection.commit()
 
     def get_pinned_message(self, broadcaster_id: str) -> dict[str, object] | None:
-        return self.pinned_messages.get(str(broadcaster_id))
+        broadcaster_id = str(broadcaster_id)
+        message = self.pinned_messages.get(broadcaster_id)
+        if message and (message.get("deleted") or self._is_deleted(broadcaster_id, str(message.get("id")))):
+            return None
+        return message
 
     async def remove_message(self, broadcaster_id: str, message_id: str) -> None:
         broadcaster_id = str(broadcaster_id)
@@ -1173,8 +1205,8 @@ class LiveChatService:
                         except asyncio.QueueEmpty:
                             pass
                     queue.put_nowait(deleted_message)
-        if self.pinned_messages.get(broadcaster_id, {}).get("id") == message_id:
-            await self.clear_pinned_message(broadcaster_id)
+        if self._pin_locks[broadcaster_id].locked() or self.pinned_messages.get(broadcaster_id, {}).get("id") == message_id:
+            await asyncio.shield(self.clear_pinned_message(broadcaster_id, message_id=message_id))
 
     def record_mod_action(self, payload) -> None:
         broadcaster = getattr(payload, "broadcaster", None)

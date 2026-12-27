@@ -5,6 +5,7 @@ import math
 import random
 import re
 import unicodedata
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -1147,7 +1148,17 @@ class RaidBossService(LiveMimic):
         if item_id == "flag_bearer" and event is None:
             return "active_raid_required"
 
-        async with self.db.acquire() as connection, immediate_transaction(connection):
+        # Attacks read flag state before writing the attack. Hold the same
+        # lock so a final attack cannot slip between a purchase and activation.
+        guard = self._shared_inventory_lock if item_id == "flag_bearer" else nullcontext()
+        async with guard, self.db.acquire() as connection, immediate_transaction(connection):
+            if item_id == "flag_bearer":
+                active = await connection.fetchone(
+                    "SELECT 1 FROM raid_boss_events WHERE id = ? AND status = 'active' AND current_hp > 0",
+                    (event.id,),
+                )
+                if not active:
+                    return "active_raid_required"
             if stream_id is not None and not cart:
                 await connection.execute("DELETE FROM raid_boss_flag_bearers WHERE broadcaster_id = ? AND stream_id != ?", (str(broadcaster_id), str(stream_id)))
             if item_id in {"blessing", "ancient_pact"}:
@@ -1176,6 +1187,16 @@ class RaidBossService(LiveMimic):
 
                 if existing_flag is not None:
                     return f"flag_out_of_stock:{existing_flag['username']}"
+
+                usage = await connection.fetchone(
+                    """
+                    SELECT COUNT(*) AS attacks, MAX(buff_used = 'flag_bearer') AS sacrificed
+                    FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?
+                    """,
+                    (event.id, str(stream_id), str(user_id)),
+                )
+                if usage["attacks"] >= 2 or usage["sacrificed"]:
+                    return "flag_attacks_exhausted"
 
                 effects = await connection.fetchone("SELECT blessing_user_id, ancient_pact_user_id FROM raid_boss_stream_effects WHERE broadcaster_id = ? AND stream_id = ?", (str(broadcaster_id), str(stream_id)))
 

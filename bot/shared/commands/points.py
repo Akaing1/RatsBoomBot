@@ -6,6 +6,7 @@ from twitchio.ext import commands
 
 from bot.profiles import FeatureName, GlobalCommandGroup, PointsConfig, get_active_profile, render_profile_message
 from config.settings import settings
+from loyalty.service import PendingDuel
 from bot.shared.commands.converters import LocalizedUser
 from bot.shared.commands.helpers import get_context_broadcaster_id, is_feature_enabled, is_global_group_enabled
 
@@ -655,22 +656,35 @@ class PointsCommandHandler:
             command=command_name
         )
 
-    async def accept_duel(self, ctx: commands.Context, command_name: str) -> None:
-        self.log_command(ctx, f"!{command_name} duel accept")
+    async def _claim_offered_duel(
+        self, ctx: commands.Context, command_name: str
+    ) -> tuple[str, PointsConfig, PendingDuel] | None:
+        services = self.bot.services
+        broadcaster_id = get_context_broadcaster_id(ctx)
+        if services is None or broadcaster_id is None:
+            return None
 
+        # Message tracking can yield while another invitation replaces this one.
+        opponent_id = str(ctx.chatter.id)
+        offered = services.points.get_duel_for_user(broadcaster_id, opponent_id)
         context = await self.get_context(ctx, command_name)
-
         if context is None:
-            return
+            return None
 
         broadcaster_id, config = context
-        services = self.bot.services
-        opponent_id = str(ctx.chatter.id)
-        duel = services.points.claim_duel(broadcaster_id, opponent_id)
-
+        duel = services.points.claim_duel(broadcaster_id, opponent_id, expected=offered)
         if duel is None:
             await self.send_message(ctx, config.messages.duel_missing, command=command_name)
+            return None
+        return broadcaster_id, config, duel
+
+    async def accept_duel(self, ctx: commands.Context, command_name: str) -> None:
+        self.log_command(ctx, f"!{command_name} duel accept")
+        claimed = await self._claim_offered_duel(ctx, command_name)
+        if claimed is None:
             return
+        broadcaster_id, config, duel = claimed
+        services = self.bot.services
 
         challenger_wins = random.choice([True, False])
 
@@ -715,20 +729,10 @@ class PointsCommandHandler:
     async def decline_duel(self, ctx: commands.Context, command_name: str) -> None:
         self.log_command(ctx, f"!{command_name} duel decline")
 
-        context = await self.get_context(ctx, command_name)
-
-        if context is None:
+        claimed = await self._claim_offered_duel(ctx, command_name)
+        if claimed is None:
             return
-
-        broadcaster_id, config = context
-        services = self.bot.services
-        opponent_id = str(ctx.chatter.id)
-        duel = services.points.claim_duel(broadcaster_id, opponent_id)
-
-        if duel is None:
-            await self.send_message(ctx, config.messages.duel_missing, command=command_name)
-            return
-
+        broadcaster_id, config, duel = claimed
 
         LOGGER.info(
             "[Points] User %s declined a duel from %s in broadcaster %s.",

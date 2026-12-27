@@ -26,6 +26,7 @@ class RedeemService:
     FIRST_REDEEM_TYPE = "first"
     SECOND_REDEEM_TYPE = "second"
     MODERATOR_RESTORE_BUFFER_SECONDS = 2
+    _REPLAYED_CLAIM = 0  # Successful insertions always have a positive lifetime count.
 
     def __init__(self, bot, db, points_service, counter_service=None):
         self.bot = bot
@@ -100,6 +101,12 @@ class RedeemService:
                         ADD COLUMN stream_id TEXT NOT NULL DEFAULT 'legacy'
                         """
                     )
+
+                # Older databases can contain duplicate receipts. Keep the history intact.
+                await connection.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_redeem_claims_redemption
+                    ON redeem_claims (redemption_id) WHERE redemption_id IS NOT NULL
+                """)
 
                 await connection.execute("DROP INDEX IF EXISTS idx_redeem_claims_daily")
                 await connection.execute("DROP INDEX IF EXISTS idx_redeem_claims_first")
@@ -451,6 +458,8 @@ class RedeemService:
             broadcaster_id=broadcaster_id, user_id=user_id, username=username,
             redeem_type=self.DAILY_REDEEM_TYPE, stream_id=stream_id, redemption_id=redemption_id, amount=amount,
         )
+        if claim_count == self._REPLAYED_CLAIM:
+            return RedeemResult(handled=True)
         if claim_count is None:
             LOGGER.debug(
                 "[Redeems] User %s already claimed the daily reward for stream %s.",
@@ -503,6 +512,8 @@ class RedeemService:
             broadcaster_id=broadcaster_id, user_id=user_id, username=username,
             redeem_type=self.FIRST_REDEEM_TYPE, stream_id=stream_id, redemption_id=redemption_id, amount=amount,
         )
+        if claim_count == self._REPLAYED_CLAIM:
+            return RedeemResult(handled=True)
         if claim_count is None:
             winner = await self.get_first_winner(broadcaster_id=broadcaster_id, stream_id=stream_id)
 
@@ -562,6 +573,8 @@ class RedeemService:
             broadcaster_id=broadcaster_id, user_id=user_id, username=username,
             redeem_type=self.SECOND_REDEEM_TYPE, stream_id=stream_id, redemption_id=redemption_id, amount=amount,
         )
+        if claim_count == self._REPLAYED_CLAIM:
+            return RedeemResult(handled=True)
         if claim_count is None:
             winner = await self.get_position_winner(broadcaster_id=broadcaster_id, stream_id=stream_id, redeem_type=self.SECOND_REDEEM_TYPE)
             LOGGER.debug("[Redeems] Second reward for stream %s was already claimed by %s.", stream_id, winner or "an unknown viewer")
@@ -898,6 +911,13 @@ class RedeemService:
 
     async def _pay_claim(self, *, broadcaster_id, user_id, username, redeem_type, stream_id, redemption_id, amount) -> int | None:
         async with self.db.acquire() as connection, immediate_transaction(connection):
+            # Check paid claims under the writer lock. Dashboard activity may already
+            # exist even when an earlier payout failed and needs to be retried.
+            if redemption_id and await connection.fetchone(
+                "SELECT 1 FROM redeem_claims WHERE redemption_id = ? LIMIT 1", (str(redemption_id),)
+            ):
+                return self._REPLAYED_CLAIM
+
             receipt = await connection.fetchone("""
                 INSERT INTO redeem_claims (broadcaster_id, user_id, username, redeem_type, stream_id, redemption_id)
                 VALUES (?, ?, ?, ?, ?, ?)

@@ -524,3 +524,28 @@ async def test_blacklist_is_managed_inside_settings(env, monkeypatch):
         getattr(bot.services.viewer_queue, f'{action}_' + ('to' if action == 'add' else 'from') + '_blacklist').assert_awaited_once_with('1', 'blockedviewer')
     invalid = await client.post('/me/mod/1/viewer-queue/blacklist', data={'action': 'add', 'username': 'blockedviewer', 'csrf_token': 'bad'})
     assert invalid.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["pin", "pin-duration"])
+async def test_moderator_pin_cannot_restore_deleted_text(env, monkeypatch, action):
+    from bot.services.channels.live_chat import LiveChatService
+
+    client, session, db, bot = env
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    live = bot.services.live_chat = LiveChatService(db)
+    message = live.publish_twitch(SimpleNamespace(
+        id='abc', text='deleted text', broadcaster=SimpleNamespace(id='1'),
+        chatter=SimpleNamespace(id='3', name='tester'))).as_dict()
+    if action == 'pin-duration':
+        assert await live.pin_message('1', message)
+
+    async def delayed(*args, **kwargs):
+        await live.remove_message('1', message['id'])
+
+    monkeypatch.setattr(dashboard, 'user_request', delayed)
+    response = await client.post('/me/mod/1/api/chat/moderate', data={
+        'csrf_token': 'secret', 'action': action, 'duration_minutes': '5', 'message_id': message['id']})
+    assert response.status_code == 409
+    assert 'deleted text' not in response.text
+    assert live.get_pinned_message('1') is None

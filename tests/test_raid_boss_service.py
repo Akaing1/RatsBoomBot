@@ -2173,3 +2173,64 @@ async def test_raid_group_dispatch(monkeypatch):
             assert ctx._invoked_subcommand is subcommand
             assert ctx._view.read_rest().strip() == "second wind"
             ctx.reply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exhausted_flag_buyer_keeps_points_and_stock(tmp_path, monkeypatch):
+    from bot.shared.commands.raid_boss import RaidBossCommands
+    from twitchio.ext.commands.view import StringView
+
+    async with asqlite.create_pool(str(tmp_path / "flag.db")) as db:
+        await run_migrations(db)
+        service = RaidBossService(None, db)
+        config = build_config(max_hp=50000, critical_chance=0)
+        points = PointsService(None, db)
+        for user in ("alice", "bob"):
+            await points.add_points("c", user, user, 50000)
+        await service.spawn("c", "melee", config)
+        assert await service.buy("c", "alice", "alice", "second wind", config, "s") == "purchased"
+        for _ in range(2):
+            assert not (await service.attack("c", "s", "alice", "alice", config)).error
+        before = await points.get_points("c", "alice")
+        command = RaidBossCommands(SimpleNamespace(services=SimpleNamespace(raid_bosses=service)))
+        command.get_context = lambda ctx: ("c", config)
+        command.get_stream_id = AsyncMock(return_value="s")
+        profile = SimpleNamespace(points=SimpleNamespace(display_name="Petals"))
+        monkeypatch.setattr("bot.shared.commands.raid_boss.get_active_profile", lambda _: profile)
+        ctx = SimpleNamespace(chatter=SimpleNamespace(id="alice", name="alice"), reply=AsyncMock(),
+                              _view=StringView("flag"))
+        _, kwargs = await command.buy._parse_arguments(ctx)
+        await command.buy.callback(command, ctx, **kwargs)
+        assert "no attacks left" in ctx.reply.call_args.args[0]
+        assert await points.get_points("c", "alice") == before
+        assert await service.buy("c", "bob", "bob", "flag", config, "s") == "purchased"
+
+
+@pytest.mark.asyncio
+async def test_flag_purchase_waits_for_last_attack(tmp_path, monkeypatch):
+    async with asqlite.create_pool(str(tmp_path / "race.db")) as db:
+        await run_migrations(db)
+        service = RaidBossService(None, db)
+        config = build_config(max_hp=50000, critical_chance=0)
+        points = PointsService(None, db)
+        await points.add_points("c", "u", "alice", 50000)
+        await service.spawn("c", "melee", config)
+        assert await service.buy("c", "u", "alice", "second wind", config, "s") == "purchased"
+        assert not (await service.attack("c", "s", "u", "alice", config)).error
+        attack = service._attack
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def delayed(*args):
+            started.set()
+            await resume.wait()
+            return await attack(*args)
+
+        monkeypatch.setattr(service, "_attack", delayed)
+        final = asyncio.create_task(service.attack("c", "s", "u", "alice", config))
+        await asyncio.wait_for(started.wait(), 5)
+        purchase = asyncio.create_task(service.buy("c", "u", "alice", "flag", config, "s"))
+        await asyncio.sleep(0)
+        resume.set()
+        result, status = await asyncio.wait_for(asyncio.gather(final, purchase), 10)
+        assert not result.error and not result.flag_bearer_activated
+        assert status == "flag_attacks_exhausted"

@@ -2016,7 +2016,8 @@ async def channel_pinned_chat_message(request: Request):
             }
         current = live_chat.get_pinned_message(broadcaster_id)
         if current is None or current.get("id") != message_id:
-            await live_chat.pin_message(broadcaster_id, message)
+            if not await live_chat.pin_message(broadcaster_id, message):
+                return JSONResponse({"message": None, "duration_minutes": None, "ends_at": None})
         duration_minutes = None
         if pin.get("ends_at"):
             try:
@@ -2079,6 +2080,8 @@ async def moderate_channel_chat_message(
                 params["duration_seconds"] = str(int(duration_minutes) * 60)
             route = Route("PATCH", "chat/pins", params=params, token_for=str(broadcaster_id))
             await runtime_bot._http.request_json(route)
+            if live_chat.get_pinned_message(broadcaster_id) != pinned:
+                return JSONResponse({"detail": "That message is no longer pinned."}, status_code=409)
             ends_at = (
                 (datetime.now(UTC) + timedelta(minutes=int(duration_minutes))).isoformat()
                 if duration_minutes else None
@@ -2101,7 +2104,7 @@ async def moderate_channel_chat_message(
                 "message_id": raw_message_id
             }, token_for=str(broadcaster_id))
             await runtime_bot._http.request_json(route)
-            await live_chat.clear_pinned_message(broadcaster_id)
+            await live_chat.clear_pinned_message(broadcaster_id, message_id=message_id)
             return JSONResponse({"action": "unpinned", "message_id": message_id, "pinned": None})
 
         message = live_chat.find_message(broadcaster_id, message_id)
@@ -2113,7 +2116,8 @@ async def moderate_channel_chat_message(
             "message_id": raw_message_id
         }, token_for=str(broadcaster_id))
         await runtime_bot._http.request_json(route)
-        await live_chat.pin_message(broadcaster_id, message)
+        if not await live_chat.pin_message(broadcaster_id, message):
+            return JSONResponse({"detail": "That message is no longer available."}, status_code=409)
         return JSONResponse({"action": "pinned", "message_id": message_id, "pinned": message})
     except HTTPException as error:
         LOGGER.warning(

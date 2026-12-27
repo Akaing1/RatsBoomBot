@@ -773,11 +773,12 @@ class PointsService:
 
         return duel
 
-    def claim_duel(self, broadcaster_id: str, user_id: str) -> PendingDuel | None:
+    def claim_duel(self, broadcaster_id: str, user_id: str, *, expected: PendingDuel | None) -> PendingDuel | None:
         # No await between checking expiry and consuming this specific invitation.
         duel = self.get_duel_for_user(broadcaster_id, user_id)
-        if duel is not None:
-            self.pending_duels.pop(self._user_key(broadcaster_id, user_id))
+        if duel is None or duel is not expected:
+            return None
+        self.pending_duels.pop(self._user_key(broadcaster_id, user_id))
         return duel
 
     def remove_duel_for_user(self, broadcaster_id: str, user_id: str) -> None:

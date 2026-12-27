@@ -64,7 +64,8 @@
                 <details class="pet-rates">
                     <summary aria-label="Show pet summon rates">Summon rates</summary>
                     <div class="pet-rates-popup">
-                        <strong>Summon rates</strong>
+                        <strong>Base summon rates</strong>
+                        <p>Empty tiers are excluded. The remaining rates scale proportionally to 100%.</p>
                         <table>
                             <thead><tr><th>Tier</th><th>Rate</th></tr></thead>
                             <tbody>{% for tier in profile.pet_rates %}

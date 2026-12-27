@@ -3,6 +3,9 @@ from dataclasses import dataclass
 
 from twitchio.exceptions import HTTPException, MessageRejectedError
 
+from storage.database import store_token
+from storage.transactions import immediate_transaction
+
 LOGGER = logging.getLogger("RatBoomBot")
 
 
@@ -86,57 +89,79 @@ class ChatIdentityService:
         LOGGER.info("[ChatIdentity] Premium custom identity %s for broadcaster %s.", "enabled" if enabled else "disabled", broadcaster_id)
         return self.get_state(broadcaster_id)
 
-    async def connect(self, broadcaster_id: str, user_id: str, login: str, display_name: str) -> ChatIdentityState:
+    async def _retire_unused_token(self, connection, user_id: str | None) -> bool:
+        if not user_id or user_id == str(self.bot.bot_id):
+            return False
+        if await connection.fetchone("SELECT 1 FROM channel_chat_identities WHERE bot_user_id = ?", (user_id,)):
+            return False
+        await connection.execute("DELETE FROM tokens WHERE user_id = ?", (user_id,))
+        return True
+
+    async def connect(self, broadcaster_id: str, user_id: str, login: str, display_name: str,
+                      *, credentials: tuple[str, str] | None = None) -> ChatIdentityState:
         broadcaster_id = str(broadcaster_id)
-        state = self.get_state(broadcaster_id)
-
-        if not state.premium_enabled:
-            raise ValueError("Premium custom identity access is not enabled for this channel.")
-
-        if str(user_id) in {broadcaster_id, str(self.bot.bot_id)}:
+        user_id = str(user_id)
+        if user_id in {broadcaster_id, str(self.bot.bot_id)}:
             raise ValueError("Choose a dedicated Twitch bot account, not the broadcaster or RatsBoomBot account.")
 
-        async with self.db.acquire() as connection:
+        # A token without an assignment would be loaded as a broadcaster on restart.
+        async with self.db.acquire() as connection, immediate_transaction(connection):
+            row = await connection.fetchone(
+                "SELECT bot_user_id FROM channel_chat_identities WHERE broadcaster_id = ? AND premium_enabled = 1",
+                (broadcaster_id,),
+            )
+            if row is None:
+                raise ValueError("Premium custom identity access is not enabled for this channel.")
+            previous = row["bot_user_id"]
+            if credentials is not None:
+                await store_token(connection, user_id, *credentials)
             await connection.execute(
                 """
                 UPDATE channel_chat_identities
                 SET bot_user_id = ?, bot_login = ?, bot_display_name = ?, connected_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                WHERE broadcaster_id = ? AND premium_enabled = 1
+                WHERE broadcaster_id = ?
                 """,
-                (str(user_id), login.lower(), display_name, broadcaster_id)
+                (user_id, login.lower(), display_name, broadcaster_id),
             )
+            retired = await self._retire_unused_token(connection, previous)
 
+        if retired:
+            await self.bot.remove_token(previous)
         await self.setup()
         LOGGER.info("[ChatIdentity] Connected custom bot %s (%s) to broadcaster %s.", login, user_id, broadcaster_id)
         return self.get_state(broadcaster_id)
 
-    async def disconnect(self, broadcaster_id: str) -> str | None:
+    async def disconnect(self, broadcaster_id: str, *, remove_channel: bool = False) -> str | None:
         broadcaster_id = str(broadcaster_id)
-        previous_user_id = self.get_state(broadcaster_id).bot_user_id
-
-        async with self.db.acquire() as connection:
-            await connection.execute(
-                """
-                UPDATE channel_chat_identities
-                SET bot_user_id = NULL, bot_login = NULL, bot_display_name = NULL, connected_at = NULL, updated_at = CURRENT_TIMESTAMP
-                WHERE broadcaster_id = ?
-                """,
-                (broadcaster_id,)
+        async with self.db.acquire() as connection, immediate_transaction(connection):
+            row = await connection.fetchone(
+                "SELECT bot_user_id FROM channel_chat_identities WHERE broadcaster_id = ?", (broadcaster_id,)
             )
+            previous = row["bot_user_id"] if row else None
+            if remove_channel:
+                await connection.execute("DELETE FROM channel_chat_identities WHERE broadcaster_id = ?", (broadcaster_id,))
+                await connection.execute("DELETE FROM tokens WHERE user_id = ?", (broadcaster_id,))
+            else:
+                await connection.execute(
+                    """
+                    UPDATE channel_chat_identities
+                    SET bot_user_id = NULL, bot_login = NULL, bot_display_name = NULL, connected_at = NULL, updated_at = CURRENT_TIMESTAMP
+                    WHERE broadcaster_id = ?
+                    """,
+                    (broadcaster_id,),
+                )
+            retired = await self._retire_unused_token(connection, previous)
 
+        if retired:
+            await self.bot.remove_token(previous)
+        if remove_channel:
+            await self.bot.remove_token(broadcaster_id)
         await self.setup()
         LOGGER.info("[ChatIdentity] Disconnected custom bot from broadcaster %s.", broadcaster_id)
-        return previous_user_id
+        return previous
 
     async def remove_channel(self, broadcaster_id: str) -> str | None:
-        broadcaster_id = str(broadcaster_id)
-        previous_user_id = self.get_state(broadcaster_id).bot_user_id
-
-        async with self.db.acquire() as connection:
-            await connection.execute("DELETE FROM channel_chat_identities WHERE broadcaster_id = ?", (broadcaster_id,))
-
-        await self.setup()
-        return previous_user_id
+        return await self.disconnect(broadcaster_id, remove_channel=True)
 
     def sender_id(self, broadcaster_id: str) -> str:
         state = self.get_state(broadcaster_id)
