@@ -1,0 +1,47 @@
+{% from "shared/state_toggle.html" import state_toggle_contents %}
+<section class="settings-group" data-discord-settings data-csrf="{{ csrf_token }}">
+    <header class="settings-group-heading"><h4>Discord channels</h4></header>
+    <div class="panel">
+        <p class="settings-toggle-description">Choose a server and channel on Discord. New announcements start disabled. Previews use sample data and never post to Discord. Mentions won't notify anyone.</p>
+        <div class="toggle-actions">
+            <button type="button" class="button" data-connect disabled>Connect Discord channel</button>
+            <button type="button" class="button secondary" data-retry hidden>Retry</button>
+        </div>
+        <p role="status" data-status>Loading Discord settings…</p>
+    </div>
+    <div data-destinations></div>
+    <template>
+        <section class="settings-group">
+            <header class="settings-group-heading"><h4></h4></header>
+            <div class="panel">
+                <div data-editor>
+                    {% for key, label, fields in [
+                        ('stream', 'Twitch streams', '{streamer} {title} {category} {stream_url}'),
+                        ('upload', 'YouTube uploads', '{streamer} {title} {video_url}'),
+                        ('clip', 'Twitch clips', '{streamer} {title} {category} {clip_url}')
+                    ] %}
+                    <article class="profile-setting-card" data-event="{{ key }}">
+                        <div class="toggle-card-heading">
+                            <strong>{{ label }}</strong>
+                            <button type="button" class="settings-status-switch state-toggle queue-state-toggle" role="switch" aria-label="{{ label }}" aria-checked="false">{{ state_toggle_contents(false) }}</button>
+                        </div>
+                        {% if key != 'stream' %}<p class="settings-toggle-description">You can save this preference now. Delivery is not available yet.</p>{% endif %}
+                        <label>{{ label }} message
+                            <textarea rows="3" maxlength="2000" required class="profile-setting-input"></textarea>
+                        </label>
+                        <p class="settings-toggle-description">Placeholders: {{ fields }}</p>
+                        <button class="button secondary" type="button" data-preview>Preview {{ label }}</button>
+                        <output aria-live="polite"></output>
+                    </article>
+                    {% endfor %}
+                    <div class="toggle-actions">
+                        <button type="button" class="button" data-save>Save announcements</button>
+                        <button type="button" class="button secondary" data-cancel>Cancel changes</button>
+                    </div>
+                </div>
+                <p role="status" data-feedback></p>
+                <button type="button" class="button danger" data-disconnect>Disconnect channel</button>
+            </div>
+        </section>
+    </template>
+</section>

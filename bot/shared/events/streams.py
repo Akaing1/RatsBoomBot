@@ -20,12 +20,14 @@ class StreamEvents(commands.Component):
     async def notify_discord(self, payload) -> None:
         # Separate TwitchIO listener so webhook latency cannot delay stream setup.
         services = self.bot.services
-        if not self.discord.routes or services is None or getattr(payload, "type", None) != "live":
+        if not self.discord.routes and not settings.DISCORD_WEBHOOK_KEY:
+            return
+        if services is None or getattr(payload, "type", None) != "live":
             return
         broadcaster = getattr(payload, "broadcaster", None)
         await self.discord.online(
             services.db, str(getattr(broadcaster, "id", "")), str(getattr(payload, "id", "")),
-            str(getattr(broadcaster, "name", "") or ""),
+            str(getattr(broadcaster, "name", "") or ""), broadcaster,
         )
 
     @commands.Component.listener()

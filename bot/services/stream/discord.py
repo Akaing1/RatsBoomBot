@@ -10,6 +10,9 @@ from dataclasses import dataclass, field
 
 import aiohttp
 
+from bot.services.stream.discord_settings import hook_url, render
+from config.settings import settings
+
 LOGGER = logging.getLogger("RatBoomBot")
 ID = re.compile(r"[1-9][0-9]{0,19}")
 WEBHOOK = re.compile(r"https://discord\.com/api/(?:v10/)?webhooks/([1-9][0-9]{0,19})/([a-zA-Z0-9_-]+)")
@@ -21,6 +24,9 @@ class Route:
     guild_id: str
     channel_id: str
     url: str = field(repr=False)
+    destination: int | None = None
+    revision: int = 0
+    content: str | None = None
 
 
 def parse_routes(raw: str) -> dict[str, list[Route]]:
@@ -67,10 +73,44 @@ class DiscordStreams:
         self.resume_at = 0.0
         self.invalid_urls = set()
 
-    async def online(self, db, broadcaster: str, stream: str, login: str) -> None:
+    async def managed(self, db, broadcaster, login, user):
+        async with db.acquire() as connection:
+            rows = await connection.fetchall(
+                "SELECT * FROM discord_destinations WHERE broadcaster_id=? AND revoking=0", (broadcaster,)
+            )
+        routes = []
+        info = None
+        fetched = False
+        for row in rows:
+            try:
+                event = json.loads(row["events"])["stream"]
+                if not event["enabled"]:
+                    continue
+                if not fetched and any(token in event["template"] for token in ("{title}", "{category}")):
+                    fetched = True
+                    try:
+                        async with asyncio.timeout(5):
+                            info = await user.fetch_channel_info()
+                    except Exception:
+                        pass
+                content = render("stream", event["template"], streamer=login, title=getattr(info, "title", None),
+                                 category=getattr(info, "game_name", None), url=f"https://www.twitch.tv/{login}")
+                routes.append(Route(row["guild_id"], row["channel_id"], hook_url(row),
+                                    row["id"], row["revision"], content))
+            except Exception:
+                LOGGER.warning("[Discord] Cannot prepare destination %s.", row["id"])
+        return routes
+
+    async def online(self, db, broadcaster: str, stream: str, login: str, user=None) -> None:
         if not ID.fullmatch(stream) or not re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login):
             return
-        for route in self.routes.get(broadcaster, ()):
+        routes = list(self.routes.get(broadcaster, ()))
+        if settings.DISCORD_WEBHOOK_KEY:
+            try:
+                routes.extend(await self.managed(db, broadcaster, login, user))
+            except Exception:
+                LOGGER.warning("[Discord] Managed routes unavailable.")
+        for route in routes:
             try:
                 async with self.lock:
                     if route.url in self.invalid_urls:
@@ -92,11 +132,20 @@ class DiscordStreams:
             if await connection.fetchone(f"SELECT 1 FROM discord_stream_posts WHERE {KEY}", key):
                 return
 
-        payload = {"content": f"{login} is live! https://www.twitch.tv/{login}", "allowed_mentions": {"parse": []}}
+        payload = {"content": route.content or f"{login} is live! https://www.twitch.tv/{login}", "allowed_mentions": {"parse": []}}
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
             for attempt in range(3):
                 if not await self._ready():
                     break
+                if route.destination is not None:
+                    async with db.acquire() as connection:
+                        active = await connection.fetchone(
+                            """SELECT 1 FROM discord_destinations
+                               WHERE broadcaster_id=? AND id=? AND revision=? AND revoking=0""",
+                            (key[0], route.destination, route.revision),
+                        )
+                    if not active:
+                        return
                 try:
                     status, data = await self._request(session, route.url)
                 except (aiohttp.ClientError, TimeoutError, ValueError):
@@ -115,11 +164,14 @@ class DiscordStreams:
                 # Claim immediately before POST. A cancellation, timeout or 5xx could
                 # follow a successful send. Retain that claim rather than risk a duplicate.
                 async with db.acquire() as connection:
-                    claimed = await connection.fetchone(
-                        """INSERT OR IGNORE INTO discord_stream_posts
-                           (broadcaster_id, stream_id, guild_id, channel_id)
-                           VALUES (?, ?, ?, ?) RETURNING stream_id""", key,
-                    )
+                    claim = """INSERT OR IGNORE INTO discord_stream_posts
+                               (broadcaster_id, stream_id, guild_id, channel_id) SELECT ?, ?, ?, ?"""
+                    params = key
+                    if route.destination is not None:
+                        claim += """ WHERE EXISTS (SELECT 1 FROM discord_destinations
+                                    WHERE broadcaster_id=? AND id=? AND revision=? AND revoking=0)"""
+                        params += (key[0], route.destination, route.revision)
+                    claimed = await connection.fetchone(claim + " RETURNING stream_id", params)
                 if not claimed:
                     return
                 try:
