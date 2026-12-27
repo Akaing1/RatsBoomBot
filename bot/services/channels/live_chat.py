@@ -104,6 +104,7 @@ class YouTubeConnection:
     access_token: str
     refresh_token: str
     expires_at: str
+    connected_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -183,6 +184,7 @@ class LiveChatService:
         self.discovery_budget: DiscoveryBudget | None = None
         self._youtube_budget_failed = False
         self._youtube_independent: set[str] = set()
+        self._youtube_checked_at: dict[str, float] = {}
         self._youtube_manual: dict[str, Permit] = {}
         self._youtube_wakes: dict[str, asyncio.Event] = {}
         self.active_youtube_chat_ids: dict[str, str] = {}
@@ -228,7 +230,7 @@ class LiveChatService:
                 self.message_id_order[broadcaster_id].append(message['id'])
         async with self.db.acquire() as connection:
             connection_rows = await connection.fetchall(
-                "SELECT broadcaster_id, youtube_channel_id, youtube_channel_title, access_token, refresh_token, expires_at FROM youtube_chat_connections"
+                "SELECT broadcaster_id, youtube_channel_id, youtube_channel_title, access_token, refresh_token, expires_at, connected_at FROM youtube_chat_connections"
             )
             widget_rows = await connection.fetchall("SELECT broadcaster_id, token FROM chat_widget_tokens")
             preference_rows = await connection.fetchall("SELECT broadcaster_id, preferences_json FROM channel_chat_preferences")
@@ -241,7 +243,7 @@ class LiveChatService:
                 channel_title=str(row["youtube_channel_title"]),
                 access_token=str(row["access_token"]),
                 refresh_token=str(row["refresh_token"]),
-                expires_at=str(row["expires_at"])
+                expires_at=str(row["expires_at"]), connected_at=str(row["connected_at"])
             )
             for row in connection_rows
         }
@@ -1519,7 +1521,7 @@ class LiveChatService:
     def _youtube_owner(self, broadcaster_id: str) -> str:
         connection = self.connections.get(broadcaster_id)
         # A new OAuth callback can also reserve a channel lookup before linking.
-        return f"{broadcaster_id}:{connection.channel_id if connection else ''}"
+        return f"{broadcaster_id}:{connection.channel_id}:{connection.connected_at}" if connection else f"{broadcaster_id}:"
 
     async def _start_youtube_budget(self) -> None:
         self._youtube_independent.clear()
@@ -1581,12 +1583,11 @@ class LiveChatService:
         if wake:
             wake.set()
 
-    async def _revoke_youtube_discovery(self, owner, new_channel_id=None):
+    async def _revoke_youtube_discovery(self, owner):
+        self._youtube_checked_at.pop(owner, None)
         if self.discovery_budget:
             # Do not carry consent through a new authorization, even for a previously linked account.
-            if new_channel_id:
-                await self._budget_call(self.discovery_budget.set_enabled, f"{owner}:{new_channel_id}", False)
-            if owner in self.connections and self.connections[owner].channel_id != new_channel_id:
+            if owner in self.connections:
                 await self._budget_call(self.discovery_budget.set_enabled, self._youtube_owner(owner), False)
         was_independent = owner in self._youtube_independent
         self._forget_youtube_discovery(owner)
@@ -1730,6 +1731,9 @@ class LiveChatService:
                 return False
             if broadcaster_id in self.youtube_reauth_required:
                 return True
+            checked = self._youtube_checked_at.get(broadcaster_id)
+            if self.discovery_budget and checked is not None and time.monotonic() - checked < 300:
+                return False
             try:
                 connection = await self._refresh_access_token_if_needed(broadcaster_id)
                 try:
@@ -1757,6 +1761,7 @@ class LiveChatService:
                     raise
                 self.require_youtube_reauthorization(broadcaster_id, "Reconnect YouTube to restore chat permissions.")
                 return True
+            self._youtube_checked_at[broadcaster_id] = time.monotonic()
             return False
 
     async def connect_youtube(self, broadcaster_id: str, channel: YouTubeChannel, token: YouTubeTokenResponse) -> YouTubeChatState:
@@ -1767,18 +1772,19 @@ class LiveChatService:
 
     async def _connect_youtube_locked(self, broadcaster_id: str, channel: YouTubeChannel, token: YouTubeTokenResponse) -> YouTubeChatState:
         broadcaster_id = str(broadcaster_id)
-        connection = YouTubeConnection(broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at)
-        await self._revoke_youtube_discovery(broadcaster_id, channel.channel_id)
+        connection = YouTubeConnection(broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at, datetime.now(UTC).isoformat(timespec="microseconds"))
+        await self._revoke_youtube_discovery(broadcaster_id)
 
         async with self.db.acquire() as database_connection:
             await database_connection.execute(
                 """
                 INSERT INTO youtube_chat_connections (
                     broadcaster_id, youtube_channel_id, youtube_channel_title,
-                    access_token, refresh_token, expires_at, updated_at
+                    access_token, refresh_token, expires_at, connected_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(broadcaster_id) DO UPDATE SET
+                    connected_at = excluded.connected_at,
                     youtube_channel_id = excluded.youtube_channel_id,
                     youtube_channel_title = excluded.youtube_channel_title,
                     access_token = excluded.access_token,
@@ -1786,7 +1792,7 @@ class LiveChatService:
                     expires_at = excluded.expires_at,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at)
+                (broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at, connection.connected_at)
             )
 
         task = self.tasks.get(broadcaster_id)

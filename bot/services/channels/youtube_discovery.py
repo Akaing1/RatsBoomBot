@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 PACIFIC = ZoneInfo("America/Los_Angeles")
 COST = {"liveBroadcasts.list": 1, "videos.list": 1, "channels.list": 1, "upcoming": 1, "broadcast.retry": 1,
         "streamList": 5, "messages.list": 5, "messages.insert": 20}
-DISCOVERY = {"liveBroadcasts.list", "upcoming", "videos.list", "broadcast.retry"}
+DISCOVERY = {"channels.list", "liveBroadcasts.list", "upcoming", "videos.list", "broadcast.retry"}
 DAILY = 10_000
 CHAT_RESERVE = 4_000
 MANUAL_COOLDOWN = 300

@@ -82,7 +82,7 @@ async def test_idle_discovery_schedule_manual_wake_and_twitch_stop(service):
     await service.set_youtube_discovery("owner", True, expected_channel_id="yt")
     await asyncio.wait_for(waiting.wait(), 3)
     budget = service.discovery_budget
-    assert budget.due("owner:yt", NOW) == NOW + 100
+    assert budget.due(service._youtube_owner("owner"), NOW) == NOW + 100
     assert calls == ["active", "upcoming"]
     checks = await asyncio.gather(*(service.recheck_youtube("owner") for _ in range(10)), return_exceptions=True)
     assert checks.count(None) == 1
@@ -100,7 +100,7 @@ async def test_idle_discovery_schedule_manual_wake_and_twitch_stop(service):
     await service.set_youtube_discovery("owner", False)
     assert watcher.done() and not service.active_youtube_chat_ids
     assert not service.get_youtube_state("owner").independent
-    assert not budget.enabled("owner:yt")
+    assert not budget.enabled(service._youtube_owner("owner"))
 
 
 async def test_restart_opt_in_is_scoped_to_the_account_and_revoked_on_replacement(service):
@@ -111,8 +111,9 @@ async def test_restart_opt_in_is_scoped_to_the_account_and_revoked_on_replacemen
     assert service.get_youtube_state("owner").independent
     assert "owner" in service.tasks
     budget = service.discovery_budget
+    previous = service._youtube_owner("owner")
     await service.connect_youtube("owner", YouTubeChannel("second", "Other"), TOKEN)
-    assert not budget.enabled("owner:yt")
+    assert not budget.enabled(previous)
     assert not service.get_youtube_state("owner").independent
     assert not service.tasks
     with pytest.raises(ValueError, match="changed"):
@@ -258,3 +259,26 @@ async def test_multiple_simultaneous_broadcasts_do_not_attach_arbitrarily(servic
     assert "Multiple" in service.get_youtube_state("owner").detail
     assert not service.active_youtube_chat_ids
     service._stream_live_chat.assert_not_awaited()
+
+
+async def test_old_ledger_cannot_restore_consent_after_relink(service, monkeypatch):
+    service._watch_youtube = AsyncMock()
+    await service.set_youtube_discovery("owner", True)
+    old = service._youtube_owner("owner")
+    path = live_chat.settings.YOUTUBE_DISCOVERY_BUDGET_PATH
+    monkeypatch.setattr(live_chat.settings, "YOUTUBE_DISCOVERY_BUDGET_PATH", "")
+    await service._start_youtube_budget()
+    await service.disconnect_youtube("owner")
+    await service.connect_youtube("owner", YouTubeChannel("yt", "Test"), TOKEN)
+    assert service._youtube_owner("owner") != old
+    monkeypatch.setattr(live_chat.settings, "YOUTUBE_DISCOVERY_BUDGET_PATH", path)
+    await service._start_youtube_budget()
+    assert not service.get_youtube_state("owner").independent
+
+
+async def test_dashboard_refreshes_share_verified_identity(service, monkeypatch):
+    fetch = AsyncMock(return_value=YouTubeChannel("yt", "Test"))
+    monkeypatch.setattr(live_chat, "fetch_youtube_channel", fetch)
+    await asyncio.gather(*(service.check_youtube_authorization("owner") for _ in range(20)))
+    fetch.assert_awaited_once()
+    assert service.discovery_budget.usage(NOW) == (1, 1)

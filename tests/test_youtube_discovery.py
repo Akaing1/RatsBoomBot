@@ -94,6 +94,7 @@ def test_batched_video_ids_and_concurrent_budget_boundary(budget):
     with ThreadPoolExecutor(max_workers=8) as workers:
         checks = list(workers.map(lambda _: budget.reserve("a", "videos.list", NOW, videos=ids), range(16)))
         assert sum(map(bool, checks)) == 1
+        assert not budget.reserve("a", "channels.list", NOW, legacy=True)
         sends = list(workers.map(lambda _: budget.reserve("a", "messages.insert", NOW), range(16)))
         assert sum(map(bool, sends)) == 1
     assert budget.usage(NOW) == (DAILY, DAILY - CHAT_RESERVE)
@@ -120,7 +121,7 @@ def test_legacy_charges_without_consent_and_obeys_project_pause(budget):
     assert budget.reserve(key, CHECK, NOW + 30, legacy=True)
     assert budget.reserve(key, "channels.list", NOW + 30, legacy=True)
     assert budget.reserve(key, "broadcast.retry", NOW + 30, legacy=True)
-    assert budget.usage(NOW) == (4, 3)
+    assert budget.usage(NOW) == (4, 4)
     assert not budget.enabled(key)
     budget.set_enabled(key, True)
     assert budget.enabled(key)
