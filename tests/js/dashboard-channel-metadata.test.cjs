@@ -31,7 +31,11 @@ test('dismissed category searches and blank titles restore the latest saved valu
             return route.fulfill({body: '<html></html>', contentType: 'text/html'});
         });
         await page.goto('http://metadata.test/');
-        await page.setContent(`<style>.twitch-game-option, .twitch-game-more { display: block; width: 100%; min-height: 24px; }</style>
+        // Match the dashboard's out-of-flow preview so pointerenter cannot move the option under the cursor.
+        await page.setContent(`<style>
+            [data-game-selection-preview] { position: relative; width: 20px; height: 30px; }
+            [data-game-selection-preview] img { position: absolute; inset: 0; width: 100%; height: 100%; }
+            .twitch-game-option, .twitch-game-more { display: block; width: 100%; min-height: 24px; }</style>
             <section data-channel-metadata data-update-url="/update" data-games-url="/games" data-csrf-token="test">
             <div contenteditable="true" data-channel-field="title">Original title</div>
             <div><img data-current-category-art src="http://metadata.test/original.svg"></div>
@@ -71,7 +75,10 @@ test('dismissed category searches and blank titles restore the latest saved valu
         assert.match(await page.locator('[data-current-category-art]').getAttribute('src'), /original\.svg$/);
         assert.equal(saves.length, 0);
         await game.focus();
-        await page.locator('.twitch-game-option').filter({hasText: 'New category'}).click();
+        // The dismissed picker's stale options remain in the DOM until the new search renders.
+        await picker.waitFor({state: 'visible'});
+        await picker.getByRole('option', {name: 'New category', exact: true}).click();
+        await page.locator('[data-channel-metadata-status].success').waitFor();
         await page.waitForFunction(() => document.querySelector('[data-channel-field="game"]').textContent === 'New category');
         await game.fill('discard this');
         await page.evaluate(() => document.dispatchEvent(new Event('dashboard-carousel-card-changed')));
