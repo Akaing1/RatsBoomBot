@@ -361,7 +361,7 @@ class ChatterStatsService:
             )
             inventory = await connection.fetchall(
                 """
-                SELECT inventory.item_id, inventory.quantity, inventory.durability,
+                SELECT inventory.broadcaster_id, inventory.item_id, inventory.quantity, inventory.durability,
                        CASE WHEN players.equipped_weapon = inventory.item_id THEN 1 ELSE 0 END AS equipped
                 FROM raid_boss_inventory AS inventory
                 LEFT JOIN raid_boss_players AS players

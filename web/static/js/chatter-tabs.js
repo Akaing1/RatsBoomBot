@@ -15,7 +15,7 @@ chatterTabs.forEach((tab) => {
     });
 });
 function resolveChatterTab(value) {
-    return ["shop", "gamble"].includes(value) && Array.from(chatterTabs).some(tab => tab.dataset.chatterTab === "activity") ? "activity" : value;
+    return ["shop", "gamble", "craft", "sell"].includes(value) && Array.from(chatterTabs).some(tab => tab.dataset.chatterTab === "activity") ? "activity" : value;
 }
 const selectedTab = resolveChatterTab(new URLSearchParams(window.location.search).get("tab") || window.location.hash.slice(1));
 if (selectedTab && Array.from(chatterTabs).some((tab) => tab.dataset.chatterTab === selectedTab)) {
