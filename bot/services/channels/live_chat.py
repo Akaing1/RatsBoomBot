@@ -2033,10 +2033,13 @@ class LiveChatService:
                     starts.append(int(scheduled.timestamp()))
             except (KeyError, TypeError, ValueError, OverflowError):
                 continue
-        if starts:
-            await self._budget_call(self.discovery_budget.schedule, permit.owner, min(starts))
+        # Only a complete schedule response can invalidate an earlier start hint.
+        if starts or not response.get("nextPageToken"):
+            await self._budget_call(self.discovery_budget.schedule, permit.owner, min(starts, default=None))
 
     def _matching_youtube_chat(self, broadcaster_id, response):
+        if broadcaster_id in self._youtube_independent and response.get("nextPageToken"):
+            raise YouTubeBudgetPause("More active broadcasts are available. Waiting for one unambiguous chat.")
         expected_channel = self.connections[broadcaster_id].channel_id
         mismatch = False
         matches = set()

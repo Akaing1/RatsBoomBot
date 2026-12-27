@@ -282,3 +282,27 @@ async def test_dashboard_refreshes_share_verified_identity(service, monkeypatch)
     await asyncio.gather(*(service.check_youtube_authorization("owner") for _ in range(20)))
     fetch.assert_awaited_once()
     assert service.discovery_budget.usage(NOW) == (1, 1)
+
+
+async def test_cancelled_schedule_stops_accelerating_idle_checks(service):
+    service._watch_youtube = AsyncMock()
+    await service.set_youtube_discovery("owner", True)
+    budget = service.discovery_budget
+    key = service._youtube_owner("owner")
+    budget.schedule(key, NOW + 120)
+    service.client.get.return_value = response({"items": []})
+    await service._youtube_upcoming("owner")
+    permit = budget.reserve(key, "liveBroadcasts.list", NOW)
+    assert budget.finish(permit, NOW, live=False) >= NOW + 300
+
+
+async def test_partial_active_results_cannot_select_a_chat(service):
+    service._watch_youtube = AsyncMock()
+    await service.set_youtube_discovery("owner", True)
+    service.client.get.return_value = response({
+        "items": [{"snippet": {"channelId": "yt", "liveChatId": "first"}}],
+        "nextPageToken": "more",
+    })
+    with pytest.raises(YouTubeBudgetPause):
+        await service._find_active_live_chat("owner")
+    assert not service.active_youtube_chat_ids

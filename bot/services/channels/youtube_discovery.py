@@ -88,11 +88,11 @@ class DiscoveryBudget:
             row = db.execute("SELECT due,pending FROM subscriptions WHERE owner=?", (owner,)).fetchone()
             return max(now, *row) if row else now
 
-    def schedule(self, owner: str, start: int):
+    def schedule(self, owner: str, start: int | None):
         with self._transaction() as db:
-            db.execute("""UPDATE subscriptions SET scheduled=?, due=min(due, ?)
+            db.execute("""UPDATE subscriptions SET scheduled=?, due=min(due, coalesce(?, due))
                 WHERE owner=? AND enabled AND pending=0 AND scheduled IS NOT ?""",
-                       (start, start - 300, owner, start))
+                       (start, start - 300 if start is not None else None, owner, start))
 
     @staticmethod
     def _day(now: int) -> str:
