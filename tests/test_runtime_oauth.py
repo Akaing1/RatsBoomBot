@@ -7,6 +7,12 @@ import app.runtime as runtime
 from storage.migration_runner import run_migrations
 
 
+@pytest.fixture(autouse=True)
+def validated_oauth(monkeypatch):
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr(runtime, "_needs_rotation", AsyncMock(return_value=False))
+
+
 class InvalidTokenError(Exception):
     invalid_type = "refresh"
     status = 400

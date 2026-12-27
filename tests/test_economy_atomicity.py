@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import asqlite
 import pytest
@@ -8,7 +8,10 @@ import pytest
 from bot.profiles import PointsConfig, RedeemConfig
 from bot.services.engagement.redeems import RedeemService
 from bot.shared.commands.points import PointsCommands
+from bot.shared.events.redeems import RedeemEvents
 from loyalty.service import PointsService
+from pets import PetService
+from pets.passives import GAMBLE_LOSS_REFUND
 from storage import recap_events
 from storage.migration_runner import run_migrations
 from web.viewer import routers
@@ -107,12 +110,34 @@ async def test_accept_once_and_recheck_both_balances(points, monkeypatch):
 
 
 @pytest.mark.parametrize("surface", ["chat", "web"])
-async def test_refund_matches_settlement(points, monkeypatch, surface):
-    points.pets = NS(gamble_win_chance=AsyncMock(return_value=0), gamble_loss_refund=AsyncMock(side_effect=[10, 0]))
+@pytest.mark.parametrize("initial,replacement,roll,balance,refund", [
+    ("Little Rat", None, .52, 910, 10),
+    ("Little Rat", "Silly Bat", .52, 910, 10),
+    ("Silly Bat", "Little Rat", .52, 1100, 0),
+    ("Silly Bat", "Little Rat", .56, 900, 0),
+])
+async def test_refund_matches_settlement(points, monkeypatch, surface, initial, replacement, roll, balance, refund):
+    pets = points.pets = PetService(points.db)
+    await pets.grant_rat("b", GAMBLE_LOSS_REFUND)
+    await pets.grant_bat("b")
+    await pets.equip("b", initial)
+    original = points.settle_wager
+
+    async def swap_before_settlement(*args, **kwargs):
+        if replacement:
+            await pets.equip("b", replacement)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(points, "settle_wager", swap_before_settlement)
+    monkeypatch.setattr(pets, "gamble_benefits", AsyncMock(wraps=pets.gamble_benefits))
+    monkeypatch.setattr("random.random", lambda: roll)
     commands, ctx = chat(points)
     if surface == "chat":
-        await commands.handler.gamble(ctx, "100", "points")
-        assert "refunded 10 points" in ctx.send.await_args.args[0]
+        await commands.points_gamble.callback(commands, ctx, "100")
+        if refund:
+            assert "refunded 10 points" in ctx.send.await_args.args[0]
+        else:
+            ctx.send.assert_not_awaited()
     else:
         profile = {"identity": {"login": "bob", "user_id": "b"}, "channel": {"login": "garden", "id": "c"}}
         context = (points.db, commands.bot.services, profile, PointsConfig(), "token")
@@ -121,9 +146,14 @@ async def test_refund_matches_settlement(points, monkeypatch, surface):
         monkeypatch.setattr(routers, "claim_viewer_action", AsyncMock(return_value=True))
         req = NS(session={})
         await routers.viewer_gamble(req, "garden", "100", "token")
-        assert req.session[routers.GAMBLE_RESULT_KEY]["refund"] == 10
-    points.pets.gamble_loss_refund.assert_awaited_once()
-    assert await points.get_points("c", "b") == 910
+        result = req.session[routers.GAMBLE_RESULT_KEY]
+        assert (result["refund"], result["balance"], result["won"]) == (refund, balance, balance > 1000)
+    pets.gamble_benefits.assert_awaited_once_with("b")
+    assert await points.get_points("c", "b") == balance
+    assert (await pets.get_equipped_pet("b")).display_name == (replacement or initial)
+    async with points.db.acquire() as conn:
+        totals = await conn.fetchone("SELECT winnings, losses FROM viewer_gambling_totals WHERE user_id='b'")
+        assert (totals["winnings"], totals["losses"]) == (max(balance - 1000, 0), max(1000 - balance, 0))
 
 
 async def test_old_accept_cannot_remove_replacement(points, monkeypatch):
@@ -167,3 +197,91 @@ async def test_message_state_retains_only_active_keys(points, monkeypatch):
     assert points.cooldowns == {key: stamp}
     points.prune_expired(stamp + 121)
     assert not points.cooldowns
+
+
+@pytest.mark.parametrize("action", ["accept", "decline"])
+@pytest.mark.parametrize("prior", [True, False])
+async def test_duel_response_does_not_consume_new_offer_during_tracking(points, monkeypatch, action, prior):
+    features = NS(is_enabled=lambda *_: True, is_global_group_enabled=lambda *_: True)
+    commands = PointsCommands(NS(services=NS(points=points, features=features)))
+    config = PointsConfig()
+    monkeypatch.setattr(commands.handler, "get_config", lambda _: config)
+    ctx = NS(broadcaster=NS(id="c"), chatter=NS(id="b", name="bob"), reply=AsyncMock())
+    await points.add_points("c", "x", "xena", 1000, earned=False)
+    if prior:
+        points.create_duel("c", "a", "alice", "b", "bob", 10, 60)
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause_tracking(ctx):
+        started.set()
+        await resume.wait()
+
+    monkeypatch.setattr(points, "track_message", pause_tracking)
+    command = getattr(commands, f"points_duel_{action}")
+    task = asyncio.create_task(command.callback(commands, ctx))
+    await asyncio.wait_for(started.wait(), 5)
+    points.create_duel("c", "x", "xena", "b", "bob", 900, 60)
+    replacement = points.get_duel_for_user("c", "b")
+    resume.set()
+    await task
+    assert points.get_duel_for_user("c", "b") is replacement
+    ctx.reply.assert_awaited_once_with(config.messages.duel_missing)
+    assert [await points.get_points("c", user) for user in ("a", "b", "x")] == [1000] * 3
+
+
+@pytest.mark.parametrize("title", ["daily", "first", "second"])
+async def test_redemption_event_retries_failure_but_never_pays_twice_across_streams(points, monkeypatch, title):
+    service = RedeemService(None, points.db, points)
+    await service.setup()
+    service.get_redeem_config = lambda _: RedeemConfig(
+        daily_title="daily", first_title="first", second_title="second",
+        daily_amount=75, first_amount=75, second_amount=75, daily_double_chance=0,
+    )
+    services = NS(redeems=service, stream_logs=Mock(), live_chat=Mock(), chat_identity=NS(send_message=AsyncMock()))
+    services.stream_logs.get_active_session.side_effect = [NS(stream_id=s) for s in ("s1", "s1", "s2", "s2")]
+    events = RedeemEvents(NS(services=services, create_partialuser=Mock()))
+    monkeypatch.setattr("bot.shared.events.redeems.automatic_shoutout", AsyncMock())
+    payload = NS(broadcaster_id="c", user_id="a", user_name="alice", reward_title=title, id="receipt")
+    points.chatter_stats = NS(record_points_earned=AsyncMock(side_effect=OSError("after credit")))
+    with pytest.raises(OSError):
+        await events.handle_channel_point_redemption(payload)
+    points.chatter_stats = None
+    await events.handle_channel_point_redemption(payload)
+    await events.handle_channel_point_redemption(payload)
+    assert await points.get_points("c", "a") == 1075
+    assert services.chat_identity.send_message.await_count == 1
+    async with points.db.acquire() as conn:
+        assert len(await conn.fetchall("SELECT 1 FROM redemption_events")) == 1
+        assert [row["stream_id"] for row in await conn.fetchall("SELECT stream_id FROM redeem_claims")] == ["s1"]
+    payload.id = "new-receipt"
+    await events.handle_channel_point_redemption(payload)
+    assert await points.get_points("c", "a") == 1150
+
+
+async def test_concurrent_receipt_replays_preserve_legacy_claims_and_no_id_per_stream(tmp_path):
+    async with asqlite.create_pool(str(tmp_path / "claims.db"), size=4) as db:
+        await run_migrations(db)
+        async with db.acquire() as conn:
+            await conn.execute("""
+                INSERT INTO redeem_claims (broadcaster_id,user_id,username,redeem_type,stream_id,redemption_id)
+                VALUES ('c','a','alice','daily','s1','old'), ('c','a','alice','daily','s2','old')
+            """)
+        points = PointsService(None, db)
+        service = RedeemService(None, db, points)
+        await service.setup()
+        service.get_redeem_config = lambda _: RedeemConfig(daily_title="daily", daily_amount=75, daily_double_chance=0)
+
+        async def claim(stream, receipt):
+            return await service.handle_redemption(
+                broadcaster_id="c", user_id="a", username="alice", reward_title="daily",
+                stream_id=stream, redemption_id=receipt,
+            )
+
+        await claim("s3", "old")
+        assert await points.get_points("c", "a") == 0
+        await asyncio.gather(*(claim(f"stream-{i}", "new") for i in range(32)))
+        assert await points.get_points("c", "a") == 75
+        for stream, receipt in (("s3", None), ("s3", ""), ("s4", ""), ("s5", None)):
+            await claim(stream, receipt)
+        assert await points.get_points("c", "a") == 300
+        assert await service.get_claim_count(broadcaster_id="c", user_id="a", redeem_type="daily") == 6

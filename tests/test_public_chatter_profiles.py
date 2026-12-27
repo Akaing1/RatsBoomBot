@@ -339,6 +339,8 @@ def test_public_profile_renders_full_pet_collection(monkeypatch):
     assert 'data-chatter-tab="pets"' in response.text
     assert 'data-chatter-panel="pets" aria-label="Pet collection" hidden' in response.text
     assert 'class="pet-rates"' in response.text
+    assert "Base summon rates" in response.text
+    assert "Empty tiers are excluded" in response.text
     assert "100.0%" not in response.text
     assert "Little Rat (33.3%)" not in response.text
     assert "Roll a rarity" not in response.text

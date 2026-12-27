@@ -366,6 +366,8 @@ class RaidBossCommands(commands.Component):
             await ctx.reply(f"{config.item_names.ancient_pact} is out of stock for this stream—it was purchased by {result.split(':', 1)[1]}!")
         elif result.startswith("flag_out_of_stock:"):
             await ctx.reply(f"{config.item_names.flag_bearer} is already claimed for this stream by {result.split(':', 1)[1]}!")
+        elif result == "flag_attacks_exhausted":
+            await ctx.reply(f"You have no attacks left to sacrifice for {config.item_names.flag_bearer} against this boss this stream.")
         elif result == "active_raid_required":
             await ctx.reply(f"{config.item_names.flag_bearer} can only be purchased while a Boss Hunt encounter is active.")
         elif result == "global_buff_limit":

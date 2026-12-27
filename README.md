@@ -4,7 +4,7 @@ RatsBoomBot is a multi-channel Twitch chatbot and streamer dashboard built with 
 
 The project is privately operated for Ninjakaing and a growing group of stream communities. Core broadcaster onboarding is self-service on the hosted website; specialized integrations and premium features may require maintainer assistance.
 
-Current application version: **18.0.3** (see [`config/version.py`](config/version.py)). Active development targets `release/18.0.0`; the branch name denotes the next release milestone.
+The [working version](config/version.py) is **19.0.6** on `release/19.0.0`. The latest published release is **v19.0.3**.
 
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 
@@ -349,7 +349,7 @@ League statistics are stored separately in `.data/league.db`. This database cont
 
 Migrations run automatically during startup. The authoritative ordered registry is [`storage/migrations/__init__.py`](storage/migrations/__init__.py). It includes the original engagement schema, Boss Hunt progression, achievements, YouTube chat, viewer sessions, quotes, global pets, and raid-browser settings.
 
-Migrations 81–85 add custom commands and counters, moderation observations, guided setup, and recent Stream Together partners. Migrations 86–90 add pet XP tracking, Loyalty Gain progression, the Gamble Luck cap, Mimic participation, and daily recap counters. Migrations 97–98 extend daily and yearly recap tracking. Applied migration versions and names are recorded in `schema_migrations`.
+Migrations 81–85 add custom commands and counters, moderation observations, guided setup, and recent Stream Together partners. Migrations 86–90 add pet XP tracking, Loyalty Gain progression, the Gamble Luck cap, Mimic participation, and daily recap counters. Migrations 97–98 extend daily and yearly recap tracking. Migration 101 adds a per-channel custom command revision counter so deleting and recreating a command cannot reuse the previous revision. Applied migration versions and names are recorded in `schema_migrations`.
 
 Migrations are grouped into core, loyalty, achievements, Boss Hunts, and pets while retaining one global version sequence. See the [migration contributor guide](docs/migrations.md) for numbering, registration, upgrade tests, and recovery. Use a new migration for schema changes instead of rebuilding the production database.
 
@@ -387,6 +387,8 @@ The default prefix is `!`. Availability depends on the profile and dashboard ove
 | League of Legends | `!champs`, `!champs <champion>`, `!register <Riot ID> [region]`, `!unregister`, `!rank [chatter]`, `!ladder` |
 
 `!dailies [username]` (alias `!rollall`) rolls all enabled achievement measurements (`stinky`, `lucky`, `smart`, and `height`) in one reply. It shares each measurement's existing limit: only the first attempt per measured user per live stream counts for achievements, whether invoked individually or together. Offline rolls still respond without achievement credit.
+
+The Boss Hunt shop accepts mixed personal-consumable carts in one atomic purchase: `!raid buy fool berserk second wind dice 3` or `!raid buy fool, dice 2`. Each item defaults to one. Repeated items count toward the limit of 99 per item. Full per-item prices apply. Unaffordable or invalid carts make no changes. Unused personal consumables can be resold for half their current shop price (for example, `!raid sell berserk`). Potions require a full bundle of charges. Stream-wide buffs cannot be sold.
 
 While a channel is live, connected logged-in chatters earn 15 passive points every two minutes. Twitch's connected-chatter list is used as an approximation of watch activity; configured bot identities and ignored users are excluded. The bot identity used by the channel must authorize `moderator:read:chatters` and be a moderator in that channel. Payout intervals are persisted so a bot restart cannot award the same interval twice.
 
@@ -433,18 +435,21 @@ UAT uses `https://uat.ratsboombot.com`, an independent Twitch application, and t
 
 Pull requests targeting `uat` or `release/**`, and pushes to those branches, run Python compilation and pytest. When `UAT_DEPLOY_ENABLED` is `true`, eligible pushes and same-repository, non-draft PRs targeting `release/**` deploy UAT after validation. The workflow also supports manual dispatch. UAT deployments do not publish GitHub releases or restart the production service.
 
-Complete the one-time Raspberry Pi, Twitch, Cloudflare, and GitHub setup in [`deploy/linux/UAT.md`](deploy/linux/UAT.md). Open feature and fix PRs against the active release branch (`release/18.0.0`), verify them in UAT, and merge the release branch into `master` when ready to ship.
+Complete the one-time Raspberry Pi, Twitch, Cloudflare, and GitHub setup in [`deploy/linux/UAT.md`](deploy/linux/UAT.md). Open feature and fix PRs against the active release branch (`release/19.0.0`), verify them in UAT, and merge the release branch into `master` when ready to ship.
 
 ## Testing
 
-Run the suite from the repository root:
+Run from the repository root with the [local development environment](docs/development.md) and Node 24.
 
 ```bash
 python -m pytest
-node --test tests/js/*.test.cjs
+npm install --no-save --ignore-scripts playwright@1.62.1 pngjs@7.0.0
+npx --no-install playwright install --with-deps chromium
+export CHAT_TEST_BROWSER_PATH="$(node -p 'require("playwright").chromium.executablePath()')"
+node --test --test-concurrency=2 tests/js/*.test.cjs
 ```
 
-The current UAT workflow runs Python tests; run the JavaScript suite explicitly for frontend changes.
+Check for zero skipped tests. Release PRs run the browser suite separately from Python validation and isolated UAT deployment. Verify both workflows before handoff.
 
 New behavior should include tests for the affected service and, when relevant, authentication, authorization, CSRF, persistence, and channel isolation.
 
@@ -458,7 +463,7 @@ RatsBoomBot uses a practical three-part version number:
 - Minor (`X.Y.0`) — additive, non-breaking work such as a profile or contained enhancement.
 - Major (`X.0.0`) — a new system, major capability, architectural checkpoint, or release milestone.
 
-The active release branch is `release/18.0.0`. Branch names denote planned milestones; only published GitHub releases belong in the dated changelog. The homepage’s **What’s New** panel highlights major updates; the public Patch notes archive holds curated published articles. Keep it distinct from the GitHub release/changelog history and unpublished admin drafts.
+The active release branch is `release/19.0.0`. Branch names denote planned milestones; only published GitHub releases belong in the dated changelog. The homepage’s **What’s New** panel highlights major updates; the public Patch notes archive holds curated published articles. Keep it distinct from the GitHub release/changelog history and unpublished admin drafts.
 
 ## Current Limitations
 

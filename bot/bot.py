@@ -13,7 +13,7 @@ from bot.profiles import CHANNEL_PROFILES, activate_profile, create_generic_prof
 from bot.services.container import ServiceContainer
 from bot.services.channels.command_slowmode import SlowmodeBlocked
 from config.settings import settings
-from storage.database import create_broadcaster_subscriptions, delete_token, save_token
+from storage.database import create_broadcaster_subscriptions, save_token, update_registered_token
 
 LOGGER = logging.getLogger("RatBoomBot")
 
@@ -64,6 +64,17 @@ class TwitchBot(commands.AutoBot):
             subscriptions=subs,
             force_subscribe=True
         )
+
+        # TwitchIO 3.3.x snapshots users, awaits validation, then indexes the
+        # live mapping. Removal mid-sweep raises KeyError and ends validation
+        # for every user. Guard only this client until upstream handles removal.
+        revalidate = self.http._revalidate_all
+
+        async def revalidate_registered_tokens() -> None:
+            async with self._token_save_lock:
+                await revalidate()
+
+        self.http._revalidate_all = revalidate_registered_tokens
 
     async def setup_hook(self) -> None:
         LOGGER.info("[Startup] Running Twitch bot setup hook.")
@@ -131,26 +142,39 @@ class TwitchBot(commands.AutoBot):
     async def add_token(self, token: str, refresh: str):
         LOGGER.debug("[OAuth] Adding OAuth token to Twitch client.")
 
-        response = await super().add_token(token, refresh)
+        async with self._token_save_lock:
+            response = await super().add_token(token, refresh)
+            current = self.tokens.get(response.user_id)
+            if current is not None:
+                await save_token(self.token_database, response.user_id, current["token"], current["refresh"])
 
-        LOGGER.info(
-            "[OAuth] OAuth token accepted for user %s.",
-            response.user_id
-        )
-
-        await self._save_managed_token(response.user_id)
-
+        LOGGER.info("[OAuth] OAuth token accepted for user %s.", response.user_id)
         return response
 
-    async def _save_managed_token(self, user_id: str) -> None:
-        # Read inside the lock so delayed refresh events cannot overwrite a newer authorization.
-        async with self._token_save_lock:
-            current = self.tokens.get(user_id)
-            if current is not None:
-                await save_token(self.token_database, user_id, current["token"], current["refresh"])
-
     async def event_token_refreshed(self, payload) -> None:
-        await self._save_managed_token(payload.user_id)
+        # TwitchIO can finish an in-flight refresh even after remove_token.
+        # Delayed payloads must neither recreate a row nor replace a newer pair.
+        async with self._token_save_lock:
+            current = self.tokens.get(payload.user_id)
+            if current is not None and not await update_registered_token(
+                self.token_database, payload.user_id, current["token"], current["refresh"]
+            ):
+                await self.remove_token(payload.user_id)
+
+    async def _finish_identity_change(self, operation) -> None:
+        # Finish both the transaction and TwitchIO cleanup if the browser goes away.
+        task = asyncio.create_task(operation)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+    async def disconnect_custom_bot(self, broadcaster_id: str, *, remove_channel: bool = False) -> None:
+        async with self._token_save_lock:
+            await self._finish_identity_change(
+                self.services.chat_identity.disconnect(broadcaster_id, remove_channel=remove_channel)
+            )
 
     async def onboard_bot_account(self, token: str, user_id: str, refresh: str) -> None:
         user_id = str(user_id)
@@ -182,32 +206,34 @@ class TwitchBot(commands.AutoBot):
 
         broadcaster_id = str(broadcaster_id)
         user_id = str(user_id)
-        identity_state = self.services.chat_identity.get_state(broadcaster_id)
+        async with self._token_save_lock:
+            identities = self.services.chat_identity
+            identity_state = identities.get_state(broadcaster_id)
+            if not identity_state.premium_enabled:
+                raise ValueError("Premium custom identity access is not enabled for this channel.")
+            if user_id in {broadcaster_id, str(self.bot_id)} or user_id in self.broadcaster_ids:
+                raise ValueError("Choose a dedicated Twitch bot account that is not connected as a broadcaster.")
+            assigned_broadcaster_id = identities.custom_bot_broadcaster_id(user_id)
+            if assigned_broadcaster_id is not None and assigned_broadcaster_id != broadcaster_id:
+                raise ValueError("That Twitch account is already connected as another channel's custom bot.")
 
-        if not identity_state.premium_enabled:
-            raise ValueError("Premium custom identity access is not enabled for this channel.")
+            response = await super().add_token(token, refresh)
+            if response.user_id != user_id:
+                raise ValueError("Twitch returned a different custom bot account.")
 
-        if user_id in {broadcaster_id, str(self.bot_id)} or user_id in self.broadcaster_ids:
-            raise ValueError("Choose a dedicated Twitch bot account that is not connected as a broadcaster.")
+            async def persist_identity():
+                current = self.tokens[user_id]
+                try:
+                    await identities.connect(
+                        broadcaster_id, user_id, login, display_name,
+                        credentials=(current["token"], current["refresh"]),
+                    )
+                except Exception:
+                    if identity_state.bot_user_id != user_id:
+                        await self.remove_token(user_id)
+                    raise
 
-        assigned_broadcaster_id = self.services.chat_identity.custom_bot_broadcaster_id(user_id)
-
-        if assigned_broadcaster_id is not None and assigned_broadcaster_id != broadcaster_id:
-            raise ValueError("That Twitch account is already connected as another channel's custom bot.")
-
-        previous_user_id = identity_state.bot_user_id
-        await self.add_token(token, refresh)
-
-        try:
-            await self.services.chat_identity.connect(broadcaster_id, user_id, login, display_name)
-        except Exception:
-            if previous_user_id != user_id:
-                await delete_token(self.token_database, user_id)
-
-            raise
-
-        if previous_user_id and previous_user_id != str(user_id) and not self.services.chat_identity.is_custom_bot(previous_user_id):
-            await delete_token(self.token_database, previous_user_id)
+            await self._finish_identity_change(persist_identity())
 
         LOGGER.info("[OAuth] Custom bot account %s onboarded for broadcaster %s.", user_id, broadcaster_id)
 

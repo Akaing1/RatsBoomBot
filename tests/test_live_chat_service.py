@@ -2876,3 +2876,103 @@ async def test_recent_deletions_bound_and_expire(monkeypatch):
     service.publish_twitch(twitch_payload("Later", "1"))
     assert not service.deleted_ids["channel-1"]
     assert len(service.history("channel-1")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "GET-fallback", "PUT", "PATCH"])
+async def test_deletion_wins_over_late_twitch_pin_response(tmp_path, monkeypatch, method):
+    async with asqlite.create_pool(str(tmp_path / "pins.db")) as db:
+        await run_migrations(db)
+        live = LiveChatService(db)
+        if method != "GET-fallback":
+            message = live.publish_twitch(twitch_payload("deleted text")).as_dict()
+            if method == "PATCH":
+                assert await live.pin_message("channel-1", message)
+
+        async def delayed(route):
+            await live.remove_message("channel-1", "twitch:message-1")
+            return {"data": [{"message_id": "message-1", "message": {"text": "deleted text"}}]}
+
+        http = SimpleNamespace(request_json=AsyncMock(side_effect=delayed))
+        bot = SimpleNamespace(services=SimpleNamespace(live_chat=live), _http=http)
+        monkeypatch.setattr(dashboard_router, "get_bot", lambda: bot)
+        request = Request({"type": "http", "session": {CHANNEL_USER_ID_KEY: "channel-1", CSRF_SESSION_KEY: "csrf"}})
+        if method.startswith("GET"):
+            response = await dashboard_router.channel_pinned_chat_message(request)
+            assert response.status_code == 200
+            assert json.loads(response.body)["message"] is None
+        else:
+            action = "pin" if method == "PUT" else "pin-duration"
+            response = await dashboard_router.moderate_channel_chat_message(
+                request, action, "twitch:message-1", "csrf", "5")
+            assert response.status_code == 409
+        assert http.request_json.await_args.args[0].method == method.split("-")[0]
+        assert b"deleted text" not in response.body
+        assert live.find_message("channel-1", "twitch:message-1") is None
+        assert live.get_pinned_message("channel-1") is None
+        restarted = LiveChatService(db)
+        await restarted.setup()
+        assert restarted.get_pinned_message("channel-1") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_pin", [True, False])
+async def test_deletion_during_pin_write_and_replacement(tmp_path, monkeypatch, replace_pin):
+    async with asqlite.create_pool(str(tmp_path / "pins.db")) as db:
+        await run_migrations(db)
+        live = LiveChatService(db)
+        old = live.publish_twitch(twitch_payload("deleted text")).as_dict()
+        new = live.publish_twitch(twitch_payload("new pin", "other")).as_dict()
+        written, finish = asyncio.Event(), asyncio.Event()
+        commit = asqlite.Connection.commit
+
+        async def interrupted(connection):
+            written.set()
+            await finish.wait()
+            await commit(connection)
+
+        monkeypatch.setattr(asqlite.Connection, "commit", interrupted)
+        pending = asyncio.create_task(live.pin_message("channel-1", old))
+        await asyncio.wait_for(written.wait(), 5)
+        if replace_pin:
+            replacement = asyncio.create_task(live.pin_message("channel-1", new))
+        deletion = asyncio.create_task(live.remove_message("channel-1", old["id"]))
+        await asyncio.sleep(0)
+        finish.set()
+        assert not await pending
+        await deletion
+        if replace_pin:
+            assert await replacement
+        live.deleted_ids.clear()  # deleted row remains protected beyond replay TTL
+        assert not await live.pin_message("channel-1", old)
+        expected = new if replace_pin else None
+        assert live.get_pinned_message("channel-1") == expected
+        restarted = LiveChatService(db)
+        await restarted.setup()
+        assert restarted.get_pinned_message("channel-1") == expected
+
+
+async def test_cancel_after_pin_commit_then_delete_cannot_restore_on_restart(tmp_path, monkeypatch):
+    async with asqlite.create_pool(str(tmp_path / "pins.db")) as db:
+        await run_migrations(db)
+        live = LiveChatService(db)
+        message = live.publish_twitch(twitch_payload("deleted text")).as_dict()
+        committed, resume = asyncio.Event(), asyncio.Event()
+        commit = asqlite.Connection.commit
+
+        async def delayed(connection):
+            await commit(connection)
+            committed.set()
+            await resume.wait()
+
+        monkeypatch.setattr(asqlite.Connection, "commit", delayed)
+        pending = asyncio.create_task(live.pin_message("channel-1", message))
+        await asyncio.wait_for(committed.wait(), 5)
+        pending.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await live.remove_message("channel-1", message["id"])
+        restarted = LiveChatService(db)
+        await restarted.setup()
+        assert restarted.get_pinned_message("channel-1") is None

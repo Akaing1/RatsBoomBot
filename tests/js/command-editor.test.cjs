@@ -163,3 +163,63 @@ test('counter saves distinguish blank from zero and preserve other drafts on suc
         assert.equal(await wins.inputValue(), '0');
     } finally { await browser.close(); }
 });
+
+test('an older refresh cannot undo a save and blank Set blocks require an explicit number',
+    {skip: !chromium || !fs.existsSync(executablePath || '')}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        const page = await browser.newPage();
+        page.setDefaultTimeout(10000);
+        const definitions = [];
+        let delay = false, release;
+        const pending = new Promise(done => { release = done; });
+        await page.route('http://editor.test/**', async route => {
+            const request = route.request();
+            if (!request.url().includes('/api/')) return route.fulfill({contentType: 'text/html', body: '<html></html>'});
+            if (request.method() === 'GET') {
+                if (delay) await pending;
+                return route.fulfill({json: {items: [], counters: {wins: 9}}});
+            }
+            const {definition, value} = Object.fromEntries(new URLSearchParams(request.postData()));
+            if (definition) definitions.push(JSON.parse(definition));
+            return route.fulfill({json: {revision: 10, value: Number(value)}});
+        });
+        await page.goto('http://editor.test/channel/for-you');
+        await page.setContent(`<main><div data-workspace-page data-csrf="test">
+            <button data-workspace-tab="commands">Custom Commands</button>
+            ${fs.readFileSync('web/templates/channel/command_editor.html', 'utf8')}</div></main>`);
+        for (const path of ['web/static/js/command-canvas-model.js', 'web/static/js/command-editor.js'])
+            await page.addScriptTag({path});
+        await page.locator('[data-workspace-tab]').click();
+        await page.locator('[data-command-manage-counters]').click();
+        await page.getByText('Saved values refreshed.').waitFor();
+        delay = true;
+        const refresh = page.getByText('Refresh counters', {exact: true});
+        await refresh.click();
+        const wins = page.getByLabel('Value for wins');
+        await wins.fill('32');
+        await page.locator('.cc-counter-card').getByText('Save', {exact: true}).click();
+        await page.getByText('Saved wins.').waitFor();
+        release();
+        await refresh.waitFor();
+        assert.equal(await wins.inputValue(), '32');
+        await page.locator('[data-counter-close]').click();
+        await page.getByText('+ Add command', {exact: true}).click();
+        await page.getByLabel('Command name (without !)').fill('example');
+        await page.getByText('+ Counter', {exact: true}).click();
+        await page.getByRole('combobox', {name: 'Operation'}).selectOption('set');
+        const value = page.getByLabel('Value', {exact: true});
+        const save = page.getByRole('button', {name: 'Save', exact: true});
+        for (const invalid of ['', '1.5', '1000000001']) {
+            await value.fill(invalid);
+            await page.getByText('Run test', {exact: true}).click();
+            await save.click();
+            await page.locator('[data-command-feedback]').filter({hasText: 'Enter a whole number between -1 billion'}).waitFor();
+        }
+        assert.deepEqual(definitions, []);
+        await value.fill('0');
+        await save.click();
+        await page.getByText('Command saved.').waitFor();
+        assert.deepEqual(definitions.map(d => d.blocks.at(-1).value), [0]);
+    } finally { await browser.close(); }
+});

@@ -12,7 +12,8 @@ from aiohttp.web_runner import GracefulExit
 import asqlite
 import uvicorn
 from rich.logging import RichHandler
-from twitchio.exceptions import InvalidTokenException
+from twitchio.authentication import OAuth
+from twitchio.exceptions import HTTPException, InvalidTokenException
 
 from bot.bot import TwitchBot
 from app.connection_watchdog import watch_connection
@@ -71,12 +72,65 @@ async def run_services(bot: TwitchBot, admin_server: uvicorn.Server) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def _validate_stored_identity(oauth: OAuth, user_id: str, token: str) -> int:
+    identity = await oauth.validate_token(token)
+    if identity.user_id != user_id or not identity.login or identity.client_id != settings.CLIENT_ID:
+        raise RuntimeError(f"OAuth identity mismatch for user {user_id}. Authorization not activated.")
+    return identity.expires_in
+
+
+async def _needs_rotation(oauth: OAuth, user_id: str, token: str) -> bool:
+    try:
+        expires_in = await _validate_stored_identity(oauth, user_id, token)
+    except HTTPException as error:
+        if error.status == 401:
+            return True
+        raise
+
+    # TwitchIO refreshes at <= 3600 seconds. Leave time for its own validation.
+    return expires_in <= 3660
+
+
+async def _rotate_stored_token(oauth: OAuth, database, user_id: str, token: str, refresh: str):
+    try:
+        pair = await oauth.refresh_token(refresh)
+    except HTTPException as error:
+        raise InvalidTokenException("OAuth refresh failed", type_="refresh", original=error) from None
+
+    if not pair.access_token or not pair.refresh_token:
+        raise RuntimeError(f"Incomplete OAuth response for user {user_id}. Stored authorization retained.")
+
+    # TwitchIO add_token does not expose a rotated pair if validation then
+    # fails. Checkpoint it before validation. No runtime services are active
+    # until every stored identity has been verified, including on restart.
+    async with database.acquire() as connection:
+        updated = await connection.fetchone(
+            """UPDATE tokens SET token = ?, refresh = ?
+               WHERE user_id = ? AND token = ? AND refresh = ? RETURNING user_id""",
+            (pair.access_token, pair.refresh_token, user_id, token, refresh),
+        )
+    if updated is None:
+        raise RuntimeError(f"Stored authorization changed for user {user_id}. Restart to reload it.")
+    return pair.access_token, pair.refresh_token
+
+
 async def load_stored_tokens(bot: TwitchBot, database, tokens) -> tuple[str, ...]:
+    oauth = OAuth(client_id=settings.CLIENT_ID, client_secret=settings.CLIENT_SECRET)
+    try:
+        return await _restore_authorizations(bot, database, tokens, oauth)
+    finally:
+        await oauth.close()
+
+
+async def _restore_authorizations(bot: TwitchBot, database, tokens, oauth: OAuth) -> tuple[str, ...]:
     invalid_user_ids = []
 
     for user_id, token, refresh_token in tokens:
         for attempt in range(3):
             try:
+                if await _needs_rotation(oauth, user_id, token):
+                    token, refresh_token = await _rotate_stored_token(oauth, database, user_id, token, refresh_token)
+                    await _validate_stored_identity(oauth, user_id, token)
                 await bot.add_token(token, refresh_token)
                 break
             except InvalidTokenException as error:
@@ -92,7 +146,7 @@ async def load_stored_tokens(bot: TwitchBot, database, tokens) -> tuple[str, ...
                     LOGGER.warning("[OAuth] Refresh rejected for user %s. Reloading authorizations.", user_id)
                     invalid_user_ids.append(user_id)
                     break
-            except (ClientError, TimeoutError):
+            except (HTTPException, ClientError, TimeoutError):
                 pass
 
             # Leave the exception handler before raising. TwitchIO may include
