@@ -612,7 +612,11 @@ test('followers virtualize rows, lazy-load avatars, and preserve expanded rows a
         const requested = await page.evaluate(() => profileCalls.flatMap(url => new URL(url, location.href).searchParams.get('ids').split(',')));
         assert.ok(new Set(requested).size < 35, 'Pictures are not fetched for the entire page');
         await page.locator('.follower-expand').first().click();
-        await page.waitForTimeout(100);
+        // Expansion changes the measured offsets, then queues a virtual-window render.
+        await page.waitForFunction(() => {
+            const content = document.querySelector('#follower-1 .follower-detail-content');
+            return content?.offsetHeight > 0 && !content.getAnimations().length;
+        });
         await page.locator('[name=page_size]').focus();
         const panel = page.locator('.followers-table-wrap');
         const callsBefore = await page.evaluate(() => calls.length);
@@ -625,9 +629,15 @@ test('followers virtualize rows, lazy-load avatars, and preserve expanded rows a
         await page.waitForFunction(() => document.querySelector('.follower-name')?.textContent.startsWith('User001'));
         assert.equal(await page.locator('.follower-expand').first().getAttribute('aria-expanded'), 'true');
         assert.equal(await page.locator('#follower-1').isVisible(), true);
-        const last = page.locator('.follower-name').last();
-        const lastIndex = await last.evaluate(node => Number(node.closest('[data-follower-index]').dataset.followerIndex));
-        await last.focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+        // ResizeObserver can change which row is last between two locator calls.
+        // Capture and focus the same boundary row without scrolling it into view.
+        const lastIndex = await page.locator('.follower-name').last().evaluate(node => {
+            node.focus({preventScroll: true});
+            return Number(node.closest('[data-follower-index]').dataset.followerIndex);
+        });
+        await page.keyboard.press('Tab');
+        assert.equal(await page.locator('.follower-favorite:focus').getAttribute('aria-label'), `Raid favorite: user${lastIndex + 1}`);
+        await page.keyboard.press('Tab');
         assert.equal(await page.evaluate(() => Number(document.activeElement.closest('[data-follower-index]').dataset.followerIndex)), lastIndex + 1, 'Keyboard navigation reaches unmounted rows');
     } finally { await browser.close(); }
 });
