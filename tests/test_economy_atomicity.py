@@ -10,6 +10,8 @@ from bot.services.engagement.redeems import RedeemService
 from bot.shared.commands.points import PointsCommands
 from bot.shared.events.redeems import RedeemEvents
 from loyalty.service import PointsService
+from pets import PetService
+from pets.passives import GAMBLE_LOSS_REFUND
 from storage import recap_events
 from storage.migration_runner import run_migrations
 from web.viewer import routers
@@ -108,12 +110,34 @@ async def test_accept_once_and_recheck_both_balances(points, monkeypatch):
 
 
 @pytest.mark.parametrize("surface", ["chat", "web"])
-async def test_refund_matches_settlement(points, monkeypatch, surface):
-    points.pets = NS(gamble_win_chance=AsyncMock(return_value=0), gamble_loss_refund=AsyncMock(side_effect=[10, 0]))
+@pytest.mark.parametrize("initial,replacement,roll,balance,refund", [
+    ("Little Rat", None, .52, 910, 10),
+    ("Little Rat", "Silly Bat", .52, 910, 10),
+    ("Silly Bat", "Little Rat", .52, 1100, 0),
+    ("Silly Bat", "Little Rat", .56, 900, 0),
+])
+async def test_refund_matches_settlement(points, monkeypatch, surface, initial, replacement, roll, balance, refund):
+    pets = points.pets = PetService(points.db)
+    await pets.grant_rat("b", GAMBLE_LOSS_REFUND)
+    await pets.grant_bat("b")
+    await pets.equip("b", initial)
+    original = points.settle_wager
+
+    async def swap_before_settlement(*args, **kwargs):
+        if replacement:
+            await pets.equip("b", replacement)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(points, "settle_wager", swap_before_settlement)
+    monkeypatch.setattr(pets, "gamble_benefits", AsyncMock(wraps=pets.gamble_benefits))
+    monkeypatch.setattr("random.random", lambda: roll)
     commands, ctx = chat(points)
     if surface == "chat":
-        await commands.handler.gamble(ctx, "100", "points")
-        assert "refunded 10 points" in ctx.send.await_args.args[0]
+        await commands.points_gamble.callback(commands, ctx, "100")
+        if refund:
+            assert "refunded 10 points" in ctx.send.await_args.args[0]
+        else:
+            ctx.send.assert_not_awaited()
     else:
         profile = {"identity": {"login": "bob", "user_id": "b"}, "channel": {"login": "garden", "id": "c"}}
         context = (points.db, commands.bot.services, profile, PointsConfig(), "token")
@@ -122,9 +146,14 @@ async def test_refund_matches_settlement(points, monkeypatch, surface):
         monkeypatch.setattr(routers, "claim_viewer_action", AsyncMock(return_value=True))
         req = NS(session={})
         await routers.viewer_gamble(req, "garden", "100", "token")
-        assert req.session[routers.GAMBLE_RESULT_KEY]["refund"] == 10
-    points.pets.gamble_loss_refund.assert_awaited_once()
-    assert await points.get_points("c", "b") == 910
+        result = req.session[routers.GAMBLE_RESULT_KEY]
+        assert (result["refund"], result["balance"], result["won"]) == (refund, balance, balance > 1000)
+    pets.gamble_benefits.assert_awaited_once_with("b")
+    assert await points.get_points("c", "b") == balance
+    assert (await pets.get_equipped_pet("b")).display_name == (replacement or initial)
+    async with points.db.acquire() as conn:
+        totals = await conn.fetchone("SELECT winnings, losses FROM viewer_gambling_totals WHERE user_id='b'")
+        assert (totals["winnings"], totals["losses"]) == (max(balance - 1000, 0), max(1000 - balance, 0))
 
 
 async def test_old_accept_cannot_remove_replacement(points, monkeypatch):

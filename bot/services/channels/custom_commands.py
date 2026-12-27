@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from twitchio.exceptions import HTTPException, MessageRejectedError
 
+from bot.shared_chat import twitch_command_text
 from storage.custom_commands import list_commands, run_command
 
 
@@ -48,13 +49,15 @@ class CustomCommandService:
         command = self.commands.get(channel, {}).get(ctx.invoked_with.casefold())
         if not command or not command['enabled'] or 'trigger' in command:
             return
-        parts = ctx.message.text[len(ctx.prefix):].strip().split(maxsplit=1)
+        parts = twitch_command_text(ctx.message)[len(ctx.prefix):].strip().split(maxsplit=1)
         await self._run(ctx, command, parts[1] if len(parts) > 1 else '')
 
     async def handle_chat(self, bot, payload):
         from config.settings import settings
         text = payload.text.strip().casefold()
-        if not text or text.startswith(settings.PREFIX.casefold()) or str(payload.chatter.id) == str(bot.bot_id):
+        if not text or str(payload.chatter.id) == str(bot.bot_id):
+            return
+        if twitch_command_text(payload).lstrip().casefold().startswith(settings.PREFIX.casefold()):
             return
         commands = self.commands.get(str(payload.broadcaster.id), {})
         for name in sorted(commands):

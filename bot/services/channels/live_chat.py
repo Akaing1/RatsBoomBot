@@ -14,7 +14,7 @@ import httpx
 import grpc
 
 from bot.profiles import get_active_profile
-from bot.shared_chat import is_shared_message
+from bot.shared_chat import is_shared_message, twitch_command_text
 from bot.services.channels.chat_notices import notification_details
 from bot.services.channels.dashboard_activity import DashboardActivityHistory
 from bot.services.channels.stream_together import StreamTogetherService
@@ -128,7 +128,10 @@ class YouTubeReconnectRequired(ValueError):
 class LiveChatService:
     DELETE_TTL_SECONDS = 120
     DELETE_LIMIT = 1000
-
+    # Local fallback when Twitch's resolution event is lost during a disconnect.
+    AUTOMOD_RETENTION = timedelta(minutes=10)
+    AUTOMOD_PENDING_LIMIT = 250
+    AUTOMOD_RESOLVED_LIMIT = 1000
 
     def __init__(self, db, *, bot=None):
         self.db = db
@@ -153,6 +156,7 @@ class LiveChatService:
         self.activity_history = DashboardActivityHistory(db)
         self.mod_actions = self.activity_history.mod_actions
         self.automod_messages: dict[str, dict[str, dict[str, object]]] = defaultdict(dict)
+        self._resolved_automod: dict[str, OrderedDict[str, datetime]] = defaultdict(OrderedDict)
         self.message_ids: dict[str, set[str]] = defaultdict(set)
         self.message_id_order: dict[str, deque[str]] = defaultdict(deque)
         self.command_response_ids: dict[str, set[str]] = defaultdict(set)
@@ -295,7 +299,8 @@ class LiveChatService:
             source_channel_name=str(getattr(source or payload.broadcaster, "display_name", "") or getattr(source or payload.broadcaster, "name", "") or source_id),
             source_message_id=str(getattr(payload, "source_id", "") or message_id),
             platform="twitch",
-            kind="chat" if notice else "command" if self._consume_command_response(broadcaster_id, message_id) else self._classify(broadcaster_id, message_text, twitch=not shared),
+            kind="chat" if notice else "command" if self._consume_command_response(broadcaster_id, message_id) else self._classify(
+                broadcaster_id, twitch_command_text(payload), twitch=not shared),
             username=username,
             display_name=display_name,
             message=message_text,
@@ -1293,21 +1298,62 @@ class LiveChatService:
         })
         self.activity_history.changed(broadcaster_id, 'mod_actions')
 
+    def prune_automod(self, channel: str | None = None) -> None:
+        """Expire lost updates on dashboard read and while a channel is idle."""
+        cutoff = datetime.now(UTC) - self.AUTOMOD_RETENTION
+        cutoff_text = cutoff.isoformat()
+        channels = {channel} if channel is not None else self.automod_messages.keys() | self._resolved_automod.keys()
+        for channel_id in channels:
+            pending = self.automod_messages.get(channel_id)
+            if pending is not None:
+                # All held_at values below are normalized to UTC before storage.
+                for message_id, message in list(pending.items()):
+                    if message["held_at"] <= cutoff_text:
+                        del pending[message_id]
+                if not pending:
+                    del self.automod_messages[channel_id]
+            resolved = self._resolved_automod.get(channel_id)
+            if resolved is not None:
+                while resolved and next(iter(resolved.values())) <= cutoff:
+                    resolved.popitem(last=False)
+                if not resolved:
+                    del self._resolved_automod[channel_id]
+
     def hold_automod_message(self, payload) -> None:
         broadcaster_id = str(payload.broadcaster.id)
+        message_id = str(payload.message_id)
+        now = datetime.now(UTC)
+        held_at = getattr(payload, "held_at", None) or now
+        held_at = held_at.astimezone(UTC) if held_at.tzinfo else held_at.replace(tzinfo=UTC)
+        resolved_at = self._resolved_automod.get(broadcaster_id, {}).get(message_id)
+        cutoff = now - self.AUTOMOD_RETENTION
+        if held_at <= cutoff or (resolved_at is not None and resolved_at > cutoff):
+            return
+        pending = self.automod_messages[broadcaster_id]
+        if message_id in pending:
+            return
         user = payload.user
-        self.automod_messages[broadcaster_id][str(payload.message_id)] = {
-            "id": str(payload.message_id),
+        pending[message_id] = {
+            "id": message_id,
             "username": str(user.name),
             "display_name": str(getattr(user, "display_name", None) or user.name),
             "message": str(payload.text),
             "reason": str(getattr(payload, "reason", None) or getattr(payload, "category", None) or "AutoMod"),
             "level": getattr(payload, "level", None),
-            "held_at": payload.held_at.isoformat() if getattr(payload, "held_at", None) else datetime.now(UTC).isoformat()
+            "held_at": min(held_at, now).isoformat()
         }
+        if len(pending) > self.AUTOMOD_PENDING_LIMIT:
+            del pending[min(pending, key=lambda key: pending[key]["held_at"])]
 
     def resolve_automod_message(self, broadcaster_id: str, message_id: str) -> None:
-        self.automod_messages[str(broadcaster_id)].pop(str(message_id), None)
+        broadcaster_id, message_id = str(broadcaster_id), str(message_id)
+        self.automod_messages.get(broadcaster_id, {}).pop(message_id, None)
+        # Updates can precede the hold or be followed by its replay on reconnect.
+        resolved = self._resolved_automod[broadcaster_id]
+        resolved[message_id] = datetime.now(UTC)
+        resolved.move_to_end(message_id)
+        if len(resolved) > self.AUTOMOD_RESOLVED_LIMIT:
+            resolved.popitem(last=False)
 
     def record_community_activity(self, broadcaster_id, kind, user, *, occurred_at=None, viewer_count=None):
         broadcaster_id = str(broadcaster_id)
@@ -1334,6 +1380,7 @@ class LiveChatService:
 
     def get_moderation_activity(self, broadcaster_id: str) -> dict[str, list[dict[str, object]]]:
         broadcaster_id = str(broadcaster_id)
+        self.prune_automod(broadcaster_id)
         return {
             "mod_actions": list(self.mod_actions.get(broadcaster_id, ())),
             "automod": sorted(

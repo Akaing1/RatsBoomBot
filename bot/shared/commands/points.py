@@ -6,6 +6,7 @@ from twitchio.ext import commands
 
 from bot.profiles import FeatureName, GlobalCommandGroup, PointsConfig, get_active_profile, render_profile_message
 from config.settings import settings
+from pets.service import GambleBenefits
 from loyalty.service import PendingDuel
 from bot.shared.commands.converters import LocalizedUser
 from bot.shared.commands.helpers import get_context_broadcaster_id, is_feature_enabled, is_global_group_enabled
@@ -381,8 +382,8 @@ class PointsCommandHandler:
             return
 
         pets = getattr(services, "pets", None)
-        win_chance = await pets.gamble_win_chance(user_id, config.gamble_win_chance) if pets is not None else config.gamble_win_chance
-        won = random.random() < win_chance
+        benefits = await pets.gamble_benefits(user_id) if pets is not None else GambleBenefits()
+        won = random.random() < benefits.win_chance(config.gamble_win_chance)
 
         try:
             settlement = await services.points.settle_wager(
@@ -391,7 +392,7 @@ class PointsCommandHandler:
                 username=username,
                 bet=gamble_amount,
                 payout=gamble_amount * 2 if won else 0,
-                game="gamble", with_refund=True,
+                game="gamble", with_refund=True, gamble_benefits=benefits,
                 channel_name=str(getattr(ctx.broadcaster, "login", broadcaster_id))
             )
         except Exception:

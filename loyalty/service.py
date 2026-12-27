@@ -7,6 +7,7 @@ from weakref import WeakValueDictionary
 from dataclasses import dataclass
 
 from config.settings import settings
+from pets.service import GambleBenefits
 from storage.transactions import immediate_transaction
 
 from bot.profiles import FeatureName, get_active_profile
@@ -493,7 +494,11 @@ class PointsService:
 
         return remaining_points
 
-    async def settle_wager(self, broadcaster_id: str, user_id: str, username: str, bet: int, payout: int, game: str | None = None, channel_name: str | None = None, *, color: str | None = None, with_refund: bool = False) -> int | tuple[int, int] | None:
+    async def settle_wager(
+        self, broadcaster_id: str, user_id: str, username: str, bet: int, payout: int,
+        game: str | None = None, channel_name: str | None = None, *, color: str | None = None,
+        with_refund: bool = False, gamble_benefits: GambleBenefits | None = None,
+    ) -> int | tuple[int, int] | None:
         broadcaster_id = str(broadcaster_id)
         user_id = str(user_id)
 
@@ -509,7 +514,13 @@ class PointsService:
                 if before is None or before["points"] < bet:
                     return None
 
-                refund = await self.pets.gamble_loss_refund(user_id, bet, connection) if game == "gamble" and payout == 0 and self.pets is not None else 0
+                refund = 0
+                if game == "gamble" and payout == 0:
+                    if gamble_benefits is not None:
+                        refund = gamble_benefits.loss_refund(bet)
+                    elif self.pets is not None:
+                        # Direct settlement callers may not have rolled through chat or the dashboard.
+                        refund = await self.pets.gamble_loss_refund(user_id, bet, connection)
                 # A single balance transition prevents transient zeroes on all-in wins and refunds.
                 ending = before["points"] - bet + payout + refund
                 await connection.execute("""

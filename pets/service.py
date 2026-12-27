@@ -90,6 +90,19 @@ class EquippedPet:
         return PASSIVES[self.passive_type].description
 
 
+@dataclass(frozen=True)
+class GambleBenefits:
+    """Odds and loss protection from the same equipped pet at roll time."""
+    passive_type: str | None = None
+    bps: int = 0
+
+    def win_chance(self, base_chance: float) -> float:
+        return min(1.0, base_chance + (self.bps / 10_000 if self.passive_type == GAMBLE_ODDS else 0))
+
+    def loss_refund(self, bet: int) -> int:
+        return bet * self.bps // 10_000 if self.passive_type == GAMBLE_LOSS_REFUND else 0
+
+
 class PetService:
     def __init__(self, db):
         self.db = db
@@ -342,12 +355,15 @@ class PetService:
         pet = await self.get_equipped_pet(user_id, connection)
         return pet.effective_passive_bps if pet is not None and pet.passive_type == passive_type else 0
 
+    async def gamble_benefits(self, user_id: str, connection=None) -> GambleBenefits:
+        pet = await self.get_equipped_pet(user_id, connection)
+        return GambleBenefits(pet.passive_type, pet.effective_passive_bps) if pet else GambleBenefits()
+
     async def gamble_win_chance(self, user_id: str, base_chance: float) -> float:
-        from pets.passives import GAMBLE_ODDS
-        return min(1.0, base_chance + await self.bonus_bps(user_id, GAMBLE_ODDS) / 10_000)
+        return (await self.gamble_benefits(user_id)).win_chance(base_chance)
 
     async def gamble_loss_refund(self, user_id: str, bet: int, connection=None) -> int:
-        return (bet * await self.bonus_bps(user_id, GAMBLE_LOSS_REFUND, connection)) // 10_000
+        return (await self.gamble_benefits(user_id, connection)).loss_refund(bet)
 
     async def grant_bat(self, user_id: str) -> EquippedPet:
         return await self.grant_pet(user_id, BAT_ID, SUMMON_PASSIVES[BAT_ID])

@@ -55,10 +55,10 @@ async def chat(tmp_path):
         for component in (RaidBossCommands, SocialCommands, PointsCommands):
             await bot.add_component(component(bot))
 
-        async def dispatch(text, mod=False):
+        async def dispatch(text, mod=False, reply=None):
             send.reset_mock()
             bot.dispatch.reset_mock()
-            msg = Mock(spec=ChatMessage, text=text, reply=None, source_broadcaster=None, id="m",
+            msg = Mock(spec=ChatMessage, text=text, reply=reply, source_broadcaster=None, id="m",
                        broadcaster=NS(id="1", name="garden"), chatter=NS(id="2", name="alice", moderator=mod))
             await bot.event_message(msg)
             assert msg.text == text
@@ -167,3 +167,41 @@ async def test_overlay_recognizes_commands_without_dispatching(chat):
     assert not bot.services.command_slowmode.deadlines
     async with bot.services.raid_bosses.db.acquire() as conn:
         assert (await conn.fetchone("SELECT points FROM viewers WHERE user_id='2'"))["points"] == 20000
+
+
+async def test_reply_arguments_and_overlay_preserve_original_message(chat):
+    from bot.services.channels.live_chat import LiveChatService
+
+    bot, dispatch = chat
+    live = LiveChatService(None, bot=bot)
+    custom = bot.services.custom_commands
+    command = {"enabled": True}
+    custom.commands["1"] = {
+        "hello": command,
+        "phrase": {"enabled": True, "trigger": {"mode": "contains", "phrase": "target"}},
+    }
+    custom._run = AsyncMock()
+    reply = NS(parent_user=NS(mention="@one"))
+
+    for text, parent, args in [
+        ("!hello target text", None, "target text"),
+        ("@one !hello target  text", reply, "target  text"),
+        ("@one !hello", reply, ""),
+        ("!hello @one target", reply, "@one target"),
+    ]:
+        custom._run.reset_mock()
+        assert await dispatch(text, reply=parent) is None
+        error = bot.dispatch.call_args.kwargs["payload"]
+        await bot.event_command_error(error)
+        await custom.handle_chat(bot, error.context.message)
+        custom._run.assert_awaited_once_with(error.context, command, args)
+
+    commands = ["@one !hello target", "@one !raidf buyt berserk", "@one !petals"]
+    ordinary = ["@other !hello target", "@one just talking", "@one !raid shop"]
+    for text in commands + ordinary:
+        live.publish_twitch(NS(text=text, id=text, broadcaster=NS(id="1"), chatter=NS(id="2", name="alice"),
+                               reply=reply if text != ordinary[-1] else None))
+    assert [row["message"] for row in live.history("1", "commands")] == commands
+    assert [row["message"] for row in live.history("1", "chat")] == ordinary
+    assert "acquired" in await dispatch(commands[1], reply=reply)
+    assert (await bot.services.raid_bosses.get_inventory("1", "2"))[-1]["berserk"] == 1
