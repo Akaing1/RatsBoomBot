@@ -234,3 +234,9 @@ select.access-badge { cursor: pointer; font: inherit; font-size: 12px; padding: 
 .community-more .community-collapse { display: none; }
 .community-more[open] .community-expand { display: none; }
 .community-more[open] .community-collapse { display: inline; }
+
+.account-discord { min-width: 0; overflow-wrap: anywhere; }
+.account-discord p, .account-discord li { font-size: 14px; line-height: 1.5; }
+.account-discord [data-actions] { display: flex; flex-wrap: wrap; gap: 8px; }
+.account-discord .button { min-height: 44px; }
+.account-discord ul { padding-inline-start: 18px; max-height: 14rem; overflow: auto; }
