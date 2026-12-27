@@ -306,3 +306,19 @@ async def test_partial_active_results_cannot_select_a_chat(service):
     with pytest.raises(YouTubeBudgetPause):
         await service._find_active_live_chat("owner")
     assert not service.active_youtube_chat_ids
+
+
+async def test_partial_upcoming_page_preserves_nearer_valid_hint(service):
+    service._watch_youtube = AsyncMock()
+    await service.set_youtube_discovery("owner", True)
+    budget = service.discovery_budget
+    key = service._youtube_owner("owner")
+    budget.schedule(key, NOW + 120)
+    service.client.get.return_value = response({
+        "items": [{"snippet": {"channelId": "yt", "scheduledStartTime":
+                               datetime.fromtimestamp(NOW + 7200, UTC).isoformat()}}],
+        "nextPageToken": "more",
+    })
+    await service._youtube_upcoming("owner")
+    permit = budget.reserve(key, "liveBroadcasts.list", NOW)
+    assert budget.finish(permit, NOW, live=False) <= NOW + 144

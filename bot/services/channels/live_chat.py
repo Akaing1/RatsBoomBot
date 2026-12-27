@@ -2035,7 +2035,10 @@ class LiveChatService:
                 continue
         # Only a complete schedule response can invalidate an earlier start hint.
         if starts or not response.get("nextPageToken"):
-            await self._budget_call(self.discovery_budget.schedule, permit.owner, min(starts, default=None))
+            await self._budget_call(
+                self.discovery_budget.schedule, permit.owner, min(starts, default=None),
+                partial_since=int(time.time()) - 1800 if response.get("nextPageToken") else None,
+            )
 
     def _matching_youtube_chat(self, broadcaster_id, response):
         if broadcaster_id in self._youtube_independent and response.get("nextPageToken"):
