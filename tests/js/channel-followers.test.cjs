@@ -129,6 +129,12 @@ test('automatic shoutouts share the whitelist, remain pinned and confirm removal
         await toggle.click();
         await confirmation.click();
         await page.waitForFunction(() => document.querySelector('.follower-shoutout').getAttribute('aria-checked') === 'false');
+        // Confirmation can scroll the panel, which temporarily locks sorting during column snap.
+        await page.waitForFunction(() => {
+            const panel = document.querySelector('.followers-table-wrap');
+            const settled = panel.scrollLeft === 0 || Math.abs(Math.max(1080, panel.clientWidth) * .56 - panel.scrollLeft) <= 1;
+            return settled && !document.querySelector('[data-followers-columns]').disabled;
+        });
         await page.click('[data-followers-sort=automatic_shoutout]');
         assert.equal(await page.locator('[data-followers-column=automatic_shoutout]').getAttribute('aria-sort'), 'descending');
         await page.locator('[data-followers-columns]').click();
