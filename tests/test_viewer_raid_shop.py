@@ -141,7 +141,22 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
                 assert "You won 50 Crumbs" not in (await client.get(win.headers["location"])).text
                 now[0] += 6
                 monkeypatch.setattr("web.viewer.routers.random.random", lambda: 1.0)
-                loss = await client.post(gamble_url, data={"csrf_token": csrf, "amount": "all"}, follow_redirects=False)
+                stake = await points.get_points("channel-2", "user-1")
+                assert f'name="confirmed_amount" value="{stake}"' in result.text
+                all_bet = {"csrf_token": csrf, "amount": "all"}
+                for invalid in (None, "-1", "1.2", "9" * 20):
+                    data = all_bet if invalid is None else dict(all_bet, confirmed_amount=invalid)
+                    assert (await client.post(gamble_url, data=data)).status_code == 400
+                for stale in (stake - 50, stake + 50):
+                    changed = await client.post(
+                        gamble_url, data=dict(all_bet, confirmed_amount=str(stale)), follow_redirects=True,
+                    )
+                    assert "No bet was placed" in changed.text
+                    assert await points.get_points("channel-2", "user-1") == stake
+                    now[0] += 6
+                confirmed = dict(all_bet, confirmed_amount=str(stake))
+                loss = await client.post(gamble_url, data=confirmed, follow_redirects=False)
+                assert (await client.post(gamble_url, data=confirmed)).status_code == 429
                 assert "You lost" in (await client.get(loss.headers["location"])).text
                 assert await points.get_points("channel-2", "user-1") == 0
                 assert await points.get_points("channel-1", "user-1") == original_balance["points"]
@@ -154,7 +169,7 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
                 assert other_totals["losses"] > 0
                 assert original_totals is None
                 now[0] += 6
-                empty_bet = await client.post(gamble_url, data={"csrf_token": csrf, "amount": "all"}, follow_redirects=True)
+                empty_bet = await client.post(gamble_url, data=dict(all_bet, confirmed_amount="0"), follow_redirects=True)
                 assert "You have no points to gamble" in empty_bet.text
                 assert await points.get_points("channel-2", "user-1") == 0
 
