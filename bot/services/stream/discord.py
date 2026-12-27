@@ -119,6 +119,71 @@ class DiscordStreams:
             except Exception:
                 LOGGER.warning("[Discord] Stream notification failed for channel %s.", route.channel_id)
 
+    async def verified_uploads(self, services, link, now, batch, response):
+        """Staging only. Caller owns subscription validity and videos.list verification."""
+        from bot.services.channels.youtube_websub import verified_candidates
+        deadline = time.monotonic() + (link.expires_at - now).total_seconds()
+        candidates = verified_candidates(link, now, batch, response)
+        if not link.connected_at or not candidates:
+            return
+        # Freeze verified metadata and opted-in destinations before the first delivery.
+        uploads = [(item["id"], item["snippet"].get("channelTitle") or "Streamer",
+                    item["snippet"].get("title")) for item in response["items"] if item["id"] in candidates]
+        await self._media(services, link.broadcaster_id, "upload", uploads,
+                          "https://www.youtube.com/watch?v=", link, deadline)
+
+    async def published_clip(self, services, owner, clip):
+        """Accept a completed Get Clips result, never a create request or edit link."""
+        slug = clip.get("id")
+        if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", slug):
+            return
+        base = "https://clips.twitch.tv/"
+        if clip.get("broadcaster_id") == owner and clip.get("url") == base + slug:
+            await self._media(services, owner, "clip",
+                              [(slug, clip.get("broadcaster_name") or "Streamer", clip.get("title"))], base)
+
+    async def _media(self, services, owner, kind, items, base, link=None, deadline=None):
+        if not settings.DISCORD_WEBHOOK_KEY or not isinstance(owner, str) or not ID.fullmatch(owner):
+            return
+        broadcaster = services.broadcasters.get_broadcasters().get(owner)
+        if broadcaster is None:
+            return
+
+        def active():
+            return (services.broadcasters.get_broadcasters().get(owner) is broadcaster
+                    and (deadline is None or time.monotonic() < deadline))
+
+        db = services.db
+        async with db.acquire() as connection:
+            if link is not None and not await connection.fetchone(
+                """SELECT 1 FROM youtube_chat_connections
+                   WHERE broadcaster_id=? AND youtube_channel_id=? AND connected_at=?""",
+                (owner, link.channel_id, link.connected_at),
+            ):
+                return
+            rows = await connection.fetchall(
+                "SELECT * FROM discord_destinations WHERE broadcaster_id=? AND revoking=0", (owner,))
+        for row in rows:
+            try:
+                event = json.loads(row["events"])[kind]
+                if event["enabled"] is not True:
+                    continue
+                webhook = hook_url(row)
+            except Exception:
+                LOGGER.warning("[Discord] Cannot prepare destination %s.", row["id"])
+                continue
+            for identity, name, title in items:
+                try:
+                    content = render(kind, event["template"], streamer=name, title=title, url=base + identity)
+                    route = Route(row["guild_id"], row["channel_id"], webhook,
+                                  row["id"], row["revision"], content)
+                    async with self.lock:
+                        if webhook not in self.invalid_urls and active():
+                            key = (owner, f"{kind}:{identity}", route.guild_id, route.channel_id)
+                            await self._deliver(db, route, key, name, active=active, link=link)
+                except Exception:
+                    LOGGER.warning("[Discord] Cannot deliver %s to destination %s.", kind, row["id"])
+
     async def _ready(self):
         delay = self.resume_at - time.monotonic()
         if delay > 30:
@@ -127,7 +192,7 @@ class DiscordStreams:
             await asyncio.sleep(delay)
         return True
 
-    async def _deliver(self, db, route, key, login):
+    async def _deliver(self, db, route, key, login, *, active=None, link=None):
         async with db.acquire() as connection:
             if await connection.fetchone(f"SELECT 1 FROM discord_stream_posts WHERE {KEY}", key):
                 return
@@ -137,14 +202,16 @@ class DiscordStreams:
             for attempt in range(3):
                 if not await self._ready():
                     break
+                if active is not None and not active():
+                    return
                 if route.destination is not None:
                     async with db.acquire() as connection:
-                        active = await connection.fetchone(
+                        destination = await connection.fetchone(
                             """SELECT 1 FROM discord_destinations
                                WHERE broadcaster_id=? AND id=? AND revision=? AND revoking=0""",
                             (key[0], route.destination, route.revision),
                         )
-                    if not active:
+                    if not destination:
                         return
                 try:
                     status, data = await self._request(session, route.url)
@@ -171,17 +238,29 @@ class DiscordStreams:
                         claim += """ WHERE EXISTS (SELECT 1 FROM discord_destinations
                                     WHERE broadcaster_id=? AND id=? AND revision=? AND revoking=0)"""
                         params += (key[0], route.destination, route.revision)
+                    if link is not None:
+                        claim += """ AND EXISTS (SELECT 1 FROM youtube_chat_connections
+                                    WHERE broadcaster_id=? AND youtube_channel_id=? AND connected_at=?)"""
+                        params += (key[0], link.channel_id, link.connected_at)
                     claimed = await connection.fetchone(claim + " RETURNING stream_id", params)
                 if not claimed:
+                    return
+                if active is not None and not active():
+                    async with db.acquire() as connection:
+                        await connection.execute(f"DELETE FROM discord_stream_posts WHERE {KEY}", key)
                     return
                 try:
                     status, data = await self._request(session, route.url, payload)
                 except aiohttp.ClientConnectorError:
                     # No connection was established, so the request did not reach Discord.
                     status, data = None, {}
-                if status in (None, 429):
+                # Explicit rejections are safe to replay after correction. Leave
+                # uncertain responses (timeouts, 5xx) claimed across restarts.
+                if status in (None, 429) or (active is not None and status in (400, 401, 403, 404)):
                     async with db.acquire() as connection:
                         await connection.execute(f"DELETE FROM discord_stream_posts WHERE {KEY}", key)
+                    if status not in (None, 429):
+                        break
                     if status is None and attempt < 2:
                         await asyncio.sleep(2 ** attempt)
                     continue
