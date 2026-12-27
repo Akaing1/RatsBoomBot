@@ -72,6 +72,32 @@ def database_ready():
     return len(rows)
 
 
+def websub_smoke():
+    """Exercise the deployed parser with synthetic bytes only."""
+    from datetime import UTC, datetime, timedelta
+    import hmac
+    from runpy import run_path
+    from types import SimpleNamespace
+
+    # Avoid initializing unrelated channel services or loading OAuth configuration.
+    feed = SimpleNamespace(**run_path(str(ROOT / "bot/services/channels/youtube_websub.py")))
+
+    now = datetime.now(UTC)
+    channel = "UC" + "a" * 22
+    link = feed.Subscription("smoke", channel, b"x" * 32, now, now + timedelta(minutes=1))
+    body = f"""<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
+        <link rel="self" href="{feed.topic(channel)}"/>
+        <entry><id>yt:video:00000000001</id><yt:videoId>00000000001</yt:videoId>
+        <yt:channelId>{channel}</yt:channelId></entry></feed>""".encode()
+    signature = "sha256=" + hmac.digest(link.secret, body, "sha256").hex()
+    require(feed.notification_ids(link, now, body, signature) == ("00000000001",), "upload parser failed")
+    try:
+        feed.notification_ids(link, now, body + b" ", signature)
+    except ValueError:
+        return
+    raise ValueError("modified upload accepted")
+
+
 def verify(sha, version, since):
     require(re.fullmatch("[a-f0-9]{40}", sha), "invalid candidate")
     token, pid = state(sha, version, since)
@@ -81,6 +107,7 @@ def verify(sha, version, since):
             and health.get("version") == version, "health mismatch")
     require(b'action="/admin/login"' in get("/admin/login"), "login form missing")
     migrations = database_ready()
+    websub_smoke()
     until = int(time.time())
     require(15 <= until - since <= 180, "invalid startup window")
     rows = run("journalctl", "--no-pager", "-u", UNIT, "_SYSTEMD_INVOCATION_ID=" + token,
@@ -95,7 +122,7 @@ def verify(sha, version, since):
         ready += int("Application startup complete" in message)
     require(state(sha, version, since) == (token, pid), "service changed during check")
     print(json.dumps(dict(sha=sha, invocation=token, pid=pid, since_epoch=since, until_epoch=until,
-                          records=len(rows), startup=ready, errors=errors, health=True, login=True, migrations=migrations)))
+                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, migrations=migrations)))
     require(ready == 1 and errors == 0, "startup marker or error count failed")
 
 

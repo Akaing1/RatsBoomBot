@@ -12,6 +12,7 @@ START = '{"MESSAGE":"Application startup complete","PRIORITY":"6"}'
 
 @pytest.fixture
 def startup(monkeypatch):
+    monkeypatch.setattr(gate, "ROOT", Path.cwd())
     monkeypatch.setattr(gate, "database_ready", lambda: 101)
     monkeypatch.setattr(gate.time, "sleep", lambda _: None)
     monkeypatch.setattr(gate.time, "time", lambda: 130)
@@ -33,6 +34,7 @@ def startup(monkeypatch):
 def test_summary_only(startup, capsys):
     startup()
     output = capsys.readouterr().out
+    assert '"websub": true' in output
     assert '"startup": 1' in output and '"errors": 0' in output and "Application" not in output
 
 
