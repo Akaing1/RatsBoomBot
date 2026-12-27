@@ -395,3 +395,48 @@ async def test_clip_redelivery_after_provider_failure(app, status):
     assert app.session.post.call_count == (2 if status == 429 else 1)
     await asyncio.gather(*(DiscordStreams("[]").published_clip(app.bot.services, "31", clip) for _ in range(10)))
     assert app.session.post.call_count == (1 if status == 503 else 2)
+
+
+async def test_confirmed_clip_command_delivery(app, monkeypatch):
+    from bot.profiles import ChannelProfile, GlobalCommandDefaults, activate_profile, clear_profiles
+    from bot.shared.commands.clips import ClipCommands
+
+    entry = await connected(app)
+    app.session.post.reset_mock()
+    app.session.post.return_value = response({}, 204)
+    clip = SimpleNamespace(id="slug", broadcaster=SimpleNamespace(id="31"),
+                           url="https://clips.twitch.tv/slug", title="Clip")
+    app.bot.services.features = SimpleNamespace(is_global_group_enabled=lambda *_: True)
+    app.bot.services.clips = SimpleNamespace(create_clip=AsyncMock(return_value=SimpleNamespace(id="slug")),
+                                            wait_for_clip=AsyncMock(return_value=clip))
+    command = ClipCommands(app.bot)
+    ctx = SimpleNamespace(broadcaster=SimpleNamespace(id="31"), chatter=SimpleNamespace(name="alice"),
+                          reply=AsyncMock(), send=AsyncMock())
+
+    async def invoke():
+        await command.clip.callback(command, ctx)
+
+    activate_profile("31", ChannelProfile(channel_name="channel", globals=GlobalCommandDefaults(enabled=True, clips=True)))
+    try:
+        monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
+        await invoke()  # connected but no consent
+        entry["events"]["clip"]["enabled"] = True
+        assert (await app.client.post(BASE + "/1/save", json={**CSRF, "events": entry["events"]})).status_code == 200
+        monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", False)
+        await invoke()
+        monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
+        clip.broadcaster.id = "32"
+        await invoke()
+        clip.broadcaster.id = "31"
+        clip.id = "other"
+        await invoke()
+        app.session.post.assert_not_called()
+        clip.id = "slug"
+        listener = StreamEvents(app.bot)
+        await asyncio.gather(invoke(), invoke())
+        assert listener.discord is app.bot._discord_sender
+        app.session.post.assert_called_once()
+        assert clip.url in app.session.post.call_args.kwargs["json"]["content"]
+        assert ctx.send.await_count == 6
+    finally:
+        clear_profiles()

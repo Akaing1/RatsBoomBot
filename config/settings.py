@@ -54,7 +54,11 @@ class Settings:
     DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "")
     DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
     DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", "")
+    DISCORD_VIEWER_REDIRECT_URI = os.getenv("DISCORD_VIEWER_REDIRECT_URI", "")
     DISCORD_WEBHOOK_KEY = os.getenv("DISCORD_WEBHOOK_KEY", "")
+    DISCORD_MEDIA_ENABLED = os.getenv("DISCORD_MEDIA_ENABLED", "false").strip().lower() == "true"
+    DISCORD_INTERACTIONS_ENABLED = os.getenv("DISCORD_INTERACTIONS_ENABLED", "false").strip().lower() == "true"
+    DISCORD_PUBLIC_KEY = os.getenv("DISCORD_PUBLIC_KEY", "").strip()
 
     ADMIN_HOST = os.getenv("ADMIN_HOST", "127.0.0.1")
     ADMIN_PORT = int(os.getenv("ADMIN_PORT", "4345"))
@@ -79,6 +83,7 @@ class Settings:
     YOUTUBE_CLIENT_ID = os.getenv("YOUTUBE_CLIENT_ID")
     YOUTUBE_CLIENT_SECRET = os.getenv("YOUTUBE_CLIENT_SECRET")
     YOUTUBE_REDIRECT_URI = os.getenv("YOUTUBE_REDIRECT_URI", f"{DASHBOARD_BASE_URL}/oauth/youtube/connect")
+    YOUTUBE_DISCOVERY_BUDGET_PATH = os.getenv("YOUTUBE_DISCOVERY_BUDGET_PATH", "").strip()
     YOUTUBE_CHAT_DISCOVERY_SECONDS = max(15, int(os.getenv("YOUTUBE_CHAT_DISCOVERY_SECONDS", "30")))
 
     @property

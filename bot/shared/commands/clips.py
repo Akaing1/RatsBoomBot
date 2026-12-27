@@ -4,6 +4,8 @@ from twitchio.ext import commands
 
 from bot.profiles import GlobalCommandGroup, get_active_profile, render_profile_message
 from bot.services.engagement import ClipInProgressError, ClipOnCooldownError
+from bot.services.stream.discord import discord_sender
+from config.settings import settings
 from bot.shared.commands.helpers import get_context_broadcaster_id, is_global_group_enabled
 
 LOGGER = logging.getLogger("RatBoomBot")
@@ -70,6 +72,19 @@ class ClipCommands(commands.Component):
         message = render_profile_message(config.messages.success, username=username, clip_url=clip.url, duration=duration)
         await ctx.send(message)
         LOGGER.info("[Clips] User %s created a %d-second clip %s for broadcaster %s.", username, duration, created_clip.id, broadcaster_id)
+
+        # Notify only after Twitch confirms the requested clip and chat gets its reply.
+        if settings.DISCORD_MEDIA_ENABLED and getattr(clip, "id", None) == created_clip.id:
+            owner = getattr(clip, "broadcaster", None)
+            if str(getattr(owner, "id", "")) != broadcaster_id:
+                return
+            try:
+                await discord_sender(self.bot).published_clip(services, broadcaster_id, {
+                    "id": clip.id, "url": clip.url, "title": getattr(clip, "title", None),
+                    "broadcaster_id": broadcaster_id, "broadcaster_name": profile.channel_name,
+                })
+            except Exception:
+                LOGGER.warning("[Clips] Discord delivery failed for broadcaster %s.", broadcaster_id)
 
     @staticmethod
     def error_message(error: Exception, config, username: str) -> str:

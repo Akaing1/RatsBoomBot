@@ -119,7 +119,7 @@ class DiscordStreams:
             except Exception:
                 LOGGER.warning("[Discord] Stream notification failed for channel %s.", route.channel_id)
 
-    async def verified_uploads(self, services, link, now, batch, response):
+    async def verified_uploads(self, services, link, now, batch, response, *, is_current=None):
         """Staging only. Caller owns subscription validity and videos.list verification."""
         from bot.services.channels.youtube_websub import verified_candidates
         deadline = time.monotonic() + (link.expires_at - now).total_seconds()
@@ -130,7 +130,7 @@ class DiscordStreams:
         uploads = [(item["id"], item["snippet"].get("channelTitle") or "Streamer",
                     item["snippet"].get("title")) for item in response["items"] if item["id"] in candidates]
         await self._media(services, link.broadcaster_id, "upload", uploads,
-                          "https://www.youtube.com/watch?v=", link, deadline)
+                          "https://www.youtube.com/watch?v=", link, deadline, is_current)
 
     async def published_clip(self, services, owner, clip):
         """Accept a completed Get Clips result, never a create request or edit link."""
@@ -142,7 +142,7 @@ class DiscordStreams:
             await self._media(services, owner, "clip",
                               [(slug, clip.get("broadcaster_name") or "Streamer", clip.get("title"))], base)
 
-    async def _media(self, services, owner, kind, items, base, link=None, deadline=None):
+    async def _media(self, services, owner, kind, items, base, link=None, deadline=None, is_current=None):
         if not settings.DISCORD_WEBHOOK_KEY or not isinstance(owner, str) or not ID.fullmatch(owner):
             return
         broadcaster = services.broadcasters.get_broadcasters().get(owner)
@@ -151,6 +151,7 @@ class DiscordStreams:
 
         def active():
             return (services.broadcasters.get_broadcasters().get(owner) is broadcaster
+                    and (is_current is None or is_current())
                     and (deadline is None or time.monotonic() < deadline))
 
         db = services.db
@@ -297,3 +298,11 @@ class DiscordStreams:
                     "retry_after": response.headers.get("X-RateLimit-Reset-After")
                 })
             return response.status, body
+
+
+def discord_sender(bot):
+    """Share rate limits across notification types on this bot's event loop."""
+    sender = getattr(bot, "_discord_sender", None)
+    if sender is None:
+        sender = bot._discord_sender = DiscordStreams(settings.DISCORD_STREAM_ROUTES)
+    return sender

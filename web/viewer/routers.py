@@ -20,6 +20,7 @@ from web.viewer.auth import (
     VIEWER_USER_ID_KEY,
     VIEWER_USER_LOGIN_KEY,
     consume_viewer_oauth_state,
+    discord_viewer_binding,
     logout_viewer,
     start_viewer_oauth,
     viewer_user_id,
@@ -113,6 +114,7 @@ async def my_account(request: Request):
                 "public_base_url": settings.PUBLIC_BASE_URL.rstrip("/"),
                 "account_mode": True,
                 "mod_channels": mod_channels,
+                "discord_viewer_binding": discord_viewer_binding(request),
                 "viewer_user_id": user_id,
                 "csrf_token": get_csrf_token(request),
             },
@@ -125,6 +127,7 @@ async def my_account(request: Request):
         context={
             "display_name": request.session.get(VIEWER_USER_DISPLAY_NAME_KEY, "Chatter"),
             "mod_channels": mod_channels,
+            "discord_viewer_binding": discord_viewer_binding(request),
             "csrf_token": get_csrf_token(request),
         },
         headers=PRIVATE_HEADERS,

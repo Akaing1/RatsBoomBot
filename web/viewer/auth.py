@@ -1,3 +1,4 @@
+import hmac
 import secrets
 import re
 
@@ -30,6 +31,12 @@ def consume_viewer_oauth_state(request: Request, submitted_state: str | None) ->
 def viewer_user_id(request: Request) -> str | None:
     value = request.session.get(VIEWER_USER_ID_KEY)
     return value if isinstance(value, str) and value else None
+
+
+def discord_viewer_binding(request: Request) -> str:
+    """Tie a rendered account panel to its original viewer session, even across tabs."""
+    token = request.session.get(VIEWER_SERVER_TOKEN_KEY)
+    return hmac.digest(token.encode(), b"discord-viewer-panel", "sha256").hex() if token else ""
 
 
 def logout_viewer(request: Request) -> None:

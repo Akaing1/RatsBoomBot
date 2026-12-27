@@ -305,6 +305,59 @@ Administrators create and review drafts in **Admin → Patch notes**. Drafts are
 
 Set `DISCORD_PATCH_NOTES_WEBHOOK_URL` in the running web app environment and restart the service. A GitHub Actions secret alone does not configure the app. Verify `PUBLIC_BASE_URL` points to the public site. Publishing saves the article first. Discord receives the title, a shortened synopsis if needed, and a link. If delivery is unconfirmed, check the channel first, then use **Send to Discord** on the existing published note. Older announcements may have no delivery record. Editing a note does not send it again.
 
+### Discord integration rollout
+
+The Discord integration is disabled by default. Do not enable these features until
+their lower-environment checks and smoke tests have passed. Configuration is
+per-environment and must never contain real credentials in the repository:
+
+- `DISCORD_MEDIA_ENABLED` enables bot-created clip notifications only after an
+  authorized broadcaster has opted in and configured a destination. Keep it
+  unset or false during rollout; the WebSub upload handler is injected for
+  testing and does not create a public listener or subscription by itself.
+- `DISCORD_INTERACTIONS_ENABLED` enables the signed, read-only Discord
+  interaction endpoint. Set `DISCORD_PUBLIC_KEY` only from the Discord
+  application configuration. The supported `/loyalty` response is ephemeral
+  and channel-scoped; no spending, transfers, or other balance mutations are
+  exposed.
+
+Before enabling the self-service Discord connection, create a Discord
+application and register the exact HTTPS `DISCORD_REDIRECT_URI` ending in
+`/oauth/discord/connect` for that environment. The connection requests only
+Discord's `webhook.incoming` OAuth scope; do not grant bot, gateway, or
+administrative permissions. Set `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`,
+and a stable, private `DISCORD_WEBHOOK_KEY` (a Fernet key used to encrypt stored
+webhook credentials). The viewer-link flow is separate: its exact
+`DISCORD_VIEWER_REDIRECT_URI` ends in `/oauth/discord/viewer` and requests only
+the `identify` scope.
+
+For `/discord/interactions`, configure the Discord application's interaction
+endpoint to the deployment's exact `/discord/interactions` URL and provide its
+`DISCORD_PUBLIC_KEY`. The Discord application must have the guild-scoped
+`/loyalty channel:<Twitch login>` command registered in the intended
+guild/channel before use; registration is an
+explicit operator action and is not performed automatically by this service.
+Keep the interaction feature disabled until signature, replay, channel
+isolation, and ephemeral-response smoke tests pass.
+
+Clip delivery is triggered by a confirmed Twitch `!clip` event. Upload
+delivery additionally requires the isolated upload adapter, its existing
+storage/network dependencies, `INBOX_SCHEMA`, and explicit `budget_key`
+enrollment in the candidate environment. `DISCORD_MEDIA_ENABLED` does not
+install an adapter, create a WebSub subscription, open a public listener,
+register Discord commands, or send a notification by itself. Inject WebSub
+events through the approved internal adapter during testing. Live upload
+delivery remains blocked until durable retry handling settles ambiguous hints;
+then enable it only for an explicitly opted-in destination.
+
+Migration 105 adds idempotency receipts for Discord interactions. Apply it in
+the normal migration sequence before enabling interactions. Roll out one
+candidate at a time, verify the deployed revision, health/readiness, bounded
+startup/application logs, and relevant notification and interaction smoke
+tests, then repeat those checks after integrating the candidate into the
+active release. No Discord registration, live webhook delivery, or external
+notification send is performed by default.
+
 ### Administrator Dashboard
 
 The administrator dashboard at `/admin` provides:
