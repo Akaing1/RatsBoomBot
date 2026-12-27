@@ -99,4 +99,10 @@ CHAT_TEST_BROWSER_PATH=/usr/bin/chromium node --test --test-concurrency=2 tests/
 
 Install Playwright for Node and set `CHAT_TEST_BROWSER_PATH` to your Chromium executable. Use the local dummy environment above. Check the Node summary for zero skips, as browser tests skip when the executable or Playwright is missing.
 
+Browser CI uses Node 24, Playwright 1.62.1, pngjs 7.0.0, and a separately installed Chromium executable. Browser checks run independently from the Python/UAT deployment checks.
+
+## Release ownership
+
+The release manager owns version allocation, README accuracy, release notes, and CI/UAT and promotion checks. Domain owners verify shipped examples and defaults before handoff. Routine release work uses `gpt-5.6-luna` with low reasoning. Developers and core QA use `gpt-6.3-astra` with medium reasoning (high for difficult concurrency or security work). The coordinator and QA independently verify release gates. No production merge or deployment occurs without explicit direction.
+
 Open changes against the active release branch (currently `release/19.0.0`) and verify the feature in UAT before the release is merged into `master`. See the [README deployment sections](../README.md#production-deployment) and [UAT setup guide](../deploy/linux/UAT.md).

@@ -4,9 +4,18 @@ Release history reconstructed from the repository's published GitHub releases an
 
 Only published releases receive dated version headings. Intermediate development versions may appear in PR titles without having a separate published release. In particular, the v7 milestone was included in v8.0.0. Release-branch names are planning milestones, not proof that a version has shipped.
 
-## Unreleased — release/15.0.0
+## Unreleased — release/19.0.0
 
-The latest published release is [v14.2.2](https://github.com/Akaing1/RatsBoomBot/releases/tag/v14.2.2). The current working application version is 15.3.3; it is not yet a published release.
+The working version is 19.0.6. The latest published release is [v19.0.3](https://github.com/Akaing1/RatsBoomBot/releases/tag/v19.0.3).
+
+- Retire disconnected authorizations, save rotated credentials before retrying validation, and prevent deleted pins and resolved AutoMod holds from reappearing.
+- Bind duel responses to the original invitation, deduplicate redemption payouts across streams and apply one pet loadout per wager.
+- Reject unusable flag purchases after the last attack. Clarify base pet summon rates and preserve the existing Second Wind rules.
+- Correct command handling in Twitch replies and protect counter edits against blank values and delayed refreshes.
+
+## Historical unreleased context — release/15.0.0
+
+At that time, the latest published release was [v14.2.2](https://github.com/Akaing1/RatsBoomBot/releases/tag/v14.2.2). The historical working application version was 15.3.3; it was not a published release.
 
 - Store broadcaster Riot identities exclusively in dashboard database settings; clear confirmed obsolete IDs and request re-evaluation without overwriting newer edits.
 

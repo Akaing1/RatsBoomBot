@@ -124,3 +124,49 @@ async def test_custom_bot_replacement_is_atomic(linked_bot, fail):
     tokens, _, broadcasters = await setup_database(bot.token_database)
     assert {row[0] for row in tokens} == {"456", expected}
     assert broadcasters == ["456"]
+
+
+@pytest.mark.asyncio
+async def test_real_twitchio_revalidation_survives_concurrent_disconnect(linked_bot, monkeypatch):
+    from twitchio.authentication import OAuth
+
+    fixture, request = linked_bot
+    bot = TwitchBot(token_database=fixture.token_database, subs=[], broadcaster_ids=["456"])
+    bot.services = fixture.services
+    bot.services.chat_identity.bot = bot
+    monkeypatch.setattr(state, "bot", bot)
+    started, resume = asyncio.Event(), asyncio.Event()
+    checked = []
+
+    async def validate(client, token):
+        checked.append(token)
+        if token == "123":
+            started.set()
+            await resume.wait()
+        return SimpleNamespace(expires_in=7200)
+
+    monkeypatch.setattr(OAuth, "validate_token", validate)
+    expired = "2000-01-01T00:00:00"
+    for uid in ("123", "456"):
+        bot.http._tokens[uid] = dict(user_id=uid, token=uid, refresh="original", last_validated=expired)
+    try:
+        async with asyncio.timeout(5):
+            validation = asyncio.create_task(bot.http._revalidate_all())
+            await started.wait()
+            guarded = bot._token_save_lock.locked()
+            disconnect = asyncio.create_task(disconnect_channel_custom_bot(request, "test"))
+            await asyncio.sleep(0)
+            # Force the unsafe interleaving on an unguarded client.
+            if not guarded:
+                await disconnect
+            resume.set()
+            await validation
+            assert (await disconnect).status_code == 303
+            assert "123" not in bot.tokens
+            assert bot.tokens["456"]["last_validated"] != expired
+            bot.http._tokens["456"]["last_validated"] = expired
+            await bot.http._revalidate_all()
+            assert checked == ["123", "456", "456"]
+    finally:
+        resume.set()
+        await bot.http.close()

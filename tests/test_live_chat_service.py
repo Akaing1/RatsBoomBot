@@ -2950,3 +2950,29 @@ async def test_deletion_during_pin_write_and_replacement(tmp_path, monkeypatch, 
         restarted = LiveChatService(db)
         await restarted.setup()
         assert restarted.get_pinned_message("channel-1") == expected
+
+
+async def test_cancel_after_pin_commit_then_delete_cannot_restore_on_restart(tmp_path, monkeypatch):
+    async with asqlite.create_pool(str(tmp_path / "pins.db")) as db:
+        await run_migrations(db)
+        live = LiveChatService(db)
+        message = live.publish_twitch(twitch_payload("deleted text")).as_dict()
+        committed, resume = asyncio.Event(), asyncio.Event()
+        commit = asqlite.Connection.commit
+
+        async def delayed(connection):
+            await commit(connection)
+            committed.set()
+            await resume.wait()
+
+        monkeypatch.setattr(asqlite.Connection, "commit", delayed)
+        pending = asyncio.create_task(live.pin_message("channel-1", message))
+        await asyncio.wait_for(committed.wait(), 5)
+        pending.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await live.remove_message("channel-1", message["id"])
+        restarted = LiveChatService(db)
+        await restarted.setup()
+        assert restarted.get_pinned_message("channel-1") is None

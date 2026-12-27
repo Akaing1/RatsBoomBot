@@ -1132,6 +1132,16 @@ class LiveChatService:
         message_id = str(message.get("id", ""))
         if not message_id or message.get("deleted") or self._is_deleted(broadcaster_id, message_id):
             return False
+        # A cancelled dashboard request must not leave a committed pin outside
+        # the cache. Deletions rely on the lock or cache to locate that write.
+        task = asyncio.create_task(self._persist_pin(broadcaster_id, message_id, message))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+    async def _persist_pin(self, broadcaster_id: str, message_id: str, message: dict[str, object]) -> bool:
         # A Twitch response and a local deletion may arrive in either order.
         # Serialize persistence, but let remove_message mark the ID immediately.
         async with self._pin_locks[broadcaster_id]:

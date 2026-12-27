@@ -65,6 +65,17 @@ class TwitchBot(commands.AutoBot):
             force_subscribe=True
         )
 
+        # TwitchIO 3.3.x snapshots users, awaits validation, then indexes the
+        # live mapping. Removal mid-sweep raises KeyError and ends validation
+        # for every user. Guard only this client until upstream handles removal.
+        revalidate = self.http._revalidate_all
+
+        async def revalidate_registered_tokens() -> None:
+            async with self._token_save_lock:
+                await revalidate()
+
+        self.http._revalidate_all = revalidate_registered_tokens
+
     async def setup_hook(self) -> None:
         LOGGER.info("[Startup] Running Twitch bot setup hook.")
 
