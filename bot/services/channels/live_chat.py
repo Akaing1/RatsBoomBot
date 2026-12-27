@@ -136,10 +136,15 @@ async def _finish_youtube_change(change):
             await asyncio.shield(task)
         except asyncio.CancelledError:
             cancelled = True
-    result = task.result()
+        except Exception:
+            # Read the completed child's exception below, after checking cancellation.
+            break
     if cancelled:
+        # A failed refresh must not turn watcher shutdown into another retry.
+        if not task.cancelled():
+            task.exception()
         raise asyncio.CancelledError
-    return result
+    return task.result()
 
 
 class LiveChatService:
