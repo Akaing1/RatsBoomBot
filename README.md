@@ -234,6 +234,8 @@ The root URL is the public landing page with chatter sign-in. Connected broadcas
 
 Channel sessions are isolated by Twitch user ID and persist for the configured session lifetime. The Overview also provides polls and predictions with live summaries and history, subject to Twitch eligibility and authorization. The Followers page adds sortable statistics and raid favorites.
 
+Independent YouTube live discovery is opt-in and off by default. A linked broadcaster can enable it in YouTube connection settings and use **Check YouTube now**. Set `YOUTUBE_DISCOVERY_BUDGET_PATH` to one persistent SQLite file shared by workers using the same Google API project. Leave it empty for existing Twitch-bound behavior. Discovery uses quota-aware backoff and manual-check cooldowns. WebSub upload hints do not determine whether a broadcast is live. See [`docs/youtube-discovery.md`](docs/youtube-discovery.md) for the operating contract.
+
 #### Combined chat and the OBS dock
 
 Combined Chat and its OBS dock label messages relayed from other Twitch channels with their source channel. The Shared Chat filter section has an Enable shared chat toggle for all shared messages and individual toggles for each participating streamer’s chat, plus Clear and right-click-to-solo controls. Twitch’s session roster refreshes about every 30 seconds while the dashboard is open, including quiet channels; departed participants disappear from the list. Per-channel selections sync to an open OBS dock and existing per-streamer choices are preserved. Your own Twitch and YouTube messages are always included by the Shared Chat section; user and message-type filters still apply.
@@ -397,6 +399,8 @@ Bits spent through native Cheers earn the configured channel reward directly. So
 Roulette uses a standard single-zero wheel: 18 red, 18 black, and one green. Red and black return 2× the wager, green returns 5×, and the default cap is 1,000 units of the channel's loyalty currency. Green is intentionally a high-risk novelty bet rather than an equal-odds choice. Wagers and payouts settle atomically to prevent concurrent commands from overspending a balance.
 
 The gamble subcommand accepts a percentage of the current balance, for example `!points gamble 20%` in a channel using the default currency command.
+
+In the web Activity tab, **Bet all** shows the exact current stake and the risk of wagering the entire balance before placing anything. Cancel leaves the balance unchanged, and the action is guarded against duplicate submissions or silently increasing the stake when the balance changes.
 
 Point commands use the profile's currency command and provide `leaderboard`, `reset`, `add`, `give`, `gamble`, `roulette` / `spin`, and `duel` subcommands. Permission-sensitive actions are restricted to moderators or the broadcaster where appropriate.
 

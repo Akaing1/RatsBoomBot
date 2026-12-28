@@ -36,6 +36,9 @@ async def test_polling_handoff_keeps_chat_available_without_discovery_delay(monk
 
     async def stream(broadcaster, chat):
         assert service.active_youtube_chat_ids[broadcaster] == chat
+        if not attempts:
+            assert service.youtube_statuses[broadcaster][0] == "waiting"
+            await service._receive_youtube_batch(broadcaster, [], offline=False)
         assert service.youtube_statuses[broadcaster][0] == "live"
         attempts.append(chat)
         if len(attempts) == 1:
@@ -45,7 +48,7 @@ async def test_polling_handoff_keeps_chat_available_without_discovery_delay(monk
         raise asyncio.CancelledError()
 
     service._stream_live_chat = stream
-    sleep = AsyncMock()
+    sleep = AsyncMock(side_effect=asyncio.CancelledError)
     monkeypatch.setattr("bot.services.channels.live_chat.asyncio.sleep", sleep)
     with pytest.raises(asyncio.CancelledError):
         await service._watch_youtube("channel")
