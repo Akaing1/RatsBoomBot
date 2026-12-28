@@ -338,6 +338,7 @@ async def test_save_rejects_stale_or_missing_revision_without_reenabling_deliver
 
 
 async def test_staged_media_delivery(app, monkeypatch):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
     from dataclasses import replace
     from bot.services.stream import discord as delivery
     from datetime import UTC, datetime, timedelta
@@ -416,7 +417,8 @@ async def enable_clips(app):
 
 
 @pytest.mark.parametrize("change", ["disconnect", "disable"])
-async def test_clip_rechecks_owner_and_destination_after_lookup(app, change):
+async def test_clip_rechecks_owner_and_destination_after_lookup(app, monkeypatch, change):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
     entry, clip = await enable_clips(app)
 
     async def change_binding():
@@ -437,7 +439,8 @@ async def test_clip_rechecks_owner_and_destination_after_lookup(app, change):
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 503])
-async def test_clip_redelivery_after_provider_failure(app, status):
+async def test_clip_redelivery_after_provider_failure(app, monkeypatch, status):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
     _, clip = await enable_clips(app)
     app.session.post.side_effect = [response({"retry_after": 0}, status), response({"id": "91"})]
     await DiscordStreams("[]").published_clip(app.bot.services, "31", clip)

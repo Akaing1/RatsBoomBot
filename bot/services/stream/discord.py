@@ -10,9 +10,6 @@ from dataclasses import dataclass, field
 
 import aiohttp
 
-from bot.services.stream.discord_settings import hook_url, render
-from config.settings import settings
-
 LOGGER = logging.getLogger("RatBoomBot")
 # No environment override. Managed broadcaster consent is a separate release.
 DEFAULT_ROUTES = "[]"
@@ -76,6 +73,11 @@ class DiscordStreams:
         self.invalid_urls = set()
 
     async def managed(self, db, broadcaster, login, user):
+        from config.settings import settings
+        if not settings.DISCORD_WEBHOOK_KEY:
+            return []
+        from bot.services.stream.discord_settings import hook_url, render
+
         async with db.acquire() as connection:
             rows = await connection.fetchall(
                 "SELECT * FROM discord_destinations WHERE broadcaster_id=? AND revoking=0", (broadcaster,)
@@ -107,7 +109,7 @@ class DiscordStreams:
         if not ID.fullmatch(stream) or not re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login):
             return
         routes = list(self.routes.get(broadcaster, ()))
-        if settings.DISCORD_WEBHOOK_KEY:
+        if db is not None:
             try:
                 routes.extend(await self.managed(db, broadcaster, login, user))
             except Exception:
@@ -121,7 +123,7 @@ class DiscordStreams:
             except Exception:
                 LOGGER.warning("[Discord] Stream notification failed for channel %s.", route.channel_id)
 
-    async def verified_uploads(self, services, link, now, batch, response):
+    async def verified_uploads(self, services, link, now, batch, response, *, is_current=None, routes=None):
         """Staging only. Caller owns subscription validity and videos.list verification."""
         from bot.services.channels.youtube_websub import verified_candidates
         deadline = time.monotonic() + (link.expires_at - now).total_seconds()
@@ -132,10 +134,11 @@ class DiscordStreams:
         uploads = [(item["id"], item["snippet"].get("channelTitle") or "Streamer",
                     item["snippet"].get("title")) for item in response["items"] if item["id"] in candidates]
         await self._media(services, link.broadcaster_id, "upload", uploads,
-                          "https://www.youtube.com/watch?v=", link, deadline)
+                          "https://www.youtube.com/watch?v=", link, deadline, is_current, routes)
 
     async def published_clip(self, services, owner, clip):
         """Accept a completed Get Clips result, never a create request or edit link."""
+        from config.settings import settings
         creator = clip.get("creator_id")
         bot = settings.BOT_ID
         if not all(isinstance(value, str) and ID.fullmatch(value) for value in (creator, bot)):
@@ -149,15 +152,19 @@ class DiscordStreams:
             await self._media(services, owner, kind,
                               [(slug, clip.get("broadcaster_name") or "Streamer", clip.get("title"))], base)
 
-    async def _media(self, services, owner, kind, items, base, link=None, deadline=None):
-        if not settings.DISCORD_WEBHOOK_KEY or not isinstance(owner, str) or not ID.fullmatch(owner):
+    async def _media(self, services, owner, kind, items, base, link=None, deadline=None, is_current=None, routes=None):
+        from config.settings import settings
+        from bot.services.stream.discord_settings import hook_url, render
+
+        if not settings.DISCORD_MEDIA_ENABLED or not settings.DISCORD_WEBHOOK_KEY or not isinstance(owner, str) or not ID.fullmatch(owner):
             return
         broadcaster = services.broadcasters.get_broadcasters().get(owner)
         if broadcaster is None:
             return
 
         def active():
-            return (services.broadcasters.get_broadcasters().get(owner) is broadcaster
+            return (settings.DISCORD_MEDIA_ENABLED and services.broadcasters.get_broadcasters().get(owner) is broadcaster
+                    and (is_current is None or is_current())
                     and (deadline is None or time.monotonic() < deadline))
 
         db = services.db
@@ -171,6 +178,8 @@ class DiscordStreams:
             rows = await connection.fetchall(
                 "SELECT * FROM discord_destinations WHERE broadcaster_id=? AND revoking=0", (owner,))
         for row in rows:
+            if routes is not None and (row["id"], row["revision"], row["guild_id"], row["channel_id"]) not in routes:
+                continue
             try:
                 event = json.loads(row["events"]).get(kind, {})
                 if event.get("enabled") is not True:

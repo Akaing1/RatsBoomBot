@@ -6,6 +6,8 @@ import hmac
 import asqlite
 import pytest
 
+from storage.migrations.core.v104_youtube_upload_inbox import migrate as migrate_inbox
+
 from bot.services.channels import youtube_websub as feed
 
 
@@ -73,7 +75,7 @@ async def test_replay_edits_restart_and_scoping(tmp_path):
     edit = body.replace(b"Title", b"Edited")
     async with asqlite.create_pool(path) as db:
         async with db.acquire() as connection:
-            await connection.execute(feed.INBOX_SCHEMA)
+            await migrate_inbox(connection)
         await asyncio.gather(*(feed.stage_notification(db, LINK, NOW, body, signed(body)) for _ in range(8)))
         await feed.stage_notification(db, LINK, NOW, edit, signed(edit))
         assert await feed.verification_batch(db, LINK, NOW) == (VIDEO,)
@@ -93,7 +95,7 @@ async def test_atomic_rejection_and_batched_verification(tmp_path):
     ids = tuple(f"{n:011}" for n in range(51))
     async with asqlite.create_pool(str(tmp_path / "events.sqlite")) as db:
         async with db.acquire() as connection:
-            await connection.execute(feed.INBOX_SCHEMA)
+            await migrate_inbox(connection)
         bad = atom(VIDEO, "bad")
         with pytest.raises(ValueError):
             await feed.stage_notification(db, LINK, NOW, bad, signed(bad))
@@ -137,7 +139,7 @@ async def test_write_failure_rolls_back_entire_feed(tmp_path):
 
     async with asqlite.create_pool(str(tmp_path / "fault.sqlite")) as db:
         async with db.acquire() as connection:
-            await connection.execute(feed.INBOX_SCHEMA)
+            await migrate_inbox(connection)
             await connection.execute("""
                 CREATE TRIGGER fail_second BEFORE INSERT ON youtube_upload_inbox
                 WHEN NEW.video_id='00000000002' BEGIN SELECT RAISE(ABORT, 'simulated failure'); END

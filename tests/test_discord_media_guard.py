@@ -11,6 +11,7 @@ from test_discord_settings import HOOK, app, enable_clips, response
 
 
 async def test_verified_creator_and_independent_clip_consent(app, monkeypatch):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
     entry, clip = await enable_clips(app)
     sender = DiscordStreams()
     services = app.bot.services
@@ -43,7 +44,8 @@ async def test_verified_creator_and_independent_clip_consent(app, monkeypatch):
 
 
 @pytest.mark.parametrize("change", ["revoking", "credential", "consent"])
-async def test_recheck_before_retry_after_rate_limit(app, change):
+async def test_recheck_before_retry_after_rate_limit(app, monkeypatch, change):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
     _, clip = await enable_clips(app)
     rejected = response({"retry_after": 0}, 429)
 
@@ -68,8 +70,31 @@ async def test_recheck_before_retry_after_rate_limit(app, change):
         assert not await db.fetchone("SELECT 1 FROM discord_stream_posts")
 
 
-async def test_different_hook_same_channel_rejected(app):
+async def test_different_hook_same_channel_rejected(app, monkeypatch):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
     _, clip = await enable_clips(app)
     app.session.get.return_value = response(dict(HOOK, id="456"))
     await DiscordStreams().published_clip(app.bot.services, "31", clip)
     app.session.post.assert_not_called()
+
+
+async def test_media_disabled_on_entry_and_during_lookup(app, monkeypatch):
+    _, clip = await enable_clips(app)
+    app.session.get.reset_mock()
+    sender = DiscordStreams()
+    await sender.published_clip(app.bot.services, "31", clip)
+    app.session.get.assert_not_called()
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
+
+    async def disable():
+        monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", False)
+        return HOOK
+
+    lookup = response(HOOK)
+    lookup.json.side_effect = disable
+    app.session.get.return_value = lookup
+    await sender.published_clip(app.bot.services, "31", clip)
+    app.session.get.assert_called_once()
+    app.session.post.assert_not_called()
+    async with app.db.acquire() as db:
+        assert not await db.fetchone("SELECT 1 FROM discord_stream_posts")
