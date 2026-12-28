@@ -21,12 +21,20 @@
                         <input id="gamble-amount" name="amount" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="18" autocomplete="off" required placeholder="Enter {{ profile.currency_name }}">
                         <button class="button primary" type="submit">Place bet</button>
                     </form>
+                    <button class="button secondary" type="button" data-bet-all aria-haspopup="dialog" disabled>Bet all</button>
+                </div>
+                <dialog class="panel gamble-confirm" aria-labelledby="gamble-title" aria-describedby="gamble-risk">
+                    <h3 id="gamble-title">Bet all {{ '{:,}'.format(profile.current_points) }} {{ profile.currency_name }}?</h3>
+                    <p id="gamble-risk">You could lose your entire balance in {{ profile.channel.display_name }}.</p>
                     <form action="/me/channels/{{ profile.channel.login }}/gamble" method="post">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <input type="hidden" name="amount" value="all">
-                        <button class="button secondary" type="submit">Bet all</button>
+                        <input type="hidden" name="confirmed_amount" value="{{ profile.current_points }}">
+                        <button class="button secondary" type="button" data-cancel-bet autofocus>Cancel</button>
+                        <button class="button danger" type="submit">Confirm bet</button>
                     </form>
-                </div>
+                </dialog>
+                <script src="/static/js/chatter-gamble.js?v={{ deployment_stamp() }}" defer></script>
             {% endif %}
         </section>
         {% endif %}
