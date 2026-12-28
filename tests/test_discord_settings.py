@@ -10,6 +10,7 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi import FastAPI, Request
 
+from bot.services.stream.discord import DiscordStreams
 from bot.services.stream.discord_settings import render
 from bot.shared.events.streams import StreamEvents
 from config.settings import settings
@@ -31,6 +32,7 @@ def response(data, status=200):
 
 @pytest.fixture
 async def app(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "BOT_ID", "89")
     monkeypatch.setattr(settings, "DISCORD_WEBHOOK_KEY", Fernet.generate_key().decode())
     monkeypatch.setattr(settings, "DISCORD_CLIENT_ID", "12345")
     monkeypatch.setattr(settings, "DISCORD_CLIENT_SECRET", "placeholder")
@@ -333,3 +335,115 @@ async def test_save_rejects_stale_or_missing_revision_without_reenabling_deliver
     latest = (await app.client.get(BASE)).json()["destinations"][0]
     assert latest["revision"] == paused.json()["revision"]
     assert not latest["events"]["stream"]["enabled"]
+
+
+async def test_staged_media_delivery(app, monkeypatch):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
+    from dataclasses import replace
+    from bot.services.stream import discord as delivery
+    from datetime import UTC, datetime, timedelta
+    from bot.services.channels.youtube_websub import Subscription
+
+    entry = await connected(app)
+    sender = DiscordStreams("[]")
+    app.session.post.reset_mock()
+    app.session.post.return_value = response({"id": "12"})
+    slug = "abcdefghijk"
+    clip = dict(id=slug, broadcaster_id="31", creator_id="89", url="https://clips.twitch.tv/" + slug, title="@everyone")
+    await sender.published_clip(app.bot.services, "31", clip)
+    app.session.post.assert_not_called()
+    for kind in ("clip", "upload"):
+        entry["events"][kind]["enabled"] = True
+    result = await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": entry["events"]})
+    assert result.status_code == 200
+    await sender.published_clip(app.bot.services, "31", dict(clip, broadcaster_id="32"))
+    await sender.published_clip(app.bot.services, "31", dict(clip, url=clip["url"] + "/edit"))
+    app.session.post.assert_not_called()
+    await asyncio.gather(*(sender.published_clip(app.bot.services, "31", clip) for _ in range(3)))
+    assert app.session.post.call_count == 1
+    now = datetime.now(UTC)
+    channel = "UC" + "x" * 22
+    link = Subscription("31", channel, b"x" * 32, now - timedelta(hours=1), now + timedelta(hours=1), connected_at="first")
+    video = dict(id=slug, snippet=dict(channelId=channel, liveBroadcastContent="none",
+                 publishedAt=now.isoformat(), title="Upload"), status=dict(privacyStatus="public", uploadStatus="processed"))
+    async with app.db.acquire() as db:
+        from storage.migrations.core.v040_youtube_chat import migrate as youtube
+        await youtube(db)
+        await db.execute("INSERT INTO youtube_chat_connections VALUES ('32',?,'test','','','','first','')", (channel,))
+    await sender.verified_uploads(app.bot.services, link, now, (slug,), {"items": [video]})
+    assert app.session.post.call_count == 1
+    async with app.db.acquire() as db:
+        await db.execute("INSERT INTO youtube_chat_connections VALUES ('31',?,'test','','','','first','')", (channel,))
+    for binding in (None, "previous"):
+        await sender.verified_uploads(app.bot.services, replace(link, connected_at=binding), now, (slug,), {"items": [video]})
+    assert app.session.post.call_count == 1
+
+    clock = MagicMock(return_value=0)
+    monkeypatch.setattr(delivery, "time", SimpleNamespace(monotonic=clock))
+
+    async def expire():
+        clock.return_value = 3600
+        return HOOK
+
+    app.session.get.return_value.json.side_effect = expire
+    await sender.verified_uploads(app.bot.services, link, now, (slug,), {"items": [video]})
+    assert clock.return_value == 3600
+    assert app.session.post.call_count == 1
+
+    async def reconnect():
+        async with app.db.acquire() as db:
+            await db.execute("UPDATE youtube_chat_connections SET connected_at='next' WHERE broadcaster_id='31'")
+        return HOOK
+
+    app.session.get.return_value.json.side_effect = reconnect
+    await sender.verified_uploads(app.bot.services, link, now, (slug,), {"items": [video]})
+    assert app.session.post.call_count == 1
+    app.session.get.return_value.json.side_effect = None
+    link = replace(link, connected_at="next")
+    for _ in range(2):
+        await sender.verified_uploads(app.bot.services, link, now, (slug,), {"items": [video]})
+    assert app.session.post.call_count == 2
+    assert "youtube.com/watch?v=" + slug in app.session.post.call_args.kwargs["json"]["content"]
+    assert all(call.kwargs["json"]["allowed_mentions"] == {"parse": []} for call in app.session.post.call_args_list)
+
+
+async def enable_clips(app):
+    entry = await connected(app)
+    entry["events"]["clip"]["enabled"] = True
+    assert (await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": entry["events"]})).status_code == 200
+    app.session.post.reset_mock()
+    app.session.post.return_value = response({"id": "91"})
+    return entry, dict(id="abc", broadcaster_id="31", creator_id="89", url="https://clips.twitch.tv/abc")
+
+
+@pytest.mark.parametrize("change", ["disconnect", "disable"])
+async def test_clip_rechecks_owner_and_destination_after_lookup(app, monkeypatch, change):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
+    entry, clip = await enable_clips(app)
+
+    async def change_binding():
+        if change == "disconnect":
+            app.channels.clear()
+        else:
+            entry["events"]["clip"]["enabled"] = False
+            entry["revision"] += 1
+            result = await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": entry["events"]})
+            assert result.status_code == 200
+        return HOOK
+
+    app.session.get.return_value.json.reset_mock()
+    app.session.get.return_value.json.side_effect = change_binding
+    await DiscordStreams("[]").published_clip(app.bot.services, "31", clip)
+    app.session.get.return_value.json.assert_awaited()
+    app.session.post.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 503])
+async def test_clip_redelivery_after_provider_failure(app, monkeypatch, status):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
+    _, clip = await enable_clips(app)
+    app.session.post.side_effect = [response({"retry_after": 0}, status), response({"id": "91"})]
+    await DiscordStreams("[]").published_clip(app.bot.services, "31", clip)
+    assert app.session.post.call_count == (2 if status == 429 else 1)
+    await asyncio.gather(*(DiscordStreams("[]").published_clip(app.bot.services, "31", clip) for _ in range(10)))
+    assert app.session.post.call_count == (1 if status == 503 else 2)

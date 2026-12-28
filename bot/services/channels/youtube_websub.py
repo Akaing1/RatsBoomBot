@@ -41,6 +41,8 @@ class Subscription:
     secret: bytes = field(repr=False)
     enabled_at: datetime
     expires_at: datetime
+    # Capture the exact OAuth connection generation at enrollment, never at delivery.
+    connected_at: str | None = None
 
     def validate(self, now: datetime) -> None:
         topic(self.channel_id)
@@ -100,18 +102,6 @@ def notification_ids(link: Subscription, now: datetime, body: bytes, signature: 
             raise ValueError("Inconsistent video identity")
         ids[video] = None
     return tuple(ids)
-
-
-# Staging contract only. No startup DDL. Keep completed keys across lease renewals.
-INBOX_SCHEMA = """
-CREATE TABLE youtube_upload_inbox (
-    broadcaster_id TEXT NOT NULL,
-    channel_id TEXT NOT NULL,
-    video_id TEXT NOT NULL,
-    completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0,1)),
-    PRIMARY KEY (broadcaster_id, channel_id, video_id)
-)
-"""
 
 
 async def stage_notification(db, link: Subscription, now: datetime, body: bytes, signature: str) -> None:
