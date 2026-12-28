@@ -234,6 +234,8 @@ The root URL is the public landing page with chatter sign-in. Connected broadcas
 
 Channel sessions are isolated by Twitch user ID and persist for the configured session lifetime. The Overview also provides polls and predictions with live summaries and history, subject to Twitch eligibility and authorization. The Followers page adds sortable statistics and raid favorites.
 
+Independent YouTube live discovery is opt-in and off by default. A linked broadcaster can enable it in YouTube connection settings and use **Check YouTube now**. Set `YOUTUBE_DISCOVERY_BUDGET_PATH` to one persistent SQLite file shared by workers using the same Google API project. Leave it empty for existing Twitch-bound behavior. Discovery uses quota-aware backoff and manual-check cooldowns. WebSub upload hints do not determine whether a broadcast is live. See [`docs/youtube-discovery.md`](docs/youtube-discovery.md) for the operating contract.
+
 #### Combined chat and the OBS dock
 
 Combined Chat and its OBS dock label messages relayed from other Twitch channels with their source channel. The Shared Chat filter section has an Enable shared chat toggle for all shared messages and individual toggles for each participating streamer’s chat, plus Clear and right-click-to-solo controls. Twitch’s session roster refreshes about every 30 seconds while the dashboard is open, including quiet channels; departed participants disappear from the list. Per-channel selections sync to an open OBS dock and existing per-streamer choices are preserved. Your own Twitch and YouTube messages are always included by the Shared Chat section; user and message-type filters still apply.
@@ -476,6 +478,8 @@ The active release branch is `release/19.0.0`. Branch names denote planned miles
 ## Development Guidelines
 
 Follow `docs/styling_guide.md`. Keep commands thin, put shared behavior in services, keep broadcaster customization in profiles, and use migrations for persistent schema changes.
+
+Release work is prioritized over new features. If a merge is blocked, the release manager freezes feature expansion and coordinates a focused backend/frontend/independent-QA swarm with disjoint ownership to clear the blocker. Required checks and UAT evidence remain unchanged: deploy candidates serially, verify each candidate and integrated release revision independently, and do not run competing UAT deployments. Resume feature work only after the release gate is clear. See [`docs/development.md`](docs/development.md#release-ownership) for the full release workflow.
 
 ## Licensing Status
 
