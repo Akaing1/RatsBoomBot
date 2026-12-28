@@ -24,7 +24,7 @@
                     const state = event.detail;
                     document.querySelectorAll('[data-youtube-settings-status]').forEach(node => {
                         node.textContent = state.reauth_required ? 'Disconnected — reauthorize YouTube'
-                            : state.receiving ? 'Connected' : 'Disconnected';
+                            : state.receiving ? 'Receiving chat' : state.linked ? 'Linked' : 'Not linked';
                         node.classList.toggle('enabled', state.receiving === true);
                     });
                     document.querySelectorAll('[data-youtube-settings-detail]').forEach(node => {
