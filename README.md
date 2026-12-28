@@ -6,6 +6,12 @@ The project is privately operated for Ninjakaing and a growing group of stream c
 
 The [working version](config/version.py) is **19.0.6** on `release/19.0.0`. The latest published release is **v19.0.3**.
 
+### Discord stream notification foundation
+
+The 19.0.6 candidate includes [Discord delivery safeguards](docs/discord-streams.md).
+The Twitch live handler has no destinations and exits without sending anything.
+Migration 102 records delivery attempts. Streamer settings are still in development.
+
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 
 ## Highlights
