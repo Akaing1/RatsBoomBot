@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
@@ -136,7 +137,7 @@ async def test_wrong_target_and_invalid_save(app):
     entry = await connected(app)
     entry["events"]["clip"]["template"] = "{stream_url}"
     entry["events"]["upload"]["enabled"] = True
-    result = await app.client.post(BASE + "/1/save", json={**CSRF, "events": entry["events"]})
+    result = await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": entry["events"]})
     assert result.status_code == 422
     assert not (await app.client.get(BASE)).json()["destinations"][0]["events"]["upload"]["enabled"]
 
@@ -153,7 +154,7 @@ async def test_preview_and_stream_delivery(app):
     await listener.notify_discord(payload)
     assert app.session.post.call_count == 1
     entry["events"]["stream"] = dict(enabled=True, template=template)
-    data = {**CSRF, "events": entry["events"]}
+    data = {**CSRF, "revision": entry["revision"], "events": entry["events"]}
     app.identity["channel_user_id"] = "32"
     assert (await app.client.post(BASE + "/1/save", json=data)).status_code == 404
     app.identity["channel_user_id"] = "31"
@@ -169,7 +170,7 @@ async def test_preview_and_stream_delivery(app):
 async def test_disconnect_during_retry(app):
     entry = await connected(app)
     entry["events"]["stream"]["enabled"] = True
-    await app.client.post(BASE + "/1/save", json={**CSRF, "events": entry["events"]})
+    await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": entry["events"]})
     app.session.post.return_value = response({"retry_after": 0}, 429)
     listener = StreamEvents(app.bot)
     ready = listener.discord._ready
@@ -230,11 +231,12 @@ async def test_pause_and_disconnect_without_oauth(app, monkeypatch):
     entry = await connected(app)
     events = entry["events"]
     events["stream"]["enabled"] = True
-    assert (await app.client.post(BASE + "/1/save", json={**CSRF, "events": events})).status_code == 200
+    assert (await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": events})).status_code == 200
     monkeypatch.setattr(settings, "DISCORD_CLIENT_SECRET", "")
     assert not (await app.client.get(BASE)).json()["configured"]
+    entry = (await app.client.get(BASE)).json()["destinations"][0]
     events["stream"]["enabled"] = False
-    assert (await app.client.post(BASE + "/1/save", json={**CSRF, "events": events})).status_code == 200
+    assert (await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": events})).status_code == 200
     assert not (await app.client.get(BASE)).json()["destinations"][0]["events"]["stream"]["enabled"]
     assert (await app.client.post(BASE + "/1/disconnect", json=CSRF)).status_code == 200
     app.session.delete.assert_called_once()
@@ -286,3 +288,48 @@ async def test_cleanup_respects_provider_rate_limit(app):
     app.session.get.return_value = response({"retry_after": 60}, 429)
     assert (await app.client.get(await start(app))).headers["location"].endswith("=error")
     app.session.delete.assert_not_called()
+
+
+async def test_legacy_events_expand_only_on_read_and_new_sources_require_opt_in(app):
+    entry = await connected(app)
+    legacy = {key: entry["events"][key] for key in ("stream", "upload", "clip")}
+    for item in legacy.values():
+        item["enabled"] = True
+    async with app.db.acquire() as conn:
+        await conn.execute("UPDATE discord_destinations SET events=?", (json.dumps(legacy),))
+    events = (await app.client.get(BASE)).json()["destinations"][0]["events"]
+    assert {key for key, item in events.items() if item["enabled"]} == set(legacy)
+    async with app.db.acquire() as conn:
+        assert json.loads((await conn.fetchone("SELECT events FROM discord_destinations"))["events"]) == legacy
+    assert (await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": legacy})).status_code == 422
+    for key, link in (("youtube_live", "{video_url}"), ("viewer_clip", "{clip_url}")):
+        assert events[key]["enabled"] is False
+        template = "New {title} " + link
+        preview = await app.client.post(BASE + "/preview", json={**CSRF, "event": key, "template": template})
+        assert preview.json()["content"] == render(key, template)
+        events[key] = dict(enabled=True, template=template)
+    events["clip"]["enabled"] = events["upload"]["enabled"] = False
+    assert (await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": events})).status_code == 200
+    assert (await app.client.get(BASE)).json()["destinations"][0]["events"] == events
+    events["community_posts"] = dict(enabled=True, template="post")
+    assert (await app.client.post(BASE + "/1/save", json={**CSRF, "revision": entry["revision"], "events": events})).status_code == 422
+
+
+async def test_save_rejects_stale_or_missing_revision_without_reenabling_delivery(app):
+    entry = await connected(app)
+    body = {**CSRF, "events": entry["events"]}
+    assert (await app.client.post(BASE + "/1/save", json=body)).status_code == 422
+    for invalid in (None, True, -1, "0", 2**63):
+        assert (await app.client.post(BASE + "/1/save", json={**body, "revision": invalid})).status_code == 422
+    body["revision"] = entry["revision"]
+    body["events"]["stream"]["enabled"] = True
+    saved = await app.client.post(BASE + "/1/save", json=body)
+    assert saved.json()["revision"] == entry["revision"] + 1
+    body["events"]["stream"]["enabled"] = False
+    paused = await app.client.post(BASE + "/1/save", json={**body, "revision": saved.json()["revision"]})
+    assert paused.status_code == 200
+    body["events"]["stream"]["enabled"] = True
+    assert (await app.client.post(BASE + "/1/save", json=body)).status_code == 409
+    latest = (await app.client.get(BASE)).json()["destinations"][0]
+    assert latest["revision"] == paused.json()["revision"]
+    assert not latest["events"]["stream"]["enabled"]

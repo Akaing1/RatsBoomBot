@@ -6,6 +6,12 @@ The project is privately operated for Ninjakaing and a growing group of stream c
 
 The [working version](config/version.py) is **19.0.6** on `release/19.0.0`. The latest published release is **v19.0.3**.
 
+### Discord stream notification foundation
+
+The 19.0.6 candidate includes [Discord delivery safeguards](docs/discord-streams.md).
+The Twitch live handler has no destinations and exits without sending anything.
+Migration 102 records delivery attempts. Streamer settings are still in development.
+
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 
 ## Highlights
@@ -234,6 +240,8 @@ The root URL is the public landing page with chatter sign-in. Connected broadcas
 
 Channel sessions are isolated by Twitch user ID and persist for the configured session lifetime. The Overview also provides polls and predictions with live summaries and history, subject to Twitch eligibility and authorization. The Followers page adds sortable statistics and raid favorites.
 
+Independent YouTube live discovery is opt-in and off by default. A linked broadcaster can enable it in YouTube connection settings and use **Check YouTube now**. Set `YOUTUBE_DISCOVERY_BUDGET_PATH` to one persistent SQLite file shared by workers using the same Google API project. Leave it empty for existing Twitch-bound behavior. Discovery uses quota-aware backoff and manual-check cooldowns. WebSub upload hints do not determine whether a broadcast is live. See [`docs/youtube-discovery.md`](docs/youtube-discovery.md) for the operating contract.
+
 #### Combined chat and the OBS dock
 
 Combined Chat and its OBS dock label messages relayed from other Twitch channels with their source channel. The Shared Chat filter section has an Enable shared chat toggle for all shared messages and individual toggles for each participating streamer’s chat, plus Clear and right-click-to-solo controls. Twitch’s session roster refreshes about every 30 seconds while the dashboard is open, including quiet channels; departed participants disappear from the list. Per-channel selections sync to an open OBS dock and existing per-streamer choices are preserved. Your own Twitch and YouTube messages are always included by the Shared Chat section; user and message-type filters still apply.
@@ -265,7 +273,7 @@ Access is checked per channel and revoked users receive an Unauthorized page. De
 
 `!8ball <question>` gives a random conversational answer using local JSON response categories and bounded per-channel SQLite history. See [8ball configuration](docs/eight-ball.md).
 
-`!me` opens the chatter's global account, while `!stats` links to their profile in the current community. Updated Overview, Achievements, Pets, and Boss Hunt tabs are shared with public and per-channel profiles. Channel profiles combine Shop, Craft, and Gamble in **Activity**.
+`!me` opens the chatter's global account, while `!stats` links to their profile in the current community. Updated Overview, Achievements, Pets, and Boss Hunt tabs are shared with public and per-channel profiles. Channel profiles combine Shop, Craft, and Gamble in **Activity**. The web Activity shop provides direct Craft upgrades and Sell weapons shortcuts, shows owned materials and sale proceeds, and disables unavailable recipes and sales of the final equipped copy. On narrow screens the shortcuts remain in reading order before Gamble.
 
 The right sidebar contains the Mod Bar and Communities, with the five most recently interacted-with communities visible and the rest expandable. Shared headers connect community profiles, Command Help, Boss Hunt guides, and Patch notes.
 
@@ -398,6 +406,8 @@ Roulette uses a standard single-zero wheel: 18 red, 18 black, and one green. Red
 
 The gamble subcommand accepts a percentage of the current balance, for example `!points gamble 20%` in a channel using the default currency command.
 
+In the web Activity tab, **Bet all** shows the exact current stake and the risk of wagering the entire balance before placing anything. Cancel leaves the balance unchanged, and the action is guarded against duplicate submissions or silently increasing the stake when the balance changes.
+
 Point commands use the profile's currency command and provide `leaderboard`, `reset`, `add`, `give`, `gamble`, `roulette` / `spin`, and `duel` subcommands. Permission-sensitive actions are restricted to moderators or the broadcaster where appropriate.
 
 ## Production Deployment
@@ -476,6 +486,8 @@ The active release branch is `release/19.0.0`. Branch names denote planned miles
 ## Development Guidelines
 
 Follow `docs/styling_guide.md`. Keep commands thin, put shared behavior in services, keep broadcaster customization in profiles, and use migrations for persistent schema changes.
+
+Release work is prioritized over new features. If a merge is blocked, the release manager freezes feature expansion and coordinates a focused backend/frontend/independent-QA swarm with disjoint ownership to clear the blocker. Required checks and UAT evidence remain unchanged: deploy candidates serially, verify each candidate and integrated release revision independently, and do not run competing UAT deployments. Resume feature work only after the release gate is clear. See [`docs/development.md`](docs/development.md#release-ownership) for the full release workflow.
 
 ## Licensing Status
 

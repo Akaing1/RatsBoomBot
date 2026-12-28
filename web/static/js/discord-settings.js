@@ -40,6 +40,7 @@
         const feedback = card.querySelector('[data-feedback]');
         const editor = card.querySelector('[data-editor]');
         const disconnect = card.querySelector('[data-disconnect]');
+        const refresh = card.querySelector('[data-refresh]');
         const save = card.querySelector('[data-save]');
         const cancel = card.querySelector('[data-cancel]');
         const title = 'Server ' + item.guild_id + ' · Channel ' + item.channel_id;
@@ -102,10 +103,39 @@
             const events = values();
             card.inert = true;
             try {
-                await request('/' + item.id + '/save', {events});
+                const result = await request('/' + item.id + '/save', {events, revision: item.revision});
+                item.revision = result.revision;
                 item.events = events;
                 track(false);
                 feedback.textContent = 'Announcements saved.';
+            } catch (error) {
+                if (error.status === 409) {
+                    refresh.hidden = false;
+                    editor.inert = true;
+                }
+                feedback.textContent = error.message;
+            } finally {
+                card.inert = false;
+            }
+        });
+        refresh.addEventListener('click', async () => {
+            if (card.inert) return;
+            card.inert = true;
+            try {
+                const result = await request();
+                const latest = result.destinations.find(row => row.id === item.id);
+                if (!latest) {
+                    track(false);
+                    card.remove();
+                    status.textContent = 'Channel disconnected.';
+                    return;
+                }
+                item = latest;
+                restore();
+                editor.inert = false;
+                refresh.hidden = true;
+                if (item.revoking) pending();
+                else feedback.textContent = 'Latest channel settings loaded.';
             } catch (error) {
                 feedback.textContent = error.message;
             } finally {
@@ -113,6 +143,7 @@
             }
         });
         function pending() {
+            refresh.hidden = true;
             track(false);
             editor.hidden = true;
             feedback.textContent = 'Disconnect incomplete. Retry to remove the webhook.';

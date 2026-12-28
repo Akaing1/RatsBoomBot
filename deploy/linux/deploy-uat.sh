@@ -120,6 +120,10 @@ fi
 
 git fetch --no-tags origin "$DEPLOY_REF"
 NEW_COMMIT="$(git rev-parse FETCH_HEAD)"
+if [[ "$DEPLOY_REF" != uat && "$NEW_COMMIT" != "$DEPLOY_REF" ]]; then
+    echo "[UAT Deploy] ERROR: fetched revision differs from candidate."
+    exit 1
+fi
 checkout_commit "$NEW_COMMIT"
 
 "$VENV_DIR/bin/python" -m pip install -r requirements.txt
@@ -135,6 +139,9 @@ printf '%s\n' "$DEPLOYMENT_STAMP" > "$DEPLOYMENT_STAMP_PATH"
 STARTED_AT="$(date +%s)"
 echo "[UAT Deploy] Waiting up to $HEALTH_TIMEOUT seconds for startup health."
 if sudo systemctl restart "$SERVICE_NAME" && wait_for_health; then
+    # Keep the lock while observing startup. Evidence failures block promotion
+    # without rolling back a healthy service for missing journal access.
+    "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/verify_uat.py" "$NEW_COMMIT" "$APP_VERSION" "$STARTED_AT"
     echo "[UAT Deploy] Health check passed at $NEW_COMMIT."
     exit 0
 fi

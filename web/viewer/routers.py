@@ -1,4 +1,5 @@
 import random
+from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -248,7 +249,10 @@ async def viewer_gamble_page(request: Request, channel_name: str):
 
 
 @router.post("/me/channels/{channel_name}/gamble")
-async def viewer_gamble(request: Request, channel_name: str, amount: str = Form(...), csrf_token: str = Form(...)):
+async def viewer_gamble(
+    request: Request, channel_name: str, amount: str = Form(...), csrf_token: str = Form(...),
+    confirmed_amount: Annotated[str | None, Form()] = None,
+):
     validate_csrf_token(request, csrf_token)
     context = await gamble_context(request, channel_name)
     if isinstance(context, RedirectResponse):
@@ -258,15 +262,27 @@ async def viewer_gamble(request: Request, channel_name: str, amount: str = Form(
     broadcaster_id = str(profile["channel"]["id"])
     user_id = str(profile["identity"]["user_id"])
     amount = amount.strip()
-    if amount != "all" and (not amount.isascii() or not amount.isdecimal() or len(amount) > 18):
-        raise HTTPException(400, "Enter a positive whole number or all.")
+    if amount == "all":
+        if not (
+            confirmed_amount and len(confirmed_amount) <= 19
+            and confirmed_amount.isascii() and confirmed_amount.isdecimal()
+        ):
+            raise HTTPException(400, "Refresh the page and confirm the exact bet amount.")
+        bet = int(confirmed_amount)
+    else:
+        if not amount.isascii() or not amount.isdecimal() or len(amount) > 18:
+            raise HTTPException(400, "Enter a positive whole number.")
+        bet = int(amount)
 
     if not await claim_viewer_action(runtime_db, user_id, token, interval=5):
         raise HTTPException(429, "Please wait before gambling again.")
 
     balance = await services.points.get_points(broadcaster_id, user_id)
-    bet = balance if amount == "all" else int(amount)
-    if bet <= 0 or bet > balance:
+    if amount == "all" and bet != balance:
+        request.session[GAMBLE_RESULT_KEY] = {
+            "channel_id": broadcaster_id, "message": "Your balance changed. No bet was placed. Review your balance and try again.",
+        }
+    elif bet <= 0 or bet > balance:
         message = "You have no points to gamble." if balance <= 0 else "Enter a bet within your current balance."
         request.session[GAMBLE_RESULT_KEY] = {"channel_id": broadcaster_id, "message": message}
     else:
