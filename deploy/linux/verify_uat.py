@@ -69,6 +69,7 @@ def database_ready():
             require(row == (migration.version, migration.name), "migration mismatch")
         # Compile a real application query without retrieving any channel data.
         db.execute("SELECT broadcaster_id, last_revision FROM custom_command_revisions LIMIT 0")
+        db.execute("SELECT broadcaster_id, stream_id, guild_id, channel_id, message_id FROM discord_stream_posts LIMIT 0")
     return len(rows)
 
 
@@ -98,6 +99,16 @@ def websub_smoke():
     raise ValueError("modified upload accepted")
 
 
+def discord_smoke():
+    """Check the deployed default without loading credentials or using a network."""
+    import asyncio
+    from runpy import run_path
+    transport = run_path(str(ROOT / "bot/services/stream/discord.py"))
+    sender = transport["DiscordStreams"]()
+    require(sender.routes == {}, "unexpected Discord stream routes")
+    asyncio.run(sender.online(None, "31", "41", "smoke"))
+
+
 def verify(sha, version, since):
     require(re.fullmatch("[a-f0-9]{40}", sha), "invalid candidate")
     token, pid = state(sha, version, since)
@@ -108,6 +119,7 @@ def verify(sha, version, since):
     require(b'action="/admin/login"' in get("/admin/login"), "login form missing")
     migrations = database_ready()
     websub_smoke()
+    discord_smoke()
     until = int(time.time())
     require(15 <= until - since <= 180, "invalid startup window")
     rows = run("journalctl", "--no-pager", "-u", UNIT, "_SYSTEMD_INVOCATION_ID=" + token,
@@ -122,7 +134,7 @@ def verify(sha, version, since):
         ready += int("Application startup complete" in message)
     require(state(sha, version, since) == (token, pid), "service changed during check")
     print(json.dumps(dict(sha=sha, invocation=token, pid=pid, since_epoch=since, until_epoch=until,
-                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, migrations=migrations)))
+                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, discord_stream_routes=0, migrations=migrations)))
     require(ready == 1 and errors == 0, "startup marker or error count failed")
 
 

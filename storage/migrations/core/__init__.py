@@ -9,6 +9,7 @@ from .v098_recap_details import migrate as migrate_098
 from .v099_temporary_vips import migrate as migrate_099
 from .v100_patch_note_delivery import migrate as migrate_100
 from .v101_custom_command_revisions import migrate as migrate_101
+from .v102_discord_stream_posts import migrate as migrate_102
 from storage.migrations.model import Migration
 
 from .v001_initial_schema import migrate as migrate_001
@@ -119,4 +120,5 @@ MIGRATIONS = (
     Migration(99, "temporary_vips", migrate_099),
     Migration(100, "patch_note_delivery", migrate_100),
     Migration(101, "custom_command_revisions", migrate_101),
+    Migration(102, "discord_stream_posts", migrate_102),
 )

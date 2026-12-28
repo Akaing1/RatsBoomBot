@@ -6,6 +6,12 @@ The project is privately operated for Ninjakaing and a growing group of stream c
 
 The [working version](config/version.py) is **19.0.6** on `release/19.0.0`. The latest published release is **v19.0.3**.
 
+### Discord stream notification foundation
+
+The 19.0.6 candidate includes [Discord delivery safeguards](docs/discord-streams.md).
+The Twitch live handler has no destinations and exits without sending anything.
+Migration 102 records delivery attempts. Streamer settings are still in development.
+
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 
 ## Highlights
@@ -267,7 +273,7 @@ Access is checked per channel and revoked users receive an Unauthorized page. De
 
 `!8ball <question>` gives a random conversational answer using local JSON response categories and bounded per-channel SQLite history. See [8ball configuration](docs/eight-ball.md).
 
-`!me` opens the chatter's global account, while `!stats` links to their profile in the current community. Updated Overview, Achievements, Pets, and Boss Hunt tabs are shared with public and per-channel profiles. Channel profiles combine Shop, Craft, and Gamble in **Activity**.
+`!me` opens the chatter's global account, while `!stats` links to their profile in the current community. Updated Overview, Achievements, Pets, and Boss Hunt tabs are shared with public and per-channel profiles. Channel profiles combine Shop, Craft, and Gamble in **Activity**. The web Activity shop provides direct Craft upgrades and Sell weapons shortcuts, shows owned materials and sale proceeds, and disables unavailable recipes and sales of the final equipped copy. On narrow screens the shortcuts remain in reading order before Gamble.
 
 The right sidebar contains the Mod Bar and Communities, with the five most recently interacted-with communities visible and the rest expandable. Shared headers connect community profiles, Command Help, Boss Hunt guides, and Patch notes.
 

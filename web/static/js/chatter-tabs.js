@@ -15,7 +15,7 @@ chatterTabs.forEach((tab) => {
     });
 });
 function resolveChatterTab(value) {
-    return ["shop", "gamble"].includes(value) && Array.from(chatterTabs).some(tab => tab.dataset.chatterTab === "activity") ? "activity" : value;
+    return ["shop", "gamble", "craft", "sell"].includes(value) && Array.from(chatterTabs).some(tab => tab.dataset.chatterTab === "activity") ? "activity" : value;
 }
 const selectedTab = resolveChatterTab(new URLSearchParams(window.location.search).get("tab") || window.location.hash.slice(1));
 if (selectedTab && Array.from(chatterTabs).some((tab) => tab.dataset.chatterTab === selectedTab)) {
@@ -28,3 +28,19 @@ window.addEventListener("hashchange", () => {
         selectChatterTab(selected);
     }
 });
+
+// Keep the visible and keyboard order together on narrow Activity screens.
+const shopShortcuts = document.querySelector(".activity-shop .shop-shortcuts");
+const gamblePanel = document.querySelector(".activity-panel .activity-gamble");
+if (shopShortcuts && gamblePanel) {
+    const narrow = window.matchMedia("(max-width: 600px)");
+    const firstShopSection = shopShortcuts.nextElementSibling;
+    function positionShopShortcuts() {
+        const target = narrow.matches ? gamblePanel : firstShopSection;
+        if (target && target.previousElementSibling !== shopShortcuts) {
+            target.before(shopShortcuts);
+        }
+    }
+    positionShopShortcuts();
+    narrow.addEventListener("change", positionShopShortcuts);
+}
