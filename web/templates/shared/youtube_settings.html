@@ -22,7 +22,7 @@
                     </div>
                     <div class="toggle-actions">
                         <a class="button secondary" href="/channel/youtube/connect">Reconnect YouTube</a>
-                        <form method="post" action="/channel/youtube/disconnect" onsubmit="return confirm('Disconnect {{ youtube_chat.channel_title }} from combined chat?');">
+                        <form method="post" action="/channel/youtube/disconnect" data-channel-title="{{ youtube_chat.channel_title | e }}" onsubmit="return confirm('Disconnect ' + this.dataset.channelTitle + ' from combined chat?');">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <button class="button danger" type="submit">Disconnect YouTube</button>
                         </form>

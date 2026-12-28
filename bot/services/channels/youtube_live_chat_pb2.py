@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x17youtube_live_chat.proto\x12\x0eyoutube.api.v3\"T\n\x1aLiveChatMessageListRequest\x12\x14\n\x0clive_chat_id\x18\x01 \x01(\t\x12\x12\n\npage_token\x18\x63 \x01(\t\x12\x0c\n\x04part\x18\x64 \x03(\t\"}\n\x1bLiveChatMessageListResponse\x12\x12\n\noffline_at\x18\x02 \x01(\t\x12\x19\n\x0fnext_page_token\x18\xfa\x91\x06 \x01(\t\x12/\n\x05items\x18\xef\x07 \x03(\x0b\x32\x1f.youtube.api.v3.LiveChatMessage\"\x9c\x01\n\x0fLiveChatMessage\x12\n\n\x02id\x18\x65 \x01(\t\x12\x37\n\x07snippet\x18\x02 \x01(\x0b\x32&.youtube.api.v3.LiveChatMessageSnippet\x12\x44\n\x0e\x61uthor_details\x18\x03 \x01(\x0b\x32,.youtube.api.v3.LiveChatMessageAuthorDetails\"d\n\x16LiveChatMessageSnippet\x12\x14\n\x0cpublished_at\x18\x04 \x01(\t\x12\x1b\n\x13has_display_content\x18\x11 \x01(\x08\x12\x17\n\x0f\x64isplay_message\x18\x10 \x01(\t\"\xa9\x01\n\x1cLiveChatMessageAuthorDetails\x12\x13\n\nchannel_id\x18\xf5N \x01(\t\x12\x14\n\x0c\x64isplay_name\x18g \x01(\t\x12\x13\n\x0bis_verified\x18\x04 \x01(\x08\x12\x15\n\ris_chat_owner\x18\x05 \x01(\x08\x12\x17\n\x0fis_chat_sponsor\x18\x06 \x01(\x08\x12\x19\n\x11is_chat_moderator\x18\x07 \x01(\x08')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x17youtube_live_chat.proto\x12\x0eyoutube.api.v3\"T\n\x1aLiveChatMessageListRequest\x12\x14\n\x0clive_chat_id\x18\x01 \x01(\t\x12\x12\n\npage_token\x18\x63 \x01(\t\x12\x0c\n\x04part\x18\x64 \x03(\t\"}\n\x1bLiveChatMessageListResponse\x12\x12\n\noffline_at\x18\x02 \x01(\t\x12\x19\n\x0fnext_page_token\x18\xfa\x91\x06 \x01(\t\x12/\n\x05items\x18\xef\x07 \x03(\x0b\x32\x1f.youtube.api.v3.LiveChatMessage\"\x9c\x01\n\x0fLiveChatMessage\x12\n\n\x02id\x18\x65 \x01(\t\x12\x37\n\x07snippet\x18\x02 \x01(\x0b\x32&.youtube.api.v3.LiveChatMessageSnippet\x12\x44\n\x0e\x61uthor_details\x18\x03 \x01(\x0b\x32,.youtube.api.v3.LiveChatMessageAuthorDetails\"\xfb\x01\n\x16LiveChatMessageSnippet\x12\x45\n\x04type\x18\x01 \x01(\x0e\x32\x37.youtube.api.v3.LiveChatMessageSnippet.TypeWrapper.Type\x12\x14\n\x0cpublished_at\x18\x04 \x01(\t\x12\x1b\n\x13has_display_content\x18\x11 \x01(\x08\x12\x17\n\x0f\x64isplay_message\x18\x10 \x01(\t\x1aN\n\x0bTypeWrapper\"?\n\x04Type\x12\x10\n\x0cINVALID_TYPE\x10\x00\x12\x16\n\x12TEXT_MESSAGE_EVENT\x10\x01\x12\r\n\tTOMBSTONE\x10\x02\"\xa9\x01\n\x1cLiveChatMessageAuthorDetails\x12\x13\n\nchannel_id\x18\xf5N \x01(\t\x12\x14\n\x0c\x64isplay_name\x18g \x01(\t\x12\x13\n\x0bis_verified\x18\x04 \x01(\x08\x12\x15\n\ris_chat_owner\x18\x05 \x01(\x08\x12\x17\n\x0fis_chat_sponsor\x18\x06 \x01(\x08\x12\x19\n\x11is_chat_moderator\x18\x07 \x01(\x08')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -37,8 +37,12 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_LIVECHATMESSAGELISTRESPONSE']._serialized_end=254
   _globals['_LIVECHATMESSAGE']._serialized_start=257
   _globals['_LIVECHATMESSAGE']._serialized_end=413
-  _globals['_LIVECHATMESSAGESNIPPET']._serialized_start=415
-  _globals['_LIVECHATMESSAGESNIPPET']._serialized_end=515
-  _globals['_LIVECHATMESSAGEAUTHORDETAILS']._serialized_start=518
-  _globals['_LIVECHATMESSAGEAUTHORDETAILS']._serialized_end=687
+  _globals['_LIVECHATMESSAGESNIPPET']._serialized_start=416
+  _globals['_LIVECHATMESSAGESNIPPET']._serialized_end=667
+  _globals['_LIVECHATMESSAGESNIPPET_TYPEWRAPPER']._serialized_start=589
+  _globals['_LIVECHATMESSAGESNIPPET_TYPEWRAPPER']._serialized_end=667
+  _globals['_LIVECHATMESSAGESNIPPET_TYPEWRAPPER_TYPE']._serialized_start=604
+  _globals['_LIVECHATMESSAGESNIPPET_TYPEWRAPPER_TYPE']._serialized_end=667
+  _globals['_LIVECHATMESSAGEAUTHORDETAILS']._serialized_start=670
+  _globals['_LIVECHATMESSAGEAUTHORDETAILS']._serialized_end=839
 # @@protoc_insertion_point(module_scope)
