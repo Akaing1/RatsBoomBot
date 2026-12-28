@@ -22,6 +22,14 @@ message LiveChatMessage {
 }
 
 message LiveChatMessageSnippet {
+  message TypeWrapper {
+    enum Type {
+      INVALID_TYPE = 0;
+      TEXT_MESSAGE_EVENT = 1;
+      TOMBSTONE = 2;
+    }
+  }
+  optional TypeWrapper.Type type = 1;
   optional string published_at = 4;
   optional bool has_display_content = 17;
   optional string display_message = 16;

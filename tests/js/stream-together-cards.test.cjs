@@ -62,13 +62,14 @@ test('call cards use balanced rows, expand with bottom mini previews, and preser
             }
             for (let count = 2; count <= 6; count++) {
                 await page.evaluate(count => cards.update(model.slice(0, count)), count);
+                // Wait for the stage ResizeObserver and video sizing before sampling row positions.
+                await assertVideoRatios();
                 const rows = await page.locator('.stream-call-card').evaluateAll(cards => {
                     const rows = [];
                     for (const card of cards) { const top = Math.round(card.getBoundingClientRect().top); let row = rows.find(row => Math.abs(row.top - top) < 2); if (!row) rows.push(row = {top, count: 0}); row.count++; }
                     return rows.map(row => row.count);
                 });
                 assert.deepEqual(rows, expected[count], `${count} participants use the requested rows`);
-                await assertVideoRatios();
             }
             await page.screenshot({path: '.data/stream-call-grid-six.png'});
             const second = page.locator('.stream-call-card[data-user-id="2"]');
