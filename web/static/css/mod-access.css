@@ -203,12 +203,25 @@ select.access-badge { cursor: pointer; font: inherit; font-size: 12px; padding: 
 .activity-section-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 .activity-odds { color: #ffb36b; background: #ffb36b12; padding: 8px 12px; border-radius: 999px; font-size: 13px; }
 .activity-panel .chatter-gamble-form { padding: 0; }
+.activity-gamble .button, .activity-gamble #gamble-amount { min-height: 44px; }
+.gamble-confirm.panel { width: min(420px, 92vw); margin: auto; color: var(--text); overflow-wrap: anywhere; }
+.gamble-confirm::backdrop { background: rgb(0 0 0 / 65%); }
+.gamble-confirm h3 { margin: 0; }
+.gamble-confirm form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
+@media (max-width: 600px) {
+    .activity-gamble [data-bet-all], .gamble-confirm .button { width: 100%; }
+}
 .activity-panel .chatter-shop-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); gap: 16px; }
 .activity-panel .chatter-shop-card { border-top: 3px solid #5ed4c8; padding: 22px; display: flex; flex-direction: column; min-width: 0; background: linear-gradient(135deg,#5ed4c80a,var(--surface)); }
 .activity-panel .chatter-shop-card h3 { margin: 0 0 12px; overflow-wrap: anywhere; }
 .activity-panel .chatter-shop-card p { color: var(--muted); margin: 0 0 20px; }
 .activity-panel .chatter-shop-card form { margin-top: auto; }
 .activity-panel .chatter-shop-card button { width: 100%; }
+.shop-shortcuts { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+.shop-shortcuts .button, .activity-shop :is(#craft, #sell) button { min-height: 44px; padding-block: 8px; overflow-wrap: anywhere; }
+.activity-shop :is(#craft, #sell) { margin-top: 24px; scroll-margin-top: 16px; }
+.activity-shop :is(#craft, #sell) .chatter-shop-card p { line-height: 1.5; margin-bottom: 4px; overflow-wrap: anywhere; }
+.activity-shop .chatter-shop-card:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .activity-shop > section:nth-of-type(2) .chatter-shop-card { border-top-color: #ac86ff; }
 .activity-shop > section:nth-of-type(3) .chatter-shop-card { border-top-color: #ffb36b; }
 .activity-panel .chatter-shop-result { border-left: 3px solid var(--accent); }

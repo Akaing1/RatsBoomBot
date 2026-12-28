@@ -14,6 +14,8 @@ from bot.services.stream.discord_settings import hook_url, render
 from config.settings import settings
 
 LOGGER = logging.getLogger("RatBoomBot")
+# No environment override. Managed broadcaster consent is a separate release.
+DEFAULT_ROUTES = "[]"
 ID = re.compile(r"[1-9][0-9]{0,19}")
 WEBHOOK = re.compile(r"https://discord\.com/api/(?:v10/)?webhooks/([1-9][0-9]{0,19})/([a-zA-Z0-9_-]+)")
 KEY = "broadcaster_id=? AND stream_id=? AND guild_id=? AND channel_id=?"
@@ -48,7 +50,7 @@ def parse_routes(raw: str) -> dict[str, list[Route]]:
             url = f"https://discord.com/api/v10/webhooks/{match[1]}/{match[2]}"
             routes.setdefault(broadcaster, []).append(Route(guild, channel, url))
     except (ValueError, TypeError, RecursionError):
-        LOGGER.warning("[Discord] Invalid DISCORD_STREAM_ROUTES. Stream notifications disabled.")
+        LOGGER.warning("[Discord] Invalid stream routes. Stream notifications disabled.")
         return {}
     return routes
 
@@ -66,8 +68,8 @@ def retry_delay(response, body):
 
 
 class DiscordStreams:
-    def __init__(self, raw: str):
-        self.routes = parse_routes(raw)
+    def __init__(self, raw: str | None = None):
+        self.routes = parse_routes(DEFAULT_ROUTES if raw is None else raw)
         # Serialize this small sender, conservatively applying global and route limits alike.
         self.lock = asyncio.Lock()
         self.resume_at = 0.0
@@ -134,12 +136,17 @@ class DiscordStreams:
 
     async def published_clip(self, services, owner, clip):
         """Accept a completed Get Clips result, never a create request or edit link."""
+        creator = clip.get("creator_id")
+        bot = settings.BOT_ID
+        if not all(isinstance(value, str) and ID.fullmatch(value) for value in (creator, bot)):
+            return
+        kind = "clip" if creator == bot else "viewer_clip"
         slug = clip.get("id")
         if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", slug):
             return
         base = "https://clips.twitch.tv/"
         if clip.get("broadcaster_id") == owner and clip.get("url") == base + slug:
-            await self._media(services, owner, "clip",
+            await self._media(services, owner, kind,
                               [(slug, clip.get("broadcaster_name") or "Streamer", clip.get("title"))], base)
 
     async def _media(self, services, owner, kind, items, base, link=None, deadline=None):
@@ -165,8 +172,8 @@ class DiscordStreams:
                 "SELECT * FROM discord_destinations WHERE broadcaster_id=? AND revoking=0", (owner,))
         for row in rows:
             try:
-                event = json.loads(row["events"])[kind]
-                if event["enabled"] is not True:
+                event = json.loads(row["events"]).get(kind, {})
+                if event.get("enabled") is not True:
                     continue
                 webhook = hook_url(row)
             except Exception:
@@ -179,8 +186,10 @@ class DiscordStreams:
                                   row["id"], row["revision"], content)
                     async with self.lock:
                         if webhook not in self.invalid_urls and active():
-                            key = (owner, f"{kind}:{identity}", route.guild_id, route.channel_id)
-                            await self._deliver(db, route, key, name, active=active, link=link)
+                            # Creator categorization affects consent, never the identity of a clip.
+                            namespace = "clip" if kind == "viewer_clip" else kind
+                            key = (owner, f"{namespace}:{identity}", route.guild_id, route.channel_id)
+                            await self._deliver(db, route, key, name, active=active, link=link, snapshot=row)
                 except Exception:
                     LOGGER.warning("[Discord] Cannot deliver %s to destination %s.", kind, row["id"])
 
@@ -192,7 +201,23 @@ class DiscordStreams:
             await asyncio.sleep(delay)
         return True
 
-    async def _deliver(self, db, route, key, login, *, active=None, link=None):
+    async def _deliver(self, db, route, key, login, *, active=None, link=None, snapshot=None):
+        # Use identical conditions before each lookup and in the atomic send claim.
+        checks = []
+        bindings = ()
+        if route.destination is not None:
+            where = "broadcaster_id=? AND id=? AND revision=? AND revoking=0"
+            bindings = (key[0], route.destination, route.revision)
+            if snapshot is not None:
+                where += " AND guild_id=? AND channel_id=? AND webhook_id=? AND credential=? AND events=?"
+                bindings += (route.guild_id, route.channel_id, snapshot["webhook_id"],
+                             snapshot["credential"], snapshot["events"])
+            checks.append(f"EXISTS (SELECT 1 FROM discord_destinations WHERE {where})")
+        if link is not None:
+            checks.append("""EXISTS (SELECT 1 FROM youtube_chat_connections
+                             WHERE broadcaster_id=? AND youtube_channel_id=? AND connected_at=?)""")
+            bindings += (key[0], link.channel_id, link.connected_at)
+        guard = " WHERE " + " AND ".join(checks) if checks else ""
         async with db.acquire() as connection:
             if await connection.fetchone(f"SELECT 1 FROM discord_stream_posts WHERE {KEY}", key):
                 return
@@ -204,15 +229,10 @@ class DiscordStreams:
                     break
                 if active is not None and not active():
                     return
-                if route.destination is not None:
+                if guard:
                     async with db.acquire() as connection:
-                        destination = await connection.fetchone(
-                            """SELECT 1 FROM discord_destinations
-                               WHERE broadcaster_id=? AND id=? AND revision=? AND revoking=0""",
-                            (key[0], route.destination, route.revision),
-                        )
-                    if not destination:
-                        return
+                        if not await connection.fetchone("SELECT 1" + guard, bindings):
+                            return
                 try:
                     status, data = await self._request(session, route.url)
                 except (aiohttp.ClientError, TimeoutError, ValueError):
@@ -223,7 +243,8 @@ class DiscordStreams:
                     await asyncio.sleep(2 ** attempt)
                     continue
                 if (status != 200 or data.get("type") != 1 or data.get("guild_id") != route.guild_id
-                        or data.get("channel_id") != route.channel_id):
+                        or data.get("channel_id") != route.channel_id
+                        or (snapshot is not None and data.get("id") != snapshot["webhook_id"])):
                     break
 
                 if not await self._ready():
@@ -233,16 +254,7 @@ class DiscordStreams:
                 async with db.acquire() as connection:
                     claim = """INSERT OR IGNORE INTO discord_stream_posts
                                (broadcaster_id, stream_id, guild_id, channel_id) SELECT ?, ?, ?, ?"""
-                    params = key
-                    if route.destination is not None:
-                        claim += """ WHERE EXISTS (SELECT 1 FROM discord_destinations
-                                    WHERE broadcaster_id=? AND id=? AND revision=? AND revoking=0)"""
-                        params += (key[0], route.destination, route.revision)
-                    if link is not None:
-                        claim += """ AND EXISTS (SELECT 1 FROM youtube_chat_connections
-                                    WHERE broadcaster_id=? AND youtube_channel_id=? AND connected_at=?)"""
-                        params += (key[0], link.channel_id, link.connected_at)
-                    claimed = await connection.fetchone(claim + " RETURNING stream_id", params)
+                    claimed = await connection.fetchone(claim + guard + " RETURNING stream_id", key + bindings)
                 if not claimed:
                     return
                 if active is not None and not active():

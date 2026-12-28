@@ -208,6 +208,12 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
     else:
         gamble_result = None
     raid_config = channel_profile.raid_bosses if shop_available else None
+    # Profile inventory also displays legacy global copies. Transactions only
+    # consume copies owned in the selected channel.
+    shop_inventory = {
+        item["item_id"]: item for item in profile["inventory"]
+        if item["broadcaster_id"] == broadcaster_id and item["item_id"] in SELLABLE_WEAPON_TYPES
+    } if shop_signed_in else {}
     return templates.TemplateResponse(
         request=request,
         name="public/chatter_channel_profile.html",
@@ -232,8 +238,15 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
             "gamble_result": gamble_result,
             "shop_signed_in": shop_signed_in,
             "shop_weapons": [(item, raid_config.weapon_names.display(item), raid_config.overclocked_weapon_cost if item in OVERCLOCKED_WEAPON_TYPES else raid_config.weapon_cost) for item in SHOP_WEAPONS] if shop_signed_in else [],
-            "shop_recipes": [(item, raid_config.weapon_names.display(item), raid_config.weapon_names.display(ingredient), raid_config.masterwork_crafting_cost if item.startswith(("masterwork_", "archmage_")) else raid_config.refined_crafting_cost) for item, ingredient in CRAFTING_RECIPES.items()] if shop_signed_in else [],
-            "shop_sellable": [item for item in profile["inventory"] if item["item_id"] in SELLABLE_WEAPON_TYPES] if shop_signed_in else [],
+            "shop_recipes": [
+                (
+                    item, raid_config.weapon_names.display(item), raid_config.weapon_names.display(ingredient),
+                    shop_inventory.get(ingredient, {}).get("quantity", 0),
+                    raid_config.masterwork_crafting_cost if item.startswith(("masterwork_", "archmage_")) else raid_config.refined_crafting_cost,
+                )
+                for item, ingredient in CRAFTING_RECIPES.items()
+            ] if shop_signed_in else [],
+            "shop_sellable": [(item, RaidBossService.weapon_sale_value(item_id, raid_config)) for item_id, item in shop_inventory.items()],
             "shop_message": SHOP_RESULTS.get(request.query_params.get("result")) if shop_signed_in else None,
             "csrf_token": get_csrf_token(request) if is_owner else None,
         },

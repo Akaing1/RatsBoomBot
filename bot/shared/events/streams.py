@@ -14,7 +14,7 @@ class StreamEvents(commands.Component):
 
     def __init__(self, bot):
         self.bot = bot
-        self.discord = DiscordStreams(settings.DISCORD_STREAM_ROUTES)
+        self.discord = DiscordStreams()
 
     @commands.Component.listener("stream_online")
     async def notify_discord(self, payload) -> None:

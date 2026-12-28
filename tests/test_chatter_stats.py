@@ -157,6 +157,7 @@ async def test_chatter_profiles_aggregate_global_and_channel_activity(tmp_path) 
         assert channel_profile["inventory"][0]["equipped"] == 1
         assert channel_profile["inventory"][1]["item_id"] == "basic_bow"
         assert channel_profile["inventory"][1]["quantity"] == 2
+        assert channel_profile["inventory"][1]["broadcaster_id"] == "channel-1"
         assert channel_profile["consumables"] == [
             {"item_id": "power_potion", "display_name": "Power Potion", "quantity": 2},
             {"item_id": "second_wind", "display_name": "Second Wind", "quantity": 1},

@@ -9,7 +9,6 @@ from twitchio.models.eventsub_ import StreamOnline
 
 from bot.services.stream import discord
 from bot.shared.events.streams import StreamEvents
-from config.settings import settings
 from storage import migration_runner
 from storage.migrations import MIGRATIONS
 from storage.migrations.core.v102_discord_stream_posts import migrate
@@ -34,7 +33,7 @@ async def setup(tmp_path, monkeypatch):
     factory = MagicMock()
     factory.return_value.__aenter__.return_value = session
     monkeypatch.setattr(discord.aiohttp, "ClientSession", factory)
-    monkeypatch.setattr(settings, "DISCORD_STREAM_ROUTES", json.dumps([ROUTE]))
+    monkeypatch.setattr(discord, "DEFAULT_ROUTES", json.dumps([ROUTE]))
     async with asqlite.create_pool(str(tmp_path / "discord.db")) as db:
         async with db.acquire() as connection:
             await migrate(connection)
@@ -73,7 +72,7 @@ async def test_real_listener_duplicate_delivery_and_restart(setup):
 ])
 async def test_fail_closed(setup, routes, monkeypatch, caplog):
     session, bot = setup
-    monkeypatch.setattr(settings, "DISCORD_STREAM_ROUTES", json.dumps(routes))
+    monkeypatch.setattr(discord, "DEFAULT_ROUTES", json.dumps(routes))
     await StreamEvents(bot).notify_discord(online())
     session.get.assert_not_called()
     session.post.assert_not_called()
@@ -100,7 +99,7 @@ async def test_reject_wrong_target(setup, wrong):
 async def test_independent_destinations_and_uncertain_post(setup, monkeypatch, caplog):
     session, bot = setup
     other = dict(ROUTE, channel_id="12", webhook=ROUTE["webhook"].replace("71", "72"))
-    monkeypatch.setattr(settings, "DISCORD_STREAM_ROUTES", json.dumps([ROUTE, other]))
+    monkeypatch.setattr(discord, "DEFAULT_ROUTES", json.dumps([ROUTE, other]))
     session.get.side_effect = [response(data=TARGET), response(data=dict(TARGET, channel_id="12"))]
     session.post.side_effect = [TimeoutError(ROUTE["webhook"]), response(data={"id": "52"})]
     await StreamEvents(bot).notify_discord(online())
@@ -174,3 +173,13 @@ async def test_refused_connection_can_retry_but_post_5xx_is_uncertain(setup, mon
     await StreamEvents(bot).notify_discord(online())
     await StreamEvents(bot).notify_discord(online())
     assert session.post.call_count == 2
+
+
+async def test_deployed_listener_ignores_legacy_environment(monkeypatch):
+    monkeypatch.setenv("DISCORD_STREAM_ROUTES", json.dumps([ROUTE]))
+    session = MagicMock()
+    monkeypatch.setattr(discord.aiohttp, "ClientSession", session)
+    component = StreamEvents(SimpleNamespace(services=SimpleNamespace()))
+    assert component.discord.routes == {}
+    await component.notify_discord(online())
+    session.assert_not_called()

@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Path, Request, Response
 from fastapi.responses import RedirectResponse
 
 from bot.services.stream.discord import ID
-from bot.services.stream.discord_settings import DEFAULTS, encrypt, hook_url, render, validate_events
+from bot.services.stream.discord_settings import DEFAULTS, encrypt, hook_url, read_events, render, validate_events
 from config.settings import settings
 from web.admin.auth import validate_csrf_token
 from web.channel.api_context import ChannelAPIContext, resolve_channel_api_context
@@ -53,11 +53,11 @@ async def destinations(request: Request, response: Response):
     channel, db = owner(request)
     async with db.acquire() as conn:
         rows = await conn.fetchall(
-            "SELECT id,guild_id,channel_id,revoking,events FROM discord_destinations WHERE broadcaster_id=? ORDER BY id",
+            "SELECT id,guild_id,channel_id,revoking,events,revision FROM discord_destinations WHERE broadcaster_id=? ORDER BY id",
             (channel,),
         )
     return {"configured": configured(), "destinations": [
-        {**dict(row), "revoking": bool(row["revoking"]), "events": json.loads(row["events"])} for row in rows
+        {**dict(row), "revoking": bool(row["revoking"]), "events": read_events(row["events"])} for row in rows
     ]}
 
 
@@ -73,6 +73,9 @@ async def preview(request: Request, body: dict):
 @router.post(BASE + "/{destination}/save")
 async def save(request: Request, body: dict, destination: int = Path(ge=1, le=2**63 - 1)):
     channel, db = owner(request, body)
+    revision = body.get("revision")
+    if type(revision) is not int or not 0 <= revision < 2**63 - 1:
+        raise HTTPException(422, "Reload Discord settings to get the current revision.")
     events = body.get("events")
     try:
         validate_events(events)
@@ -81,12 +84,18 @@ async def save(request: Request, body: dict, destination: int = Path(ge=1, le=2*
     async with db.acquire() as conn:
         row = await conn.fetchone(
             """UPDATE discord_destinations SET events=?,revision=revision+1
-               WHERE broadcaster_id=? AND id=? AND revoking=0 RETURNING id""",
-            (json.dumps(events), channel, destination),
+               WHERE broadcaster_id=? AND id=? AND revoking=0 AND revision=? RETURNING revision""",
+            (json.dumps(events), channel, destination, revision),
         )
-    if not row:
-        raise HTTPException(404, "Active destination not found.")
-    return {"ok": True}
+        if not row:
+            active = await conn.fetchone(
+                "SELECT 1 FROM discord_destinations WHERE broadcaster_id=? AND id=? AND revoking=0",
+                (channel, destination),
+            )
+            if not active:
+                raise HTTPException(404, "Active destination not found.")
+            raise HTTPException(409, "Settings changed elsewhere. Reload this channel before editing again.")
+    return {"ok": True, "revision": row["revision"]}
 
 
 def digest(state):
@@ -179,7 +188,7 @@ async def authorize(db, channel, code):
                        (broadcaster_id,guild_id,channel_id,webhook_id,credential,events)
                        VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id""",
                     (channel, hook["guild_id"], hook["channel_id"], hook["id"],
-                     encrypt(channel, hook["id"], hook["token"]), json.dumps(events)),
+                     encrypt(channel, hook["id"], hook["token"], hook["guild_id"], hook["channel_id"]), json.dumps(events)),
                 )
                 if row:
                     cleanup = False
