@@ -9,6 +9,14 @@
         </div>
         <p role="status" data-status>Loading Discord settings…</p>
     </div>
+    <section class="panel" data-command-panel hidden>
+        <h4>Private Discord commands</h4>
+        <p class="settings-toggle-description">Members can use /points and /profile anywhere in an enabled server to see only their own Twitch login and balance. If several communities share a server, add channel: followed by the Twitch login.</p>
+        <p class="settings-toggle-description">Changes take effect immediately. Disconnecting the channel shown here also turns off commands for this community in that server.</p>
+        <div data-servers></div>
+        <p role="status" data-command-status></p>
+        <button type="button" class="button secondary" data-reload-servers hidden>Reload servers</button>
+    </section>
     <div data-destinations></div>
     <template>
         <section class="settings-group">

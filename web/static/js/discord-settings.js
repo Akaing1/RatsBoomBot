@@ -35,6 +35,71 @@
         button.querySelector('.state-toggle-alternate').textContent = enabled ? 'Disable' : 'Enable';
     }
 
+    const commands = root.querySelector('[data-command-panel]');
+    const servers = commands.querySelector('[data-servers]');
+    const message = commands.querySelector('[data-command-status]');
+    const reload = commands.querySelector('[data-reload-servers]');
+    let serverRequest = 0;
+
+    function unavailable() {
+        servers.replaceChildren();
+        message.textContent = 'Could not verify command settings. Reload servers to check.';
+        reload.hidden = false;
+    }
+    async function loadServers() {
+        const current = ++serverRequest;
+        servers.replaceChildren();
+        reload.hidden = true;
+        message.textContent = 'Checking servers…';
+        commands.hidden = false;
+        try {
+            const {broadcaster_id, servers: entries} = await request('-commands');
+            if (current !== serverRequest) return;
+            message.textContent = '';
+            commands.hidden = !entries.length;
+            for (const item of entries) {
+                const card = document.createElement('article');
+                card.className = 'profile-setting-card';
+                const title = document.createElement('strong');
+                title.textContent = 'Server ' + item.guild_id + ' · Channel ' + item.channel_id;
+                const button = document.createElement('button');
+                button.className = 'button secondary';
+                button.type = 'button';
+                button.disabled = !item.available && !item.enabled;
+                button.textContent = item.enabled ? 'Disable private commands' :
+                    item.available ? 'Enable private commands' : 'Commands unavailable';
+                button.setAttribute('aria-label', button.textContent + ' for server ' + item.guild_id);
+                button.onclick = async () => {
+                    if (current !== serverRequest || servers.inert) return;
+                    const enabled = !item.enabled;
+                    if (enabled && !confirm('Allow linked members to check their own Twitch login and balance across server ' + item.guild_id + '?')) return;
+                    servers.inert = true;
+                    try {
+                        await request('-commands', {broadcaster_id, destination_id: item.destination_id,
+                            revision: item.revision, enabled});
+                        if (current !== serverRequest) return;
+                        await loadServers();
+                        if (current + 1 === serverRequest && reload.hidden) {
+                            message.textContent = 'Private commands ' + (enabled ? 'enabled' : 'disabled') + ' for server ' + item.guild_id + '.';
+                        }
+                    } catch {
+                        if (current === serverRequest) unavailable();
+                    } finally {
+                        servers.inert = false;
+                    }
+                };
+                const actions = document.createElement('div');
+                actions.className = 'toggle-actions';
+                actions.append(button);
+                card.append(title, actions);
+                servers.append(card);
+            }
+        } catch {
+            if (current === serverRequest) unavailable();
+        }
+    }
+    reload.onclick = loadServers;
+
     function destination(item) {
         const card = root.querySelector('template').content.firstElementChild.cloneNode(true);
         const feedback = card.querySelector('[data-feedback]');
@@ -127,6 +192,7 @@
                 if (!latest) {
                     track(false);
                     card.remove();
+                    loadServers();
                     status.textContent = 'Channel disconnected.';
                     return;
                 }
@@ -134,7 +200,7 @@
                 restore();
                 editor.inert = false;
                 refresh.hidden = true;
-                if (item.revoking) pending();
+                if (item.revoking) { pending(); loadServers(); }
                 else feedback.textContent = 'Latest channel settings loaded.';
             } catch (error) {
                 feedback.textContent = error.message;
@@ -156,10 +222,12 @@
                 await request('/' + item.id + '/disconnect', {});
                 track(false);
                 card.remove();
+                loadServers();
                 status.textContent = 'Channel disconnected.';
                 connect.focus();
             } catch (error) {
                 if (error.status === 502) pending();
+                loadServers();
                 feedback.textContent = error.message;
             } finally {
                 card.inert = false;
@@ -194,6 +262,7 @@
             const result = await request();
             destinations.replaceChildren(...result.destinations.map(destination));
             connect.disabled = !result.configured;
+            if (result.destinations.length) loadServers();
             const messages = new Map([
                 ['connected', 'Channel connected. Choose announcements and save to enable them.'],
                 ['duplicate', 'That channel is already connected.'],

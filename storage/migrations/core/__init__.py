@@ -12,6 +12,8 @@ from .v101_custom_command_revisions import migrate as migrate_101
 from .v102_discord_stream_posts import migrate as migrate_102
 from .v103_discord_destinations import migrate as migrate_103
 from .v104_youtube_upload_inbox import migrate as migrate_104
+from .v105_discord_viewer_links import migrate as migrate_105
+from .v106_discord_interaction_receipts import migrate as migrate_106
 from storage.migrations.model import Migration
 
 from .v001_initial_schema import migrate as migrate_001
@@ -125,4 +127,6 @@ MIGRATIONS = (
     Migration(102, "discord_stream_posts", migrate_102),
     Migration(103, "discord_destinations", migrate_103),
     Migration(104, "youtube_upload_inbox", migrate_104),
+    Migration(105, "discord_viewer_links", migrate_105),
+    Migration(106, "discord_interaction_receipts", migrate_106),
 )

@@ -20,6 +20,9 @@ print(templates.env.get_template('channel/settings.html').render(**context))
             const page = await browser.newPage({viewport: {width, height: 850}, reducedMotion: 'reduce'});
             page.setDefaultTimeout(4000);
             const calls = [];
+            const mappings = [];
+            const server = {guild_id: '123456789012345678', channel_id: '123456789012345679',
+                destination_id: 7, available: true, enabled: false, revision: 0};
             let configured = true;
             const errors = [];
             page.on('pageerror', error => errors.push(error.message));
@@ -33,6 +36,15 @@ print(templates.env.get_template('channel/settings.html').render(**context))
                 if (!url.pathname.startsWith('/channel/api/discord')) return route.abort();
                 const path = url.pathname.slice('/channel/api/discord'.length);
                 const body = request.postDataJSON();
+                if (path === '-commands') {
+                    if (body) {
+                        mappings.push(body);
+                        if (body.revision !== server.revision) return route.fulfill({status: 409, json: {}});
+                        server.enabled = body.enabled;
+                        server.revision++;
+                    }
+                    return route.fulfill({json: {broadcaster_id: '10', servers: [server]}});
+                }
                 calls.push({path, body});
                 if (!path) return route.fulfill({json: {configured, destinations: [item]}});
                 if (path === '/preview') return route.fulfill({json: {content: '<img src=x> ' + 'a'.repeat(240)}});
@@ -62,6 +74,22 @@ print(templates.env.get_template('channel/settings.html').render(**context))
             const input = stream.locator('textarea');
             await input.waitFor();
             assert.equal(await root.getByRole('switch').count(), 5);
+            const enable = root.getByRole('button', {name: /Enable private commands/});
+            const disable = root.getByRole('button', {name: /Disable private commands/});
+            page.once('dialog', dialog => dialog.dismiss());
+            await enable.click();
+            assert.deepEqual(mappings, []);
+            page.once('dialog', dialog => dialog.accept());
+            await enable.click();
+            await disable.waitFor();
+            assert.deepEqual(mappings, [{destination_id: 7, broadcaster_id: '10', revision: 0, enabled: true, csrf_token: 'csrf-test'}]);
+            server.revision++;
+            await disable.click();
+            await root.getByText('Reload servers', {exact:true}).click();
+            await disable.click();
+            await enable.waitFor();
+            assert.equal(server.enabled, false);
+            assert.equal(mappings.length, 3);
             await root.getByText('YouTube Community posts are unavailable', {exact: false}).waitFor();
             for (const event of ['youtube_live', 'viewer_clip']) {
                 const card = root.locator('[data-event=' + event + ']');

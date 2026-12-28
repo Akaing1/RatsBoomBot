@@ -19,6 +19,8 @@ from web.channel.routers.user_lists import router as user_lists_router
 from web.public.routers import router as public_router
 from web.shared.routers import health_router
 from web.viewer.routers import router as viewer_router
+from web.discord_interactions import router as discord_interactions_router
+from web.viewer.discord import router as viewer_discord_router
 from web.viewer.moderation import router as moderation_router
 from web.viewer.dashboard import router as moderator_dashboard_router
 WEB_DIRECTORY = Path(__file__).resolve().parent
@@ -49,6 +51,7 @@ def create_app() -> FastAPI:
     application.include_router(channel_dashboard_router)
     application.include_router(engagement_router)
     application.include_router(discord_router)
+    application.include_router(discord_interactions_router)
     application.include_router(channel_oauth_router)
     application.include_router(channel_youtube_router)
     application.include_router(workspace_router)
@@ -56,6 +59,7 @@ def create_app() -> FastAPI:
     application.include_router(followers_router)
     application.include_router(user_lists_router)
     application.include_router(viewer_router)
+    application.include_router(viewer_discord_router)
     application.include_router(moderator_dashboard_router)
     application.include_router(moderation_router)
     application.include_router(public_router)

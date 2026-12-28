@@ -190,8 +190,8 @@ async def test_invalid_provider_page_and_rejected_delivery_stay_pending(upload):
     assert u.app.session.post.call_count == 2
 
 
-@pytest.mark.parametrize("state", ["unchanged", "revoked", "relinked"])
-async def test_durable_retry_after_quota_restart(upload, tmp_path, state):
+@pytest.mark.parametrize("state", ["unchanged", "revoked", "relinked", "commands"])
+async def test_durable_retry_after_quota_restart(upload, tmp_path, state, monkeypatch):
     import asqlite
 
     u = upload
@@ -200,6 +200,17 @@ async def test_durable_retry_after_quota_restart(upload, tmp_path, state):
     u.transport.assert_awaited_once()
     u.app.session.post.assert_not_called()
 
+    if state == "commands":
+        from storage.migrations.core.v106_discord_interaction_receipts import migrate as commands
+        from web.discord_interactions import router
+        async with u.app.db.acquire() as conn:
+            await commands(conn)
+        monkeypatch.setattr(settings, "DISCORD_INTERACTIONS_ENABLED", True)
+        monkeypatch.setattr(settings, "DISCORD_PUBLIC_KEY", "ab" * 32)
+        u.app.client._transport.app.include_router(router)
+        result = await u.app.client.post(BASE + "-commands", json={
+            **CSRF, "broadcaster_id": "31", "destination_id": 1, "revision": 0, "enabled": True})
+        assert result.status_code == 200
     budget = DiscoveryBudget(tmp_path / "project.db")
     assert budget.exhausted(int(NOW.timestamp()), "videos.list")
     links = dict(u.links)
@@ -226,7 +237,7 @@ async def test_durable_retry_after_quota_restart(upload, tmp_path, state):
         await worker.retry_pending()
         clock += timedelta(hours=1)
         await worker.retry_pending()
-        if state == "unchanged":
+        if state in ("unchanged", "commands"):
             lookup.assert_awaited_once_with(u.link, {"id": VIDEO, "part": "snippet,status,liveStreamingDetails"})
             u.app.session.post.assert_called_once()
             assert VIDEO in u.app.session.post.call_args.kwargs["json"]["content"]

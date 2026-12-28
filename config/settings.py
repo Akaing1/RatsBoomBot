@@ -60,6 +60,11 @@ class Settings:
     DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
     DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", "")
     DISCORD_WEBHOOK_KEY = os.getenv("DISCORD_WEBHOOK_KEY", "") if DISCORD_ANNOUNCEMENTS_ENABLED else ""
+    DISCORD_VIEWER_REDIRECT_URI = os.getenv("DISCORD_VIEWER_REDIRECT_URI", "")
+    # Staged only. Shared credentials and environment flags cannot activate these routes.
+    DISCORD_VIEWER_LINKING_ENABLED = False
+    DISCORD_INTERACTIONS_ENABLED = False
+    DISCORD_PUBLIC_KEY = os.getenv("DISCORD_PUBLIC_KEY", "").strip()
 
     ADMIN_HOST = os.getenv("ADMIN_HOST", "127.0.0.1")
     ADMIN_PORT = int(os.getenv("ADMIN_PORT", "4345"))
