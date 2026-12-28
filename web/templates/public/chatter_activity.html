@@ -42,19 +42,49 @@
         <div class="activity-shop">
             {% if shop_signed_in %}
                 {% if shop_message %}<div class="panel chatter-shop-result" role="status">{{ shop_message }}</div>{% endif %}
+                <nav class="shop-shortcuts" aria-label="Weapon shop">
+                    <a class="button secondary" href="#craft">Craft upgrades</a>
+                    <a class="button secondary" href="#sell">Sell weapons</a>
+                </nav>
                 <section class="chatter-section"><div class="chatter-section-heading"><h2>Buy weapons</h2></div>
                     <div class="chatter-shop-grid">{% for item_id, name, price in shop_weapons %}
                         <article class="panel chatter-shop-card"><h3>{{ name }}</h3><p>{{ '{:,}'.format(price) }} {{ profile.currency_name }}</p><form method="post" action="/me/channels/{{ profile.channel.login }}/shop/buy"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="item_id" value="{{ item_id }}"><button class="button primary" type="submit">Buy</button></form></article>
                     {% endfor %}</div>
                 </section>
-                <section class="chatter-section"><div class="chatter-section-heading"><h2>Craft upgrades</h2></div>
-                    <div class="chatter-shop-grid">{% for item_id, name, ingredient, price in shop_recipes %}
-                        <article class="panel chatter-shop-card"><h3>{{ name }}</h3><p>2 &times; {{ ingredient }} + {{ '{:,}'.format(price) }} {{ profile.currency_name }}</p><form method="post" action="/me/channels/{{ profile.channel.login }}/shop/craft"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="item_id" value="{{ item_id }}"><button class="button secondary" type="submit">Craft</button></form></article>
+                <section class="chatter-section" id="craft">
+                    <div class="chatter-section-heading"><h2>Craft upgrades</h2></div>
+                    <div class="chatter-shop-grid">{% for item_id, name, ingredient, owned, price in shop_recipes %}
+                        <article class="panel chatter-shop-card">
+                            <h3>{{ name }}</h3>
+                            <p id="craft-{{ item_id }}">2 &times; {{ ingredient }} + {{ '{:,}'.format(price) }} {{ profile.currency_name }}<br>
+                                Owned: {{ owned }} &times; {{ ingredient }}
+                                {% if owned < 2 %}<br>Need {{ 2 - owned }} more.
+                                {% elif profile.current_points < price %}<br>Insufficient balance: {{ '{:,}'.format(profile.current_points) }} {{ profile.currency_name }}.{% endif %}
+                            </p>
+                            <form method="post" action="/me/channels/{{ profile.channel.login }}/shop/craft">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <input type="hidden" name="item_id" value="{{ item_id }}">
+                                <button class="button secondary" type="submit" aria-describedby="craft-{{ item_id }}"{% if owned < 2 or profile.current_points < price %} disabled{% endif %}>Craft {{ name }}</button>
+                            </form>
+                        </article>
                     {% endfor %}</div>
                 </section>
-                <section class="chatter-section"><div class="chatter-section-heading"><h2>Sell weapons</h2><p>Sell one eligible copy at a time. Your final equipped copy cannot be sold.</p></div>
-                    {% if shop_sellable %}<div class="chatter-shop-grid">{% for item in shop_sellable %}
-                        <article class="panel chatter-shop-card"><h3>{{ item.display_name }}</h3><p>Owned: {{ item.quantity }}{% if item.equipped %} &middot; Equipped{% endif %}</p><form method="post" action="/me/channels/{{ profile.channel.login }}/shop/sell"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="item_id" value="{{ item.item_id }}"><button class="button secondary" type="submit">Sell one</button></form></article>
+                <section class="chatter-section" id="sell">
+                    <div class="chatter-section-heading"><h2>Sell weapons</h2><p>Sell one eligible copy at a time. Your final equipped copy cannot be sold.</p></div>
+                    {% if shop_sellable %}<div class="chatter-shop-grid">{% for item, proceeds in shop_sellable %}
+                        {% set protected = item.equipped and item.quantity == 1 %}
+                        <article class="panel chatter-shop-card">
+                            <h3>{{ item.display_name }}</h3>
+                            <p id="sell-{{ item.item_id }}">Owned: {{ item.quantity }}{% if item.equipped %} &middot; Equipped{% endif %}<br>
+                                {% if protected %}Unequip in chat to sell this last copy.
+                                {% else %}Receive {{ '{:,}'.format(proceeds) }} {{ profile.currency_name }} per copy.{% endif %}
+                            </p>
+                            <form method="post" action="/me/channels/{{ profile.channel.login }}/shop/sell">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <input type="hidden" name="item_id" value="{{ item.item_id }}">
+                                <button class="button secondary" type="submit" aria-describedby="sell-{{ item.item_id }}"{% if protected %} disabled{% endif %}>Sell one {{ item.display_name }}</button>
+                            </form>
+                        </article>
                     {% endfor %}</div>{% else %}<div class="panel compact-empty-state"><p>No sellable weapons in this channel yet.</p></div>{% endif %}
                 </section>
             {% endif %}
