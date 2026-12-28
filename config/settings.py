@@ -50,7 +50,6 @@ class Settings:
     LEAGUE_DATABASE_PATH = os.getenv("LEAGUE_DATABASE_PATH", ".data/league.db")
     STREAM_LOGS_PATH = os.getenv("STREAM_LOGS_PATH", ".data/logs")
     DISCORD_PATCH_NOTES_WEBHOOK_URL = os.getenv("DISCORD_PATCH_NOTES_WEBHOOK_URL")
-    DISCORD_STREAM_ROUTES = os.getenv("DISCORD_STREAM_ROUTES", "[]")
 
     ADMIN_HOST = os.getenv("ADMIN_HOST", "127.0.0.1")
     ADMIN_PORT = int(os.getenv("ADMIN_PORT", "4345"))
@@ -75,6 +74,7 @@ class Settings:
     YOUTUBE_CLIENT_ID = os.getenv("YOUTUBE_CLIENT_ID")
     YOUTUBE_CLIENT_SECRET = os.getenv("YOUTUBE_CLIENT_SECRET")
     YOUTUBE_REDIRECT_URI = os.getenv("YOUTUBE_REDIRECT_URI", f"{DASHBOARD_BASE_URL}/oauth/youtube/connect")
+    YOUTUBE_DISCOVERY_BUDGET_PATH = os.getenv("YOUTUBE_DISCOVERY_BUDGET_PATH", "").strip()
     YOUTUBE_CHAT_DISCOVERY_SECONDS = max(15, int(os.getenv("YOUTUBE_CHAT_DISCOVERY_SECONDS", "30")))
 
     @property

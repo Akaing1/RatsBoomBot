@@ -2533,9 +2533,10 @@ def test_dashboard_templates_include_reply_composer_and_spanning_chat_layout():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("items, expected", [([], None), ([{"snippet": {"liveChatId": "chat-1"}}], "chat-1")])
+@pytest.mark.parametrize("items, expected", [([], None), ([{"snippet": {"liveChatId": "chat-1", "channelId": "youtube-1"}}], "chat-1")])
 async def test_youtube_discovery_uses_only_one_filter(items, expected):
     service = LiveChatService(None)
+    service.connections["channel-1"] = SimpleNamespace(channel_id="youtube-1")
     service._youtube_get = AsyncMock(return_value={"items": items})
 
     assert await service._find_active_live_chat("channel-1") == expected

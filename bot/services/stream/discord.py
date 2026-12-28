@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 import aiohttp
 
 LOGGER = logging.getLogger("RatBoomBot")
+# No environment override. Managed broadcaster consent is a separate release.
+DEFAULT_ROUTES = "[]"
 ID = re.compile(r"[1-9][0-9]{0,19}")
 WEBHOOK = re.compile(r"https://discord\.com/api/(?:v10/)?webhooks/([1-9][0-9]{0,19})/([a-zA-Z0-9_-]+)")
 KEY = "broadcaster_id=? AND stream_id=? AND guild_id=? AND channel_id=?"
@@ -42,7 +44,7 @@ def parse_routes(raw: str) -> dict[str, list[Route]]:
             url = f"https://discord.com/api/v10/webhooks/{match[1]}/{match[2]}"
             routes.setdefault(broadcaster, []).append(Route(guild, channel, url))
     except (ValueError, TypeError, RecursionError):
-        LOGGER.warning("[Discord] Invalid DISCORD_STREAM_ROUTES. Stream notifications disabled.")
+        LOGGER.warning("[Discord] Invalid stream routes. Stream notifications disabled.")
         return {}
     return routes
 
@@ -60,8 +62,8 @@ def retry_delay(response, body):
 
 
 class DiscordStreams:
-    def __init__(self, raw: str):
-        self.routes = parse_routes(raw)
+    def __init__(self, raw: str | None = None):
+        self.routes = parse_routes(DEFAULT_ROUTES if raw is None else raw)
         # Serialize this small sender, conservatively applying global and route limits alike.
         self.lock = asyncio.Lock()
         self.resume_at = 0.0

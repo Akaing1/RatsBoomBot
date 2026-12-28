@@ -4,7 +4,6 @@ from twitchio.ext import commands
 
 from bot.profiles import FeatureName, get_active_profile
 from bot.services.stream.discord import DiscordStreams
-from config.settings import settings
 from rpg_minigame import raid_conclusion_message
 
 LOGGER = logging.getLogger("RatBoomBot")
@@ -14,7 +13,7 @@ class StreamEvents(commands.Component):
 
     def __init__(self, bot):
         self.bot = bot
-        self.discord = DiscordStreams(settings.DISCORD_STREAM_ROUTES)
+        self.discord = DiscordStreams()
 
     @commands.Component.listener("stream_online")
     async def notify_discord(self, payload) -> None:

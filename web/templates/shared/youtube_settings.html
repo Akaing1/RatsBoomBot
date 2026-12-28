@@ -11,7 +11,7 @@
                         <h4>YouTube live chat</h4>
                         <p>Connect the YouTube channel that should appear beside Twitch chat and send dashboard replies.</p>
                     </div>
-                    <span data-youtube-settings-status class="toggle-status {% if youtube_chat.status == 'live' and not youtube_chat.reauth_required %}enabled{% endif %}">{% if youtube_chat.reauth_required %}Disconnected — reauthorize YouTube{% elif youtube_chat.status == "live" %}Connected{% elif youtube_chat.configured %}Disconnected{% else %}Unavailable{% endif %}</span>
+                    <span data-youtube-settings-status class="toggle-status {% if youtube_chat.status == 'live' and not youtube_chat.reauth_required %}enabled{% endif %}">{% if youtube_chat.reauth_required %}Disconnected — reauthorize YouTube{% elif youtube_chat.status == "live" %}Receiving chat{% elif youtube_chat.connected %}Linked{% elif youtube_chat.configured %}Not linked{% else %}Unavailable{% endif %}</span>
                 </div>
 
                 {% if youtube_chat.connected %}
@@ -22,11 +22,26 @@
                     </div>
                     <div class="toggle-actions">
                         <a class="button secondary" href="/channel/youtube/connect">Reconnect YouTube</a>
-                        <form method="post" action="/channel/youtube/disconnect" onsubmit="return confirm('Disconnect {{ youtube_chat.channel_title }} from combined chat?');">
+                        <form method="post" action="/channel/youtube/disconnect" data-channel-title="{{ youtube_chat.channel_title | e }}" onsubmit="return confirm('Disconnect ' + this.dataset.channelTitle + ' from combined chat?');">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <button class="button danger" type="submit">Disconnect YouTube</button>
                         </form>
                     </div>
+                    {% if youtube_chat.discovery_available %}
+                        <p class="panel-description">Independent discovery checks YouTube even when Twitch is offline. Checks slow down during idle periods to protect chat quota. Manual checks are limited to once every five minutes.</p>
+                        <form class="toggle-actions" method="post" action="/channel/youtube/discovery">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            <input type="hidden" name="channel_id" value="{{ youtube_chat.channel_id | e }}">
+                            {% if youtube_chat.independent %}
+                                <button class="button secondary" name="action" value="disable">Disable independent checks</button>
+                                {% if not youtube_chat.reauth_required and youtube_chat.status != "live" %}
+                                    <button class="button primary" name="action" value="check">Check YouTube now</button>
+                                {% endif %}
+                            {% elif not youtube_chat.reauth_required %}
+                                <button class="button primary" name="action" value="enable">Enable independent checks</button>
+                            {% endif %}
+                        </form>
+                    {% endif %}
                 {% elif youtube_chat.configured %}
                     <p class="panel-description">Authorization lets RatsBoomBot discover your active livestream, display its chat, and send messages you submit from the dashboard.</p>
                     <a class="button primary" href="/channel/youtube/connect">Connect YouTube Channel</a>
