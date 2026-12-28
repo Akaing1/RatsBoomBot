@@ -227,6 +227,12 @@ def test_sign_in_from_public_profile_keeps_account_available(monkeypatch) -> Non
     monkeypatch.setattr("web.viewer.routers.fetch_twitch_user", fetch)
     monkeypatch.setattr("web.public.routers.get_bot", lambda: SimpleNamespace(services=SimpleNamespace(chatter_stats=FakeChatterStats())))
 
+    async def dashboard_url(request, services, user_id):
+        assert user_id == "user-1"
+        return "/connect"
+
+    monkeypatch.setattr("web.public.routers.streamer_dashboard_url", dashboard_url)
+
     async def mod_channels(request):
         return [{"broadcaster_id": "channel-1", "channel_name": "TestChannel",
                  "permission": "edit", "profile_image_url": None}]
@@ -252,6 +258,7 @@ def test_sign_in_from_public_profile_keeps_account_available(monkeypatch) -> Non
                 assert returned.status_code == 200
                 assert "<h2>Mod Bar</h2>" in returned.text
             else:
+                assert "Streamer Dashboard" in signed_in.text
                 assert "<h2>Mod Bar</h2>" in signed_in.text
                 assert "Sign out" in signed_in.text
                 assert "chatter-account-intro" not in signed_in.text
