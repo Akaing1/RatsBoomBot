@@ -6,6 +6,7 @@ python-dotenv~=1.2.2
 fastapi~=0.139.0
 uvicorn~=0.51.0
 argon2-cffi~=25.1.0
+cryptography>=46.0.5
 jinja2
 markdown~=3.9
 bleach~=6.2.0

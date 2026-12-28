@@ -50,6 +50,15 @@ class Settings:
     LEAGUE_DATABASE_PATH = os.getenv("LEAGUE_DATABASE_PATH", ".data/league.db")
     STREAM_LOGS_PATH = os.getenv("STREAM_LOGS_PATH", ".data/logs")
     DISCORD_PATCH_NOTES_WEBHOOK_URL = os.getenv("DISCORD_PATCH_NOTES_WEBHOOK_URL")
+    # Legacy URLs are protected from cleanup only. They never enable sending.
+    DISCORD_STREAM_ROUTES = os.getenv("DISCORD_STREAM_ROUTES", "[]")
+    # Draft-only. Credentials in a shared host environment must never activate
+    # authorization or delivery without a separately reviewed rollout.
+    DISCORD_ANNOUNCEMENTS_ENABLED = False
+    DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "")
+    DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
+    DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", "")
+    DISCORD_WEBHOOK_KEY = os.getenv("DISCORD_WEBHOOK_KEY", "") if DISCORD_ANNOUNCEMENTS_ENABLED else ""
 
     ADMIN_HOST = os.getenv("ADMIN_HOST", "127.0.0.1")
     ADMIN_PORT = int(os.getenv("ADMIN_PORT", "4345"))
