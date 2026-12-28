@@ -44,11 +44,11 @@
 
     async function change(action, data) {
         await request('/' + action, data);
-        await load();
+        await load(action);
     }
 
-    async function load(initial = false) {
-        const {configured, linked, pending, binding} = await request('');
+    async function load(action) {
+        const {configured, linked, pending, binding, twitch_login} = await request('');
         if (binding !== panel.dataset.binding) throw Error();
         if (!configured && !linked && !pending) { panel.hidden = true; return; }
         panel.hidden = false;
@@ -56,12 +56,12 @@
         balances.hidden = true;
         balances.replaceChildren();
         if (pending) {
-            status.textContent = 'Link Discord @' + pending.username + ' (' + pending.id + ') to this Twitch account? Only your profile and channel balances are available. No spending or transfers.';
+            status.textContent = 'Link Discord @' + pending.username + ' (' + pending.id + ') to Twitch @' + twitch_login + '? We save your Discord ID and username. In connected servers, /profile and /points show your Twitch login and balance privately. No spending or transfers.';
             const data = {confirmation: pending.confirmation};
             button('Confirm link', () => change('confirm', data), true);
             button('Cancel', () => change('cancel', data));
         } else if (linked) {
-            status.textContent = 'Linked to @' + linked.username + '. Your channel balances are read-only.';
+            status.textContent = 'Linked to @' + linked.username + ' on Twitch @' + twitch_login + '. Balances are read-only. Unlink first to switch Discord accounts.';
             button('View balances', async () => {
                 const profile = await request('/profile');
                 if (profile.discord_id !== linked.id) throw Error();
@@ -75,10 +75,12 @@
                 status.textContent = profile.display_name + (items.length ? ' · Linked to @' + linked.username : ' · No channel balances yet.');
             });
             button('Unlink', () => {
-                if (confirm('Unlink Discord @' + linked.username + ' from Twitch?')) return change('unlink', {id: linked.id});
+                if (confirm('Unlink Discord @' + linked.username + ' from Twitch @' + twitch_login + '? Private commands will stop. Your Twitch points stay unchanged.')) return change('unlink', {id: linked.id, generation: linked.generation});
             });
         } else {
-            status.textContent = initial && outcome === 'error' ? 'Discord authorization failed. Please try again.'
+            status.textContent = action === 'unlink' ? 'Discord unlinked. You can link a different account now.'
+                : action === 'cancel' || (action === 'initial' && outcome === 'cancelled') ? 'Link cancelled. No account was linked.'
+                : action === 'initial' && outcome === 'error' ? 'Discord authorization failed. Check that this Discord account is not linked elsewhere and try again.'
                 : 'Connect your Discord identity to this Twitch account. Review the link before confirming.';
             button('Link Discord', async () => {
                 const url = new URL((await request('/connect', {})).url);
@@ -87,9 +89,9 @@
                 location.assign(url.href);
             }, true);
         }
-        if (initial && outcome) status.focus();
+        if (action === 'initial' && outcome) status.focus();
     }
-    load(true).catch(() => {
+    load('initial').catch(() => {
         panel.hidden = false;
         status.textContent = 'Discord account information is unavailable. Reload to try again.';
     });

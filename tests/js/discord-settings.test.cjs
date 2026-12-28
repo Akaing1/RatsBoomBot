@@ -20,11 +20,14 @@ print(templates.env.get_template('channel/settings.html').render(**context))
             const page = await browser.newPage({viewport: {width, height: 850}, reducedMotion: 'reduce'});
             page.setDefaultTimeout(4000);
             const calls = [];
+            const mappings = [];
+            const server = {guild_id: '123456789012345678', channel_id: '123456789012345679',
+                destination_id: 7, available: true, enabled: false, revision: 0};
             let configured = true;
             const errors = [];
             page.on('pageerror', error => errors.push(error.message));
-            const events = Object.fromEntries(['stream', 'upload', 'clip'].map(key => [key, {enabled: false, template: key + ' {title}'}]));
-            const item = {id: 7, guild_id: '123456789012345678', channel_id: '123456789012345679', events};
+            const events = Object.fromEntries(['stream', 'upload', 'clip', 'youtube_live', 'viewer_clip'].map(key => [key, {enabled: false, template: key + ' {title}'}]));
+            const item = {id: 7, revision: 0, guild_id: '123456789012345678', channel_id: '123456789012345679', events};
             await page.route('**/*', route => {
                 const request = route.request();
                 const url = new URL(request.url());
@@ -33,6 +36,15 @@ print(templates.env.get_template('channel/settings.html').render(**context))
                 if (!url.pathname.startsWith('/channel/api/discord')) return route.abort();
                 const path = url.pathname.slice('/channel/api/discord'.length);
                 const body = request.postDataJSON();
+                if (path === '-commands') {
+                    if (body) {
+                        mappings.push(body);
+                        if (body.revision !== server.revision) return route.fulfill({status: 409, json: {}});
+                        server.enabled = body.enabled;
+                        server.revision++;
+                    }
+                    return route.fulfill({json: {broadcaster_id: '10', servers: [server]}});
+                }
                 calls.push({path, body});
                 if (!path) return route.fulfill({json: {configured, destinations: [item]}});
                 if (path === '/preview') return route.fulfill({json: {content: '<img src=x> ' + 'a'.repeat(240)}});
@@ -40,7 +52,11 @@ print(templates.env.get_template('channel/settings.html').render(**context))
                 if (calls.filter(call => call.path === path).length === 1) {
                     return route.fulfill({status: 502, json: {detail: 'Temporary error'}});
                 }
-                return route.fulfill({json: {ok: true}});
+                if (path === '/7/save' && body.revision !== item.revision) {
+                    return route.fulfill({status: 409, json: {detail: 'Settings changed elsewhere.'}});
+                }
+                if (path === '/7/save') item.revision++;
+                return route.fulfill({json: {ok: true, revision: item.revision}});
             });
             async function openSettings(query = '') {
                 await page.goto('http://settings.test/channel/settings' + query);
@@ -56,10 +72,39 @@ print(templates.env.get_template('channel/settings.html').render(**context))
             const root = page.locator('[data-discord-settings]');
             const stream = root.locator('[data-event=stream]');
             const input = stream.locator('textarea');
+            await input.waitFor();
+            assert.equal(await root.getByRole('switch').count(), 5);
+            const enable = root.getByRole('button', {name: /Enable private commands/});
+            const disable = root.getByRole('button', {name: /Disable private commands/});
+            page.once('dialog', dialog => dialog.dismiss());
+            await enable.click();
+            assert.deepEqual(mappings, []);
+            page.once('dialog', dialog => dialog.accept());
+            await enable.click();
+            await disable.waitFor();
+            assert.deepEqual(mappings, [{destination_id: 7, broadcaster_id: '10', revision: 0, enabled: true, csrf_token: 'csrf-test'}]);
+            server.revision++;
+            await disable.click();
+            await root.getByText('Reload servers', {exact:true}).click();
+            await disable.click();
+            await enable.waitFor();
+            assert.equal(server.enabled, false);
+            assert.equal(mappings.length, 3);
+            await root.getByText('YouTube Community posts are unavailable', {exact: false}).waitFor();
+            for (const event of ['youtube_live', 'viewer_clip']) {
+                const card = root.locator('[data-event=' + event + ']');
+                await card.getByRole('switch').click();
+                await card.locator('[data-preview]').click();
+                await card.locator('output').getByText('<img src=x>', {exact: false}).waitFor();
+                assert.equal(calls.at(-1).body.event, event);
+            }
+            assert.equal(await root.locator('[aria-checked=true]').count(), 2);
+            await root.locator('[data-cancel]').click();
+            assert.equal(await root.locator('[aria-checked=true]').count(), 0);
             await input.fill('Draft');
             await root.locator('[data-connect]').click();
             await root.getByText('Save or cancel your Discord changes', {exact: false}).waitFor();
-            assert.equal(calls.length, 1);
+            assert.deepEqual(calls.map(call => call.path), ['', '/preview', '/preview']);
             await root.locator('[data-cancel]').click();
             assert.equal(await input.inputValue(), 'stream {title}');
             await input.fill('Live {streamer}');
@@ -73,9 +118,21 @@ print(templates.env.get_template('channel/settings.html').render(**context))
             assert.equal(await input.inputValue(), 'Live {streamer}');
             await root.locator('[data-save]').click();
             await root.getByText('Announcements saved.').waitFor();
-            assert.deepEqual(calls.at(-1), {path: '/7/save', body: {events: {...events, stream: {enabled: true, template: 'Live {streamer}'}}, csrf_token: 'csrf-test'}});
+            assert.deepEqual(calls.at(-1), {path: '/7/save', body: {revision: 0, events: {...events, stream: {enabled: true, template: 'Live {streamer}'}}, csrf_token: 'csrf-test'}});
             await root.locator('[data-connect]').click();
             await root.getByText('Invalid Discord authorization link.').waitFor();
+            item.revision++;
+            await input.fill('Stale draft');
+            await root.locator('[data-save]').click();
+            await root.getByText('Settings changed elsewhere.').waitFor();
+            assert.equal(calls.at(-1).body.revision, 1);
+            assert.equal(await input.inputValue(), 'Stale draft');
+            assert.equal(await root.locator('[data-editor]').evaluate(el => el.inert), true);
+            await root.locator('[data-refresh]').click();
+            await root.getByText('Latest channel settings loaded.').waitFor();
+            assert.equal(await root.locator('[data-editor]').evaluate(el => el.inert), false);
+            assert.equal(await input.inputValue(), 'stream {title}');
+            assert.equal(await stream.getByRole('switch').getAttribute('aria-checked'), 'false');
             // Removing OAuth client settings cannot strand a sending webhook.
             configured = false;
             item.events.stream.enabled = true;

@@ -4,6 +4,7 @@ async def migrate(connection):
             user_id TEXT PRIMARY KEY NOT NULL,
             discord_id TEXT UNIQUE NOT NULL,
             username TEXT NOT NULL,
+            generation TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
             linked_at INTEGER NOT NULL DEFAULT (unixepoch())
         )
     """)

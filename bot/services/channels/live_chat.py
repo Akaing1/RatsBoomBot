@@ -3,10 +3,12 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import time
 from collections import OrderedDict, defaultdict, deque
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -19,6 +21,7 @@ from bot.services.channels.chat_notices import notification_details
 from bot.services.channels.dashboard_activity import DashboardActivityHistory
 from bot.services.channels.stream_together import StreamTogetherService
 from bot.services.channels import youtube_live_chat_pb2
+from bot.services.channels.youtube_discovery import DiscoveryBudget, Permit
 from config.settings import settings
 from web.shared.youtube_oauth import YOUTUBE_API_URL, YOUTUBE_TOKEN_URL, YouTubeChannel, YouTubeTokenResponse, fetch_youtube_channel
 
@@ -34,6 +37,8 @@ SEVENTV_RECONNECT_SECONDS = 10
 SEVENTV_EMOTE_ID = re.compile(r"^[A-Za-z0-9]+$")
 TWITCH_EMOTE_CACHE_SECONDS = 300
 TWITCH_BADGE_CACHE_SECONDS = 3600
+YOUTUBE_CLIENT_ERRORS = {"invalid_client", "unauthorized_client"}
+YOUTUBE_CLIENT_ERROR_DETAIL = "YouTube OAuth client configuration needs administrator attention."
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,7 @@ class YouTubeConnection:
     access_token: str
     refresh_token: str
     expires_at: str
+    connected_at: str = ""
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,8 @@ class YouTubeChatState:
     status: str
     detail: str
     reauth_required: bool = False
+    discovery_available: bool = False
+    independent: bool = False
 
 
 def normalize_chat_view(view: str | None) -> str:
@@ -121,8 +129,34 @@ def message_matches_view(message: UnifiedChatMessage, view: str) -> bool:
     return view == "both" or (view == "chat" and message.kind == "chat") or (view == "commands" and message.kind == "command")
 
 
+class YouTubeBudgetPause(ValueError):
+    def __init__(self, detail, delay=None):
+        super().__init__(detail)
+        self.delay = delay
+
+
 class YouTubeReconnectRequired(ValueError):
     """Google authorization must be renewed by the channel owner."""
+
+
+async def _finish_youtube_change(change):
+    """Keep the account lock until the database and cache agree, even on repeated cancellation."""
+    task = asyncio.create_task(change)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception:
+            # Read the completed child's exception below, after checking cancellation.
+            break
+    if cancelled:
+        # A failed refresh must not turn watcher shutdown into another retry.
+        if not task.cancelled():
+            task.exception()
+        raise asyncio.CancelledError
+    return task.result()
 
 
 class LiveChatService:
@@ -147,6 +181,12 @@ class LiveChatService:
         self.connections: dict[str, YouTubeConnection] = {}
         self.youtube_statuses: dict[str, tuple[str, str]] = {}
         self.youtube_reauth_required: set[str] = set()
+        self.discovery_budget: DiscoveryBudget | None = None
+        self._youtube_budget_failed = False
+        self._youtube_independent: set[str] = set()
+        self._youtube_checked_at: dict[str, float] = {}
+        self._youtube_manual: dict[str, Permit] = {}
+        self._youtube_wakes: dict[str, asyncio.Event] = {}
         self.active_youtube_chat_ids: dict[str, str] = {}
         self.widget_tokens: dict[str, str] = {}
         self.token_broadcasters: dict[str, str] = {}
@@ -190,7 +230,7 @@ class LiveChatService:
                 self.message_id_order[broadcaster_id].append(message['id'])
         async with self.db.acquire() as connection:
             connection_rows = await connection.fetchall(
-                "SELECT broadcaster_id, youtube_channel_id, youtube_channel_title, access_token, refresh_token, expires_at FROM youtube_chat_connections"
+                "SELECT broadcaster_id, youtube_channel_id, youtube_channel_title, access_token, refresh_token, expires_at, connected_at FROM youtube_chat_connections"
             )
             widget_rows = await connection.fetchall("SELECT broadcaster_id, token FROM chat_widget_tokens")
             preference_rows = await connection.fetchall("SELECT broadcaster_id, preferences_json FROM channel_chat_preferences")
@@ -203,7 +243,7 @@ class LiveChatService:
                 channel_title=str(row["youtube_channel_title"]),
                 access_token=str(row["access_token"]),
                 refresh_token=str(row["refresh_token"]),
-                expires_at=str(row["expires_at"])
+                expires_at=str(row["expires_at"]), connected_at=str(row["connected_at"])
             )
             for row in connection_rows
         }
@@ -223,6 +263,8 @@ class LiveChatService:
         LOGGER.info("[Live Chat] Loaded %d YouTube connection(s) and %d OBS widget token(s).", len(self.connections), len(self.widget_tokens))
 
     async def start(self) -> None:
+        if settings.YOUTUBE_CONFIGURED:
+            await self._start_youtube_budget()
         self.started = True
         self.client = httpx.AsyncClient(timeout=20)
         self.seventv_global_task = asyncio.create_task(self._refresh_seventv_global_loop(), name="seventv-global-emotes")
@@ -241,7 +283,7 @@ class LiveChatService:
             return
 
         for broadcaster_id in self.connections:
-            if not self._twitch_stream_is_live(broadcaster_id):
+            if broadcaster_id not in self._youtube_independent and not self._twitch_stream_is_live(broadcaster_id):
                 continue
             self._start_watcher(broadcaster_id)
 
@@ -260,6 +302,8 @@ class LiveChatService:
             await asyncio.gather(*tasks, return_exceptions=True)
 
         self.tasks.clear()
+        self._youtube_wakes.clear()
+        self._youtube_manual.clear()
         self.seventv_tasks.clear()
         self.twitch_badge_tasks.clear()
         self.seventv_global_task = None
@@ -291,6 +335,12 @@ class LiveChatService:
         message_id = str(getattr(payload, "id", None) or secrets.token_urlsafe(12))
         color = getattr(payload, "color", None)
         reward_id = getattr(payload, "channel_points_id", None)
+        kind = "chat"
+        if not notice:
+            if self._consume_command_response(broadcaster_id, message_id):
+                kind = "command"
+            elif source is None:  # TwitchIO ignores sourced messages, including same-channel echoes.
+                kind = self._classify(broadcaster_id, twitch_command_text(payload), twitch=True)
         message = UnifiedChatMessage(
             id=f"twitch:{message_id}",
             is_shared=shared,
@@ -299,8 +349,7 @@ class LiveChatService:
             source_channel_name=str(getattr(source or payload.broadcaster, "display_name", "") or getattr(source or payload.broadcaster, "name", "") or source_id),
             source_message_id=str(getattr(payload, "source_id", "") or message_id),
             platform="twitch",
-            kind="chat" if notice else "command" if self._consume_command_response(broadcaster_id, message_id) else self._classify(
-                broadcaster_id, twitch_command_text(payload), twitch=not shared),
+            kind=kind,
             username=username,
             display_name=display_name,
             message=message_text,
@@ -1474,11 +1523,163 @@ class LiveChatService:
                 queue.put_nowait({"event": "chat-preferences"})
         return self.get_chat_preferences(broadcaster_id)
 
+    def _youtube_owner(self, broadcaster_id: str) -> str:
+        connection = self.connections.get(broadcaster_id)
+        # A new OAuth callback can also reserve a channel lookup before linking.
+        return f"{broadcaster_id}:{connection.channel_id}:{connection.connected_at}" if connection else f"{broadcaster_id}:"
+
+    async def _start_youtube_budget(self) -> None:
+        self._youtube_independent.clear()
+        self.discovery_budget = None
+        self._youtube_budget_failed = False
+        path = getattr(settings, "YOUTUBE_DISCOVERY_BUDGET_PATH", "")
+        if not path:
+            return
+        try:
+            self.discovery_budget = await asyncio.to_thread(DiscoveryBudget, Path(path))
+            enabled = await asyncio.to_thread(self.discovery_budget.enabled_owners)
+        except (OSError, sqlite3.Error, ValueError):
+            self._youtube_budget_failed = True
+            LOGGER.error("[Live Chat] YouTube quota ledger unavailable. YouTube requests paused.")
+            return
+        self._youtube_independent.update(
+            owner for owner in self.connections if self._youtube_owner(owner) in enabled
+        )
+
+    async def _budget_call(self, method, *args, **kwargs):
+        if self._youtube_budget_failed:
+            raise YouTubeBudgetPause("YouTube quota accounting is unavailable.")
+        try:
+            return await asyncio.to_thread(method, *args, **kwargs)
+        except (OSError, sqlite3.Error) as error:
+            raise YouTubeBudgetPause("YouTube quota accounting is unavailable.") from error
+
+    def _validate_youtube_settings(self, owner, expected_channel_id):
+        if not self.started or not settings.YOUTUBE_CONFIGURED or not self.discovery_budget or self._youtube_budget_failed:
+            raise ValueError("Independent YouTube discovery is unavailable.")
+        connection = self.connections.get(owner)
+        if not connection or (expected_channel_id is not None and connection.channel_id != expected_channel_id):
+            raise ValueError("The linked YouTube channel changed. Reload Settings.")
+
+    async def set_youtube_discovery(self, owner, enabled: bool, *, expected_channel_id=None) -> None:
+        owner = str(owner)
+        async with self.youtube_refresh_locks.setdefault(owner, asyncio.Lock()):
+            self._validate_youtube_settings(owner, expected_channel_id)
+            if enabled:
+                self._check_youtube_link(owner)
+            await _finish_youtube_change(self._set_youtube_discovery_locked(owner, enabled))
+
+    async def _set_youtube_discovery_locked(self, owner, enabled):
+        await self._budget_call(self.discovery_budget.set_enabled, self._youtube_owner(owner), enabled)
+        if enabled:
+            self._youtube_independent.add(owner)
+            if self.started and owner not in self.tasks:
+                self.youtube_statuses[owner] = ("waiting", "Checking for an active YouTube livestream.")
+                self._start_watcher(owner)
+        else:
+            self._forget_youtube_discovery(owner)
+            if not self._twitch_stream_is_live(owner):
+                await self.stop_youtube_for_twitch_stream(owner)
+
+    def _forget_youtube_discovery(self, owner):
+        self._youtube_independent.discard(owner)
+        self._youtube_manual.pop(owner, None)
+        wake = self._youtube_wakes.pop(owner, None)
+        if wake:
+            wake.set()
+
+    async def _revoke_youtube_discovery(self, owner):
+        self._youtube_checked_at.pop(owner, None)
+        if self.discovery_budget:
+            # Do not carry consent through a new authorization, even for a previously linked account.
+            if owner in self.connections:
+                await self._budget_call(self.discovery_budget.set_enabled, self._youtube_owner(owner), False)
+        was_independent = owner in self._youtube_independent
+        self._forget_youtube_discovery(owner)
+        if was_independent and not self._twitch_stream_is_live(owner):
+            await self.stop_youtube_for_twitch_stream(owner)
+
+    async def recheck_youtube(self, owner, *, expected_channel_id=None) -> None:
+        owner = str(owner)
+        async with self.youtube_refresh_locks.setdefault(owner, asyncio.Lock()):
+            self._validate_youtube_settings(owner, expected_channel_id)
+            self._check_youtube_link(owner)
+            if owner not in self._youtube_independent:
+                raise ValueError("Enable independent YouTube discovery first.")
+            if owner in self.active_youtube_chat_ids:
+                raise ValueError("YouTube chat is already attached.")
+            if owner in self.tasks and owner not in self._youtube_wakes:
+                raise ValueError("YouTube is already checking or reconnecting.")
+            permit = await self._budget_call(
+                self.discovery_budget.reserve, self._youtube_owner(owner), "liveBroadcasts.list",
+                int(time.time()), manual=True,
+            )
+            self._check_youtube_link(owner)
+            if not self.started or owner in self.active_youtube_chat_ids or not permit:
+                raise ValueError("A YouTube check is pending, on cooldown or out of quota. Try again later.")
+            self._youtube_manual[owner] = permit
+            if owner not in self.tasks:
+                self._start_watcher(owner)
+            else:
+                self._youtube_wakes.setdefault(owner, asyncio.Event()).set()
+
+    async def reserve_youtube_lookup(self, owner) -> None:
+        await self._youtube_permit(str(owner), "channels.list")
+
+    async def _youtube_permit(self, owner, operation, *, optional=False):
+        if self._youtube_budget_failed:
+            raise YouTubeBudgetPause("YouTube quota accounting is unavailable.")
+        if self.discovery_budget is None:
+            return None
+        permit = await self._budget_call(
+            self.discovery_budget.reserve, self._youtube_owner(owner), operation, int(time.time()),
+            legacy=owner not in self._youtube_independent,
+        )
+        if not permit:
+            if optional:
+                return None
+            if await self._budget_call(self.discovery_budget.exhausted, int(time.time()), operation):
+                raise YouTubeBudgetPause("YouTube API quota is exhausted until the daily reset.",
+                                         self._seconds_until_youtube_quota_reset())
+            raise YouTubeBudgetPause("Waiting for the next YouTube check.")
+        await self._validate_youtube_permit(owner, permit)
+        return permit
+
+    async def _validate_youtube_permit(self, owner, permit):
+        if not await self._budget_call(self.discovery_budget.current, permit) or permit.owner != self._youtube_owner(owner):
+            raise YouTubeBudgetPause("The YouTube discovery settings changed.")
+        if permit.operation != "channels.list":
+            self._check_youtube_link(owner)
+
+    async def _youtube_quota_error(self, reason):
+        if self.discovery_budget and reason in {"quotaExceeded", "dailyLimitExceeded"}:
+            await self._budget_call(self.discovery_budget.quota_exceeded, int(time.time()))
+
+    async def _wait_youtube(self, owner, delay, *, discovering):
+        if owner not in self._youtube_independent or not discovering:
+            await asyncio.sleep(delay)
+            return
+        wake = self._youtube_wakes.setdefault(owner, asyncio.Event())
+        try:
+            now = int(time.time())
+            due = await self._budget_call(self.discovery_budget.due, self._youtube_owner(owner), now)
+            delay = max(delay, due - now)
+        except YouTubeBudgetPause as error:
+            self.youtube_statuses[owner] = ("unavailable", str(error))
+        try:
+            await asyncio.wait_for(wake.wait(), timeout=delay)
+        except TimeoutError:
+            pass
+        finally:
+            if self._youtube_wakes.get(owner) is wake:
+                self._youtube_wakes.pop(owner)
+
     def get_youtube_state(self, broadcaster_id: str) -> YouTubeChatState:
         broadcaster_id = str(broadcaster_id)
         connection = self.connections.get(broadcaster_id)
         waiting = (
-            "Waiting for an active YouTube livestream." if self._twitch_stream_is_live(broadcaster_id)
+            "Waiting for an active YouTube livestream."
+            if broadcaster_id in self._youtube_independent or self._twitch_stream_is_live(broadcaster_id)
             else "Waiting for the Twitch stream to go live."
         )
         status, detail = self.youtube_statuses.get(
@@ -1493,6 +1694,8 @@ class LiveChatService:
             status=status,
             detail=detail,
             reauth_required=connection is not None and broadcaster_id in self.youtube_reauth_required,
+            discovery_available=self.discovery_budget is not None and not self._youtube_budget_failed,
+            independent=broadcaster_id in self._youtube_independent,
         )
 
     def get_youtube_delivery_state(self, broadcaster_id: str) -> dict:
@@ -1507,9 +1710,20 @@ class LiveChatService:
                 "status": state.status, "detail": state.detail}
 
     def require_youtube_reauthorization(self, broadcaster_id: str, detail: str) -> None:
-        self.active_youtube_chat_ids.pop(str(broadcaster_id), None)
-        self.youtube_reauth_required.add(str(broadcaster_id))
-        self.youtube_statuses[str(broadcaster_id)] = ("unavailable", detail)
+        broadcaster_id = str(broadcaster_id)
+        self.active_youtube_chat_ids.pop(broadcaster_id, None)
+        self.youtube_page_tokens.pop(broadcaster_id, None)
+        self.youtube_reauth_required.add(broadcaster_id)
+        self._youtube_manual.pop(broadcaster_id, None)
+        self._youtube_wakes.pop(broadcaster_id, None)
+        self.youtube_statuses[broadcaster_id] = ("unavailable", detail)
+        watcher = self.tasks.get(broadcaster_id)
+        if watcher and watcher is not asyncio.current_task():
+            watcher.cancel()
+
+    def _check_youtube_link(self, broadcaster_id: str) -> None:
+        if broadcaster_id in self.youtube_reauth_required:
+            raise YouTubeReconnectRequired(self.youtube_statuses[broadcaster_id][1])
 
     async def check_youtube_authorization(self, broadcaster_id: str) -> bool:
         """Validate a linked account even offline; transient failures remain retryable."""
@@ -1522,9 +1736,13 @@ class LiveChatService:
                 return False
             if broadcaster_id in self.youtube_reauth_required:
                 return True
+            checked = self._youtube_checked_at.get(broadcaster_id)
+            if self.discovery_budget and checked is not None and time.monotonic() - checked < 300:
+                return False
             try:
                 connection = await self._refresh_access_token_if_needed(broadcaster_id)
                 try:
+                    await self.reserve_youtube_lookup(broadcaster_id)
                     channel = await fetch_youtube_channel(connection.access_token)
                 except httpx.HTTPStatusError as error:
                     if error.response.status_code != 401:
@@ -1532,6 +1750,7 @@ class LiveChatService:
                     # An expired access token can still have a valid refresh grant.
                     connection.expires_at = datetime.now(UTC).isoformat()
                     connection = await self._refresh_access_token_if_needed(broadcaster_id)
+                    await self.reserve_youtube_lookup(broadcaster_id)
                     channel = await fetch_youtube_channel(connection.access_token)
                 if channel.channel_id != connection.channel_id:
                     raise YouTubeReconnectRequired("Reconnect YouTube to verify the linked channel.")
@@ -1540,31 +1759,37 @@ class LiveChatService:
                 return True
             except httpx.HTTPStatusError as error:
                 reason, _ = self._youtube_error_details(error.response)
+                await self._youtube_quota_error(reason)
+                if reason in YOUTUBE_CLIENT_ERRORS:
+                    raise
                 if error.response.status_code != 401 and reason not in {"insufficientPermissions", "insufficientLivePermissions"}:
                     raise
                 self.require_youtube_reauthorization(broadcaster_id, "Reconnect YouTube to restore chat permissions.")
                 return True
+            self._youtube_checked_at[broadcaster_id] = time.monotonic()
             return False
 
     async def connect_youtube(self, broadcaster_id: str, channel: YouTubeChannel, token: YouTubeTokenResponse) -> YouTubeChatState:
         broadcaster_id = str(broadcaster_id)
         lock = self.youtube_refresh_locks.setdefault(broadcaster_id, asyncio.Lock())
         async with lock:
-            return await self._connect_youtube_locked(broadcaster_id, channel, token)
+            return await _finish_youtube_change(self._connect_youtube_locked(broadcaster_id, channel, token))
 
     async def _connect_youtube_locked(self, broadcaster_id: str, channel: YouTubeChannel, token: YouTubeTokenResponse) -> YouTubeChatState:
         broadcaster_id = str(broadcaster_id)
-        connection = YouTubeConnection(broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at)
+        connection = YouTubeConnection(broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at, datetime.now(UTC).isoformat(timespec="microseconds"))
+        await self._revoke_youtube_discovery(broadcaster_id)
 
         async with self.db.acquire() as database_connection:
             await database_connection.execute(
                 """
                 INSERT INTO youtube_chat_connections (
                     broadcaster_id, youtube_channel_id, youtube_channel_title,
-                    access_token, refresh_token, expires_at, updated_at
+                    access_token, refresh_token, expires_at, connected_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(broadcaster_id) DO UPDATE SET
+                    connected_at = excluded.connected_at,
                     youtube_channel_id = excluded.youtube_channel_id,
                     youtube_channel_title = excluded.youtube_channel_title,
                     access_token = excluded.access_token,
@@ -1572,13 +1797,15 @@ class LiveChatService:
                     expires_at = excluded.expires_at,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at)
+                (broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at, connection.connected_at)
             )
 
-        task = self.tasks.pop(broadcaster_id, None)
+        task = self.tasks.get(broadcaster_id)
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            if self.tasks.get(broadcaster_id) is task:
+                self.tasks.pop(broadcaster_id)
         self.active_youtube_chat_ids.pop(broadcaster_id, None)
         self.youtube_page_tokens.pop(broadcaster_id, None)
         self.connections[broadcaster_id] = connection
@@ -1598,20 +1825,24 @@ class LiveChatService:
         broadcaster_id = str(broadcaster_id)
         lock = self.youtube_refresh_locks.setdefault(broadcaster_id, asyncio.Lock())
         async with lock:
-            await self._disconnect_youtube_locked(broadcaster_id)
+            await _finish_youtube_change(self._disconnect_youtube_locked(broadcaster_id))
 
     async def _disconnect_youtube_locked(self, broadcaster_id: str) -> None:
         broadcaster_id = str(broadcaster_id)
-        task = self.tasks.pop(broadcaster_id, None)
-
-        if task:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
         async with self.db.acquire() as connection:
             await connection.execute("DELETE FROM youtube_chat_connections WHERE broadcaster_id = ?", (broadcaster_id,))
 
+        try:
+            await self._revoke_youtube_discovery(broadcaster_id)
+        except YouTubeBudgetPause:
+            # Ledger failures must never keep credentials linked. A fresh link also clears consent.
+            self._forget_youtube_discovery(broadcaster_id)
+            LOGGER.error("[Live Chat] Could not clear the disconnected YouTube discovery preference.")
         self.connections.pop(broadcaster_id, None)
+        task = self.tasks.pop(broadcaster_id, None)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         self.youtube_reauth_required.discard(broadcaster_id)
         self.youtube_page_tokens.pop(broadcaster_id, None)
         self.youtube_statuses.pop(broadcaster_id, None)
@@ -1622,6 +1853,8 @@ class LiveChatService:
         LOGGER.info("[Live Chat] Disconnected YouTube from broadcaster %s.", broadcaster_id)
 
     def _start_watcher(self, broadcaster_id: str) -> None:
+        if str(broadcaster_id) in self.youtube_reauth_required:
+            return
         existing = self.tasks.pop(str(broadcaster_id), None)
 
         if existing:
@@ -1639,19 +1872,21 @@ class LiveChatService:
         broadcaster_id = str(broadcaster_id)
         if not self.started or not settings.YOUTUBE_CONFIGURED or broadcaster_id not in self.connections:
             return
-        if broadcaster_id not in self.tasks:
+        if broadcaster_id not in self.tasks and broadcaster_id not in self.youtube_reauth_required:
             self.youtube_statuses[broadcaster_id] = ("waiting", "Waiting for an active YouTube livestream.")
             self._start_watcher(broadcaster_id)
 
     async def stop_youtube_for_twitch_stream(self, broadcaster_id: str) -> None:
         broadcaster_id = str(broadcaster_id)
+        if broadcaster_id in self._youtube_independent:
+            return
         task = self.tasks.pop(broadcaster_id, None)
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         self.active_youtube_chat_ids.pop(broadcaster_id, None)
         self.youtube_page_tokens.pop(broadcaster_id, None)
-        if broadcaster_id in self.connections:
+        if broadcaster_id in self.connections and broadcaster_id not in self.youtube_reauth_required:
             self.youtube_statuses[broadcaster_id] = ("waiting", "Waiting for the Twitch stream to go live.")
 
     async def _watch_youtube(self, broadcaster_id: str) -> None:
@@ -1662,7 +1897,9 @@ class LiveChatService:
                 delay = settings.YOUTUBE_CHAT_DISCOVERY_SECONDS
                 resume_stream = False
                 try:
+                    self._check_youtube_link(broadcaster_id)
                     live_chat_id = known_chat_id or await self._find_active_live_chat(broadcaster_id)
+                    self._check_youtube_link(broadcaster_id)
                     if live_chat_id is None:
                         self.youtube_statuses[broadcaster_id] = ("waiting", "Waiting for an active YouTube livestream.")
                     else:
@@ -1671,8 +1908,9 @@ class LiveChatService:
                             self.youtube_message_id_order.pop(broadcaster_id, None)
                             self.youtube_replay_chat_ids[broadcaster_id] = live_chat_id
                         known_chat_id = live_chat_id
+                        if self.active_youtube_chat_ids.get(broadcaster_id) != live_chat_id:
+                            self.youtube_statuses[broadcaster_id] = ("waiting", "Connecting to YouTube live chat.")
                         self.active_youtube_chat_ids[broadcaster_id] = live_chat_id
-                        self.youtube_statuses[broadcaster_id] = ("live", "Receiving YouTube live-chat messages.")
                         LOGGER.info("[Live Chat] Attached to YouTube live chat for broadcaster %s.", broadcaster_id,
                                     extra={"broadcaster_id": broadcaster_id, "category": "LIVE_CHAT"})
                         ended = await self._stream_live_chat(broadcaster_id, live_chat_id)
@@ -1683,10 +1921,14 @@ class LiveChatService:
                             continue
                         if ended is not False:
                             known_chat_id = None
+                            self.youtube_statuses[broadcaster_id] = ("waiting", "Waiting for an active YouTube livestream.")
                             self.youtube_page_tokens.pop(broadcaster_id, None)
                         retry_delay = settings.YOUTUBE_CHAT_DISCOVERY_SECONDS
                 except asyncio.CancelledError:
                     raise
+                except YouTubeBudgetPause as error:
+                    self.youtube_statuses[broadcaster_id] = ("unavailable" if error.delay else "waiting", str(error))
+                    delay = error.delay or delay
                 except YouTubeReconnectRequired as error:
                     self.require_youtube_reauthorization(broadcaster_id, str(error))
                     LOGGER.warning("[Live Chat] YouTube authorization requires reconnect for broadcaster %s.", broadcaster_id)
@@ -1694,10 +1936,14 @@ class LiveChatService:
                 except httpx.HTTPStatusError as error:
                     status_code = error.response.status_code
                     reason, _ = self._youtube_error_details(error.response)
-                    if status_code in {400, 401} and reason in {"invalid_grant", "invalid_client", "unauthorized_client"}:
+                    if status_code in {400, 401} and reason == "invalid_grant":
                         self.require_youtube_reauthorization(broadcaster_id, "Reconnect YouTube: Google authorization expired or was revoked.")
                         return
-                    if reason in {"quotaExceeded", "dailyLimitExceeded"}:
+                    if reason in YOUTUBE_CLIENT_ERRORS:
+                        detail = YOUTUBE_CLIENT_ERROR_DETAIL
+                        delay = retry_delay
+                        retry_delay = min(300, retry_delay * 2)
+                    elif reason in {"quotaExceeded", "dailyLimitExceeded"}:
                         detail = "YouTube API quota is exhausted. Chat discovery will resume after the daily reset."
                         delay = self._seconds_until_youtube_quota_reset()
                     elif status_code == 401 or reason in {"insufficientPermissions", "insufficientLivePermissions"}:
@@ -1729,7 +1975,7 @@ class LiveChatService:
                 finally:
                     if not resume_stream:
                         self.active_youtube_chat_ids.pop(broadcaster_id, None)
-                await asyncio.sleep(delay)
+                await self._wait_youtube(broadcaster_id, delay, discovering=known_chat_id is None)
         finally:
             self.active_youtube_chat_ids.pop(broadcaster_id, None)
             if self.tasks.get(broadcaster_id) is asyncio.current_task():
@@ -1739,21 +1985,90 @@ class LiveChatService:
     def _seconds_until_youtube_quota_reset() -> float:
         pacific_now = datetime.now(ZoneInfo("America/Los_Angeles"))
         next_reset = (pacific_now + timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0)
-        return max(60.0, (next_reset - pacific_now).total_seconds())
+        return max(60.0, (next_reset.astimezone(UTC) - pacific_now.astimezone(UTC)).total_seconds())
 
     async def _find_active_live_chat(self, broadcaster_id: str) -> str | None:
+        self._check_youtube_link(broadcaster_id)
+        permit = self._youtube_manual.pop(broadcaster_id, None)
+        if permit is None:
+            permit = await self._youtube_permit(broadcaster_id, "liveBroadcasts.list")
+        live_chat_id = None
+        failed = True
+        try:
+            params = dict(permit.params) if permit else {"part": "id,snippet", "broadcastStatus": "active", "broadcastType": "all"}
+            response = await self._youtube_get(
+                broadcaster_id, "/liveBroadcasts", {**params, "maxResults": 10},
+                **({"permit": permit} if permit else {}),
+            )
+            self._check_youtube_link(broadcaster_id)
+            live_chat_id = self._matching_youtube_chat(broadcaster_id, response)
+            failed = False
+        finally:
+            if permit:
+                try:
+                    due = await self._budget_call(
+                        self.discovery_budget.finish, permit, int(time.time()), live=bool(live_chat_id), failed=failed,
+                    )
+                except YouTubeBudgetPause:
+                    # Never hide the original cancellation or authorization failure.
+                    if not failed:
+                        raise
+        if permit and due is None:
+            raise YouTubeBudgetPause("The YouTube discovery settings changed.")
+        if not live_chat_id and broadcaster_id in self._youtube_independent:
+            await self._youtube_upcoming(broadcaster_id)
+        return live_chat_id
+
+    async def _youtube_upcoming(self, owner):
+        permit = await self._youtube_permit(owner, "upcoming", optional=True)
+        if not permit:
+            return
         response = await self._youtube_get(
-            broadcaster_id,
-            "/liveBroadcasts",
-            {"part": "id,snippet", "broadcastStatus": "active", "broadcastType": "all", "maxResults": 10}
+            owner, "/liveBroadcasts", {**dict(permit.params), "maxResults": 50}, permit=permit,
         )
-
+        await self._validate_youtube_permit(owner, permit)
+        starts = []
         for item in response.get("items", []):
-            live_chat_id = item.get("snippet", {}).get("liveChatId")
+            snippet = item.get("snippet") or {}
+            if snippet.get("channelId") != self.connections[owner].channel_id:
+                continue
+            try:
+                scheduled = datetime.fromisoformat(snippet["scheduledStartTime"])
+                if scheduled.tzinfo and scheduled.timestamp() > time.time() - 1800:
+                    starts.append(int(scheduled.timestamp()))
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+        # Only a complete schedule response can invalidate an earlier start hint.
+        if starts or not response.get("nextPageToken"):
+            await self._budget_call(
+                self.discovery_budget.schedule, permit.owner, min(starts, default=None),
+                partial_since=int(time.time()) - 1800 if response.get("nextPageToken") else None,
+            )
 
-            if live_chat_id:
-                return str(live_chat_id)
+    def _matching_youtube_chat(self, broadcaster_id, response):
+        if broadcaster_id in self._youtube_independent and response.get("nextPageToken"):
+            raise YouTubeBudgetPause("More active broadcasts are available. Waiting for one unambiguous chat.")
+        expected_channel = self.connections[broadcaster_id].channel_id
+        mismatch = False
+        matches = set()
+        for item in response.get("items", []):
+            snippet = item.get("snippet") or {}
+            if not snippet.get("channelId"):
+                continue
+            if snippet["channelId"] != expected_channel:
+                mismatch = True
+                continue
+            if snippet.get("liveChatId"):
+                if broadcaster_id not in self._youtube_independent:
+                    return str(snippet["liveChatId"])
+                matches.add(str(snippet["liveChatId"]))
 
+        if len(matches) > 1:
+            raise YouTubeBudgetPause("Multiple YouTube livestreams are active. Waiting for one chat.")
+        if matches:
+            return matches.pop()
+        if mismatch:
+            raise YouTubeReconnectRequired("Reconnect YouTube to verify the linked channel.")
         return None
 
     async def _stream_live_chat(self, broadcaster_id: str, live_chat_id: str) -> bool:
@@ -1781,6 +2096,7 @@ class LiveChatService:
                     expires_at = datetime.fromisoformat(connection.expires_at.replace("Z", "+00:00"))
                     # End even a quiet stream before its credentials expire, then refresh and resume.
                     lifetime = max(1.0, (expires_at - datetime.now(UTC)).total_seconds() - 60)
+                    await self._youtube_permit(broadcaster_id, "streamList")
                     stream = stream_list(
                         request, metadata=(("authorization", f"Bearer {connection.access_token}"),),
                         timeout=lifetime,
@@ -1788,15 +2104,20 @@ class LiveChatService:
 
                     try:
                         async for response in stream:
+                            self._check_youtube_link(broadcaster_id)
                             authentication_retried = False
                             deadline_retry_delay = 1.0
-                            self._publish_youtube_items(broadcaster_id, [self._stream_message_item(item) for item in response.items])
+                            await self._receive_youtube_batch(
+                                broadcaster_id, [self._stream_message_item(item) for item in response.items],
+                                offline=bool(response.offline_at),
+                            )
                             if response.next_page_token:
                                 page_token = response.next_page_token
                                 self.youtube_page_tokens[broadcaster_id] = (live_chat_id, page_token)
                             if response.offline_at:
                                 return True
                     except grpc.aio.AioRpcError as error:
+                        self._youtube_reconnecting(broadcaster_id)
                         if error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
                             await asyncio.sleep(deadline_retry_delay)
                             deadline_retry_delay = min(30.0, deadline_retry_delay * 2)
@@ -1808,6 +2129,7 @@ class LiveChatService:
                         raise
 
                     # YouTube may close an otherwise healthy stream. Resume at its last token.
+                    self._youtube_reconnecting(broadcaster_id)
                     await asyncio.sleep(1)
         except grpc.aio.AioRpcError as error:
             if error.code() in {grpc.StatusCode.NOT_FOUND, grpc.StatusCode.FAILED_PRECONDITION}:
@@ -1831,6 +2153,8 @@ class LiveChatService:
     def _stream_message_item(item) -> dict:
         snippet = item.snippet
         author = item.author_details
+        if snippet.type == youtube_live_chat_pb2.LiveChatMessageSnippet.TypeWrapper.TOMBSTONE:
+            return {"id": item.id, "snippet": {"type": "tombstone"}}
         message = snippet.display_message
         return {
             "id": item.id,
@@ -1857,7 +2181,10 @@ class LiveChatService:
             if page_token:
                 params["pageToken"] = page_token
             payload = await self._youtube_get(broadcaster_id, "/liveChat/messages", params)
-            self._publish_youtube_items(broadcaster_id, payload.get("items", []))
+            self._check_youtube_link(broadcaster_id)
+            await self._receive_youtube_batch(
+                broadcaster_id, payload.get("items", []), offline=bool(payload.get("offlineAt")),
+            )
             page_token = payload.get("nextPageToken")
             if page_token:
                 self.youtube_page_tokens[broadcaster_id] = (live_chat_id, page_token)
@@ -1868,6 +2195,27 @@ class LiveChatService:
             if time.monotonic() >= resume_stream_at:
                 return False
         return True
+
+    def _youtube_reconnecting(self, broadcaster_id: str) -> None:
+        if broadcaster_id not in self.youtube_reauth_required:
+            self.youtube_statuses[broadcaster_id] = ("waiting", "Reconnecting to YouTube live chat.")
+
+    async def _receive_youtube_batch(self, broadcaster_id: str, items: list[dict], *, offline: bool) -> None:
+        if broadcaster_id in self.youtube_reauth_required:
+            return
+        if not offline:
+            # Empty responses also confirm the transport is working for a quiet chat.
+            self.youtube_statuses[broadcaster_id] = ("live", "Receiving YouTube live-chat messages.")
+
+        # Apply silent deletions before display filtering or replay deduplication.
+        visible = []
+        for item in items:
+            if item.get("snippet", {}).get("type") == "tombstone":
+                if item.get("id"):
+                    await self.remove_message(broadcaster_id, f"youtube:{item['id']}")
+            else:
+                visible.append(item)
+        self._publish_youtube_items(broadcaster_id, visible)
 
     def _publish_youtube_items(self, broadcaster_id: str, items: list[dict]) -> None:
         duplicates = 0
@@ -1908,11 +2256,15 @@ class LiveChatService:
             LOGGER.info("[Live Chat] Suppressed %s replayed YouTube messages for broadcaster %s.",
                         duplicates, broadcaster_id)
 
-    async def _youtube_get(self, broadcaster_id: str, path: str, params: dict[str, object]) -> dict:
+    async def _youtube_get(self, broadcaster_id: str, path: str, params: dict[str, object], *, permit=None) -> dict:
         if self.client is None:
             raise RuntimeError("YouTube HTTP client is not running.")
 
         connection = await self._ensure_access_token(broadcaster_id)
+        if permit:
+            await self._validate_youtube_permit(broadcaster_id, permit)
+        else:
+            await self._youtube_permit(broadcaster_id, "messages.list")
         response = await self.client.get(
             f"{YOUTUBE_API_URL}{path}",
             params=params,
@@ -1922,12 +2274,17 @@ class LiveChatService:
         if response.status_code == 401:
             connection.expires_at = datetime.now(UTC).isoformat()
             connection = await self._ensure_access_token(broadcaster_id)
+            await self._youtube_permit(broadcaster_id, "broadcast.retry" if permit else "messages.list")
+            if permit:
+                await self._validate_youtube_permit(broadcaster_id, permit)
             response = await self.client.get(
                 f"{YOUTUBE_API_URL}{path}",
                 params=params,
                 headers={"Authorization": f"Bearer {connection.access_token}"}
             )
 
+        if response.status_code >= 400:
+            await self._youtube_quota_error(self._youtube_error_details(response)[0])
         response.raise_for_status()
         return response.json()
 
@@ -1935,7 +2292,15 @@ class LiveChatService:
         broadcaster_id = str(broadcaster_id)
         lock = self.youtube_refresh_locks.setdefault(broadcaster_id, asyncio.Lock())
         async with lock:
-            return await self._send_youtube_message_locked(broadcaster_id, message)
+            try:
+                return await self._send_youtube_message_locked(broadcaster_id, message)
+            except httpx.HTTPStatusError as error:
+                reason, _ = self._youtube_error_details(error.response)
+                await self._youtube_quota_error(reason)
+                if reason in YOUTUBE_CLIENT_ERRORS:
+                    # The dashboard maps a generic HTTP 401 to an owner reconnect.
+                    raise ValueError(YOUTUBE_CLIENT_ERROR_DETAIL) from error
+                raise
 
     async def _send_youtube_message_locked(self, broadcaster_id: str, message: str) -> dict:
         broadcaster_id = str(broadcaster_id)
@@ -1944,6 +2309,7 @@ class LiveChatService:
         if broadcaster_id not in self.connections:
             raise ValueError("Connect a YouTube channel before sending messages.")
 
+        self._check_youtube_link(broadcaster_id)
         if live_chat_id is None:
             raise ValueError("No active YouTube live chat is available.")
 
@@ -1961,6 +2327,9 @@ class LiveChatService:
                 }
             }
         }
+        await self._youtube_permit(broadcaster_id, "messages.insert")
+        if self.active_youtube_chat_ids.get(broadcaster_id) != live_chat_id:
+            raise ValueError("No active YouTube live chat is available.")
         response = await self.client.post(
             f"{YOUTUBE_API_URL}/liveChat/messages",
             headers={"Authorization": f"Bearer {connection.access_token}"},
@@ -1970,6 +2339,9 @@ class LiveChatService:
         if response.status_code == 401:
             connection.expires_at = datetime.now(UTC).isoformat()
             connection = await self._refresh_access_token_if_needed(broadcaster_id)
+            await self._youtube_permit(broadcaster_id, "messages.insert")
+            if self.active_youtube_chat_ids.get(broadcaster_id) != live_chat_id:
+                raise ValueError("No active YouTube live chat is available.")
             response = await self.client.post(
                 f"{YOUTUBE_API_URL}/liveChat/messages",
                 headers={"Authorization": f"Bearer {connection.access_token}"},
@@ -1977,7 +2349,9 @@ class LiveChatService:
             )
 
         reason, _ = self._youtube_error_details(response)
-        if response.status_code == 401 or reason in {"insufficientPermissions", "insufficientLivePermissions"}:
+        if reason not in YOUTUBE_CLIENT_ERRORS and (
+            response.status_code == 401 or reason in {"insufficientPermissions", "insufficientLivePermissions"}
+        ):
             self.require_youtube_reauthorization(broadcaster_id, "Reconnect YouTube to restore chat permissions.")
         response.raise_for_status()
         return response.json()
@@ -1988,6 +2362,7 @@ class LiveChatService:
             return await self._refresh_access_token_if_needed(broadcaster_id)
 
     async def _refresh_access_token_if_needed(self, broadcaster_id: str) -> YouTubeConnection:
+        self._check_youtube_link(broadcaster_id)
         connection = self.connections[broadcaster_id]
         expires_at = datetime.fromisoformat(connection.expires_at.replace("Z", "+00:00"))
 
@@ -1997,6 +2372,12 @@ class LiveChatService:
         if self.client is None:
             raise RuntimeError("YouTube HTTP client is not running.")
 
+        # Google may rotate the refresh grant even if the requesting dashboard disconnects.
+        await _finish_youtube_change(self._renew_youtube_token(broadcaster_id, connection))
+        self._check_youtube_link(broadcaster_id)
+        return connection
+
+    async def _renew_youtube_token(self, broadcaster_id: str, connection: YouTubeConnection) -> None:
         response = await self.client.post(
             YOUTUBE_TOKEN_URL,
             data={
@@ -2011,21 +2392,36 @@ class LiveChatService:
                 reason = response.json().get("error")
             except (ValueError, AttributeError):
                 reason = None
-            if reason in {"invalid_grant", "invalid_client", "unauthorized_client"}:
+            if reason == "invalid_grant":
                 self.require_youtube_reauthorization(broadcaster_id, "Reconnect YouTube: Google authorization expired or was revoked.")
                 raise YouTubeReconnectRequired("Reconnect YouTube: Google authorization expired or was revoked.")
         response.raise_for_status()
         payload = response.json()
-        connection.access_token = str(payload["access_token"])
-        connection.expires_at = (datetime.now(UTC) + timedelta(seconds=int(payload.get("expires_in", 3600)))).isoformat()
+        access_token = payload.get("access_token")
+        refresh_token = payload.get("refresh_token") or connection.refresh_token
+        if not all(isinstance(token, str) and token.strip() for token in (access_token, refresh_token)):
+            raise ValueError("Google returned an invalid token response.")
+        expires_at = (datetime.now(UTC) + timedelta(seconds=int(payload.get("expires_in", 3600)))).isoformat()
 
         async with self.db.acquire() as database_connection:
-            await database_connection.execute(
-                "UPDATE youtube_chat_connections SET access_token = ?, expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE broadcaster_id = ?",
-                (connection.access_token, connection.expires_at, broadcaster_id)
+            updated = await database_connection.fetchone(
+                """
+                UPDATE youtube_chat_connections
+                SET access_token = ?, refresh_token = ?, expires_at = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE broadcaster_id = ? AND youtube_channel_id = ? AND access_token = ? AND refresh_token = ?
+                RETURNING broadcaster_id
+                """,
+                (access_token, refresh_token, expires_at, broadcaster_id, connection.channel_id,
+                 connection.access_token, connection.refresh_token)
             )
 
-        return connection
+        if updated is None:
+            detail = "Reconnect YouTube to verify the changed account."
+            self.require_youtube_reauthorization(broadcaster_id, detail)
+            raise YouTubeReconnectRequired(detail)
+        connection.access_token = access_token
+        connection.refresh_token = refresh_token
+        connection.expires_at = expires_at
 
     @staticmethod
     def _youtube_error_details(response: httpx.Response) -> tuple[str | None, str | None]:
@@ -2054,7 +2450,8 @@ class LiveChatService:
         if not stripped.startswith(prefix):
             return "chat"
 
-        command_parts = stripped[len(prefix):].split(maxsplit=1)
+        body = stripped[len(prefix):]
+        command_parts = body.split(maxsplit=1)
         if not command_parts:
             return "chat"
         invoked_with = command_parts[0].casefold()
@@ -2067,7 +2464,9 @@ class LiveChatService:
         if profile is not None and invoked_with == profile.points.command_alias.casefold():
             return "command"
 
-        if twitch and is_channel_command(self.bot, str(broadcaster_id), invoked_with,
+        # Preserve the overlay's whitespace tolerance for known commands, but
+        # only infer extra Twitch commands where TwitchIO would parse a token.
+        if twitch and stripped == message and not body[:1].isspace() and is_channel_command(self.bot, str(broadcaster_id), invoked_with,
                                          command_parts[1] if len(command_parts) > 1 else ""):
             return "command"
 

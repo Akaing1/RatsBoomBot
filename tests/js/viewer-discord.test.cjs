@@ -11,7 +11,7 @@ test('Private Discord link confirmation, balances and unlink across desktop and 
     const html = execFileSync(process.env.PYTHON || 'python', ['-c', `
 from jinja2 import Environment, FileSystemLoader
 template = Environment(loader=FileSystemLoader("web/templates"),autoescape=True).get_template("viewer/empty.html")
-print(template.render(url_for=lambda name,path: "/"+name+path, deployment_stamp=lambda:"test", discord_viewer_binding="bound",csrf_token="fixture",display_name="Rat"))
+print(template.render(url_for=lambda name,path: "/"+name+path, deployment_stamp=lambda:"test", discord_link_enabled=True,discord_viewer_binding="bound",csrf_token="fixture",display_name="Rat"))
 `], {encoding: 'utf8'});
     const browser = await chromium.launch({executablePath});
     try {
@@ -20,7 +20,7 @@ print(template.render(url_for=lambda name,path: "/"+name+path, deployment_stamp=
             page.setDefaultTimeout(4000);
             const user = {id:'123',username:'<img src=x>'};
             let stale = false;
-            const state = {binding:"bound",configured:true, pending:{...user,confirmation:'confirm1'}, linked:null};
+            const state = {twitch_login:'rat',binding:"bound",configured:true, pending:{...user,confirmation:'confirm1'}, linked:null};
             const posts = [];
             await page.route('**/*', route => {
                 const req = route.request();
@@ -34,14 +34,16 @@ print(template.render(url_for=lambda name,path: "/"+name+path, deployment_stamp=
                     discord_id:stale?'456':'123',display_name:'Rat',channels:[{login:'stream',points:42,currency:'Cheese'}]}});
                 if (req.method() !== 'POST') return route.abort();
                 posts.push(req.postDataJSON());
-                if (url.pathname.endsWith('/confirm')) Object.assign(state,{pending:null,linked:user});
+                if (url.pathname.endsWith('/confirm')) Object.assign(state,{pending:null,linked:{...user,generation:'g1'}});
                 if (url.pathname.endsWith('/unlink')) state.linked=null;
                 return route.fulfill({json:{ok:true}});
             });
             await page.goto('http://viewer.test/me?discord_result=confirm');
             const card = page.locator('[data-viewer-discord]');
             const click = name => card.getByRole('button',{name,exact:true})[width<600?'tap':'click']();
+            await card.getByText(/to Twitch @rat.*Discord ID and username/).waitFor();
             await click('Confirm link');
+            await card.getByText(/Unlink first to switch/).waitFor();
             await click('View balances');
             await card.getByText('stream · 42 Cheese').waitFor();
             assert.equal(await card.locator('img').count(),0);
@@ -55,8 +57,9 @@ print(template.render(url_for=lambda name,path: "/"+name+path, deployment_stamp=
             assert.equal(posts.length,1);
             page.once('dialog', dialog => dialog.accept());
             await click('Unlink');
+            await card.getByText(/Discord unlinked/).waitFor();
             await card.getByText('Link Discord',{exact:true}).waitFor();
-            assert.deepEqual(posts,[{confirmation:'confirm1',csrf_token:'fixture'},{id:'123',csrf_token:'fixture'}]);
+            assert.deepEqual(posts,[{confirmation:'confirm1',csrf_token:'fixture'},{id:'123',generation:'g1',csrf_token:'fixture'}]);
             assert.equal(await card.locator('li').count(),0);
             await page.close();
         }

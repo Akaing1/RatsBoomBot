@@ -34,6 +34,7 @@ def response(data, status=200):
 
 @pytest.fixture
 async def site(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "DISCORD_VIEWER_LINKING_ENABLED", True)
     monkeypatch.setattr(settings, "PUBLIC_BASE_URL", ORIGIN)
     monkeypatch.setattr(settings, "DISCORD_VIEWER_REDIRECT_URI", ORIGIN + CALLBACK)
     monkeypatch.setattr(settings, "DISCORD_CLIENT_ID", "12345")
@@ -82,6 +83,31 @@ async def site(tmp_path, monkeypatch):
         yield SimpleNamespace(db=db, login=login, session=session)
 
 
+def test_shared_environment_cannot_enable_staged_routes(monkeypatch):
+    import runpy
+    for key in ("DISCORD_VIEWER_LINKING_ENABLED", "DISCORD_INTERACTIONS_ENABLED"):
+        monkeypatch.setenv(key, "true")
+    cfg = runpy.run_path("config/settings.py")["settings"]
+    assert cfg.DISCORD_VIEWER_LINKING_ENABLED is False
+    assert cfg.DISCORD_INTERACTIONS_ENABLED is False
+
+
+async def test_disabled_even_with_valid_credentials(site, monkeypatch):
+    client = await site.login()
+    callback = await start(client)
+    monkeypatch.setattr(settings, "DISCORD_VIEWER_LINKING_ENABLED", False)
+    account = await client.get("/me")
+    assert account.status_code == 200
+    assert "data-viewer-discord" not in account.text and "viewer-discord.js" not in account.text
+    assert not discord.configured()
+    for path in (BASE, BASE + "/profile", callback):
+        assert (await client.get(path)).status_code == 404
+    for path in ("/connect", "/confirm", "/cancel", "/unlink"):
+        assert (await client.post(BASE + path, json=client.csrf)).status_code == 404
+    site.session.post.assert_not_called()
+    site.session.get.assert_not_called()
+
+
 async def start(client):
     response = await client.post(BASE + "/connect", json=client.csrf)
     assert response.headers["cache-control"] == "no-store"
@@ -119,7 +145,9 @@ async def test_identify_confirm_read_only_channel_scope_and_unlink(site, monkeyp
     assert (await alice.post(BASE + "/confirm", json={**decision, "id": "222"})).status_code == 200
     assert (await alice.post(BASE + "/confirm", json=decision)).status_code == 409
     assert (await alice.post(BASE + "/connect", json=alice.csrf)).status_code == 409
-    assert (await alice.get(BASE)).json()["linked"] == {"id": IDENTITY["id"], "username": "alice_d"}
+    linked = (await alice.get(BASE)).json()["linked"]
+    assert linked["id"] == IDENTITY["id"] and linked["username"] == "alice_d"
+    assert len(linked["generation"]) == 32
     assert (await alice.get(BASE + "/profile")).json()["channels"] == []
     assert (await bob.get(BASE + "/profile?user_id=42")).status_code == 403
 
@@ -142,10 +170,10 @@ async def test_identify_confirm_read_only_channel_scope_and_unlink(site, monkeyp
     async with site.db.acquire() as conn:
         rows = await conn.fetchall("SELECT points FROM viewers ORDER BY points")
         assert [row["points"] for row in rows] == [25, 57, 500]
-    assert (await bob.post(BASE + "/unlink", json={**bob.csrf, "id": IDENTITY["id"]})).status_code == 409
-    assert (await alice.post(BASE + "/unlink", json={**alice.csrf, "id": "777"})).status_code == 409
+    assert (await bob.post(BASE + "/unlink", json={**bob.csrf, **linked})).status_code == 409
+    assert (await alice.post(BASE + "/unlink", json={**alice.csrf, **linked, "id": "777"})).status_code == 409
     monkeypatch.setattr(settings, "DISCORD_CLIENT_SECRET", "")
-    assert (await alice.post(BASE + "/unlink", json={**alice.csrf, "id": IDENTITY["id"]})).status_code == 200
+    assert (await alice.post(BASE + "/unlink", json={**alice.csrf, **linked})).status_code == 200
     assert (await alice.get(BASE + "/profile")).status_code == 403
     assert (await alice.post(BASE + "/connect", json=alice.csrf)).status_code == 503
 
@@ -242,7 +270,7 @@ async def test_failed_provider_does_not_create_link_or_replay(site, failure):
         assert result.headers["location"] == "/me?discord_result=error"
     site.session.post.assert_called_once()
     assert (await alice.get(BASE)).json() == {
-        "configured": True, "linked": None, "pending": None, "binding": alice.headers["X-Viewer-Binding"]}
+        "configured": True, "twitch_login": "alice", "linked": None, "pending": None, "binding": alice.headers["X-Viewer-Binding"]}
 
 
 async def test_upgrade_from_103_preserves_existing_accounts_and_balances(tmp_path, monkeypatch):
@@ -277,3 +305,20 @@ async def test_panel_cannot_follow_a_twitch_account_switch_or_use_stale_identity
         malformed = '{"csrf_token":"' + alice.csrf["csrf_token"] + '","confirmation":"\\ud800"}'
         result = await alice.post(BASE + "/" + action, content=malformed, headers={"Content-Type": "application/json"})
         assert result.status_code == 400
+
+
+async def test_relink_needs_fresh_identify_and_confirmation(site):
+    alice = await site.login()
+    old = await pending(alice)
+    assert (await alice.post(BASE + "/confirm", json=old)).status_code == 200
+    linked = (await alice.get(BASE)).json()["linked"]
+    assert (await alice.post(BASE + "/unlink", json={**alice.csrf, **linked})).status_code == 200
+    fresh = await pending(alice)
+    assert (await alice.post(BASE + "/confirm", json=old)).status_code == 409
+    assert (await alice.get(BASE + "/profile")).status_code == 403
+    assert (await alice.post(BASE + "/confirm", json=fresh)).status_code == 200
+    assert (await alice.get(BASE + "/profile")).json()["discord_id"] == IDENTITY["id"]
+    assert (await alice.post(BASE + "/unlink", json={**alice.csrf, **linked})).status_code == 409
+    assert (await alice.post(BASE + "/unlink", json={**alice.csrf, "id": linked["id"]})).status_code == 409
+    current = (await alice.get(BASE)).json()["linked"]
+    assert current["id"] == linked["id"] and current["generation"] != linked["generation"]

@@ -108,7 +108,9 @@ def resolve_tokens(bot, channel, invoked_with, root, view):
             token = word.group()
             sub = root._commands.get(token)
             if sub is None:
-                sub = unique_command(token, root._commands, lambda _: True)
+                # TwitchIO groups have their own case-sensitive registry even
+                # when the bot is case-insensitive. Normalize only opted-in routes.
+                sub = root._commands.get(token.casefold()) or unique_command(token, root._commands, lambda _: True)
                 if sub and sub.name in SCOPES[root.name]:
                     corrected = StringView(view.buffer[:word.start()] + sub.name + view.buffer[word.end():])
                     corrected.index = view.index

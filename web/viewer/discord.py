@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager, nullcontext
 from urllib.parse import urlencode, urlsplit
 
 import aiohttp
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from bot.profiles import get_active_profile
@@ -20,13 +20,21 @@ from web.viewer.auth import (
     discord_viewer_binding, viewer_user_id,
 )
 
-router = APIRouter()
+
+async def require_enabled():
+    if settings.DISCORD_VIEWER_LINKING_ENABLED is not True:
+        raise HTTPException(404, "Not found.")
+
+
+router = APIRouter(dependencies=[Depends(require_enabled)])
 BASE = "/me/api/discord"
 CALLBACK = "/oauth/discord/viewer"
 PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 def configured():
+    if settings.DISCORD_VIEWER_LINKING_ENABLED is not True:
+        return False
     try:
         uri = urlsplit(settings.DISCORD_VIEWER_REDIRECT_URI)
         return bool(ID.fullmatch(settings.DISCORD_CLIENT_ID) and settings.DISCORD_CLIENT_SECRET
@@ -72,7 +80,7 @@ async def viewer(request, *, body=None, callback=False):
 async def status(request: Request):
     async with viewer(request) as (conn, user, session):
         linked = await conn.fetchone(
-            "SELECT discord_id AS id,username FROM discord_viewer_links WHERE user_id=?", (user,),
+            "SELECT discord_id AS id,username,generation FROM discord_viewer_links WHERE user_id=?", (user,),
         )
         pending = await conn.fetchone(
             """SELECT discord_id AS id,username,confirmation FROM discord_viewer_attempts
@@ -80,6 +88,7 @@ async def status(request: Request):
             (user, session),
         )
     return JSONResponse({"configured": configured(), "binding": discord_viewer_binding(request),
+                         "twitch_login": request.session[VIEWER_USER_LOGIN_KEY],
                          "linked": dict(linked) if linked else None,
                          "pending": dict(pending) if pending else None}, headers=PRIVATE)
 
@@ -207,9 +216,12 @@ async def unlink(request: Request, body: dict):
         discord_id = body.get("id")
         if not isinstance(discord_id, str) or not ID.fullmatch(discord_id):
             raise HTTPException(400, "Missing Discord account.")
+        generation = body.get("generation")
+        if not isinstance(generation, str) or len(generation) != 32 or not generation.isascii():
+            raise HTTPException(409, "Discord link changed. Refresh your account.")
         removed = await conn.fetchone(
-            "DELETE FROM discord_viewer_links WHERE user_id=? AND discord_id=? RETURNING user_id",
-            (user, discord_id),
+            "DELETE FROM discord_viewer_links WHERE user_id=? AND discord_id=? AND generation=? RETURNING user_id",
+            (user, discord_id, generation),
         )
         if not removed:
             raise HTTPException(409, "Discord link changed. Refresh your account.")
