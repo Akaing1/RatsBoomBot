@@ -10,9 +10,6 @@ from dataclasses import dataclass, field
 
 import aiohttp
 
-from bot.services.stream.discord_settings import hook_url, render
-from config.settings import settings
-
 LOGGER = logging.getLogger("RatBoomBot")
 # No environment override. Managed broadcaster consent is a separate release.
 DEFAULT_ROUTES = "[]"
@@ -76,6 +73,11 @@ class DiscordStreams:
         self.invalid_urls = set()
 
     async def managed(self, db, broadcaster, login, user):
+        from config.settings import settings
+        if not settings.DISCORD_WEBHOOK_KEY:
+            return []
+        from bot.services.stream.discord_settings import hook_url, render
+
         async with db.acquire() as connection:
             rows = await connection.fetchall(
                 "SELECT * FROM discord_destinations WHERE broadcaster_id=? AND revoking=0", (broadcaster,)
@@ -107,7 +109,7 @@ class DiscordStreams:
         if not ID.fullmatch(stream) or not re.fullmatch(r"[a-zA-Z0-9_]{1,25}", login):
             return
         routes = list(self.routes.get(broadcaster, ()))
-        if settings.DISCORD_WEBHOOK_KEY:
+        if db is not None:
             try:
                 routes.extend(await self.managed(db, broadcaster, login, user))
             except Exception:

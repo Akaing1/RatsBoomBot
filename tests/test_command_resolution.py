@@ -1,3 +1,4 @@
+from collections import defaultdict
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
@@ -11,9 +12,7 @@ from bot.command_resolution import one_edit, unique_command
 from bot.profiles import ChannelProfile, FeatureName, PointsConfig, activate_profile, clear_profiles
 from bot.services.channels.command_slowmode import CommandSlowmodeService
 from bot.services.channels.custom_commands import CustomCommandService
-from bot.shared.commands.raid_boss import RaidBossCommands
-from bot.shared.commands.socials import SocialCommands
-from bot.shared.commands.points import PointsCommands
+from bot.component_loader import load_global_components
 from rpg_minigame.service import RaidBossService
 from storage.migration_runner import run_migrations
 
@@ -52,13 +51,15 @@ async def chat(tmp_path):
         bot.services = NS(raid_bosses=raid, features=features, custom_commands=CustomCommandService(None),
                           stream_logs=NS(active_sessions={"1": NS(stream_id="live")}),
                           chat_identity=NS(send_message=send), command_slowmode=CommandSlowmodeService(None))
-        for component in (RaidBossCommands, SocialCommands, PointsCommands):
-            await bot.add_component(component(bot))
+        bot._listeners = defaultdict(set)
+        bot.services.broadcasters = NS(get_broadcasters=lambda: {})
+        bot.services.chatter_stats = NS(resolve_identity=AsyncMock(return_value=None))
+        await load_global_components(bot)
 
-        async def dispatch(text, mod=False, reply=None):
+        async def dispatch(text, mod=False, reply=None, source=None):
             send.reset_mock()
             bot.dispatch.reset_mock()
-            msg = Mock(spec=ChatMessage, text=text, reply=reply, source_broadcaster=None, id="m",
+            msg = Mock(spec=ChatMessage, text=text, reply=reply, source_broadcaster=source, id="m",
                        broadcaster=NS(id="1", name="garden"), chatter=NS(id="2", name="alice", moderator=mod))
             await bot.event_message(msg)
             assert msg.text == text
@@ -128,10 +129,10 @@ async def test_scoped_alias_and_non_command_text(chat, monkeypatch):
     bot, dispatch = chat
     link = AsyncMock()
     monkeypatch.setattr("bot.shared.commands.socials.send_extra_social_response", link)
-    for text in ("!socials twitter", "!socails twiter"):
+    for text in ("!socials twitter", "!socails twiter", "!SOCIALS TWITTER"):
         await dispatch(text)
         assert link.await_args.args[-1] == "x"
-    assert link.await_count == 2
+    assert link.await_count == 3
     assert await dispatch("ordinary !raid but berserk") is None
     assert await dispatch("!raidf sell sword") is None
     assert await dispatch("!raidf spawn main magic", mod=True) is None
@@ -205,3 +206,52 @@ async def test_reply_arguments_and_overlay_preserve_original_message(chat):
     assert [row["message"] for row in live.history("1", "chat")] == ordinary
     assert "acquired" in await dispatch(commands[1], reply=reply)
     assert (await bot.services.raid_bosses.get_inventory("1", "2"))[-1]["berserk"] == 1
+
+
+async def test_registered_commands_case_and_single_debit(chat):
+    bot, dispatch = chat
+    stats = await dispatch("!stats")
+    assert "/chatters/alice/channels/garden" in stats
+    assert await dispatch("!sttas") == stats
+    assert await dispatch("!STTAS") == stats
+    guide = await dispatch("!raid help")
+    assert "Boss Hunt guide" in guide
+    for text in ("!riad hepl", "!RAID HELP", "!RIAD HELP", "!RIAD HEPL"):
+        assert await dispatch(text) == guide
+
+    raid = bot.services.raid_bosses
+    for count, text in enumerate(("!raid buy berserk", "!raidf buyt berserk", "!RAIDF BUY berserk"), 1):
+        assert "acquired" in await dispatch(text)
+        assert (await raid.get_inventory("1", "2"))[-1]["berserk"] == count
+        async with raid.db.acquire() as conn:
+            assert (await conn.fetchone("SELECT points FROM viewers WHERE user_id='2'"))["points"] == 20000 - count * 3000
+
+
+async def test_registered_exact_only_and_disabled_routes(chat):
+    bot, dispatch = chat
+    for text in ("!mee", "!petss", "!gambel", "!pionts", "!seet", "!ra", "!rai", "!rad", "!luck", "!unknown",
+                 "!riad craft sword", "!riad sell sword", "!riad equip sword", "!riad repair sword"):
+        assert await dispatch(text, mod=True) is None
+        assert bot.dispatch.call_args.kwargs["payload"].context.command is None
+    for token in ("CRAFT", "SELL", "EQUIP", "REPAIR", "END", "crfat", "slell", "eqiup", "reapir"):
+        assert "Invalid raid" in await dispatch(f"!raid {token}", mod=True)
+    bot.services.features.is_global_command_enabled.return_value = False
+    assert await dispatch("!sttas") is None
+    assert bot.dispatch.call_args.kwargs["payload"].context.command is None
+
+
+async def test_overlay_and_dispatch_prefix_and_shared_sources(chat, monkeypatch):
+    from bot.services.channels.live_chat import LiveChatService
+
+    bot, dispatch = chat
+    live = LiveChatService(None, bot=bot)
+    bot._get_prefix = "!!"
+    monkeypatch.setattr("bot.services.channels.live_chat.settings.PREFIX", "!!")
+    for text, source in (("!!sttas", NS(id="1")), ("!!stats", NS(id="8")),
+                         (" !!sttas", None), ("!! sttas", None), ("!sttas", None), ("!!unknown", None)):
+        assert await dispatch(text, source=source) is None
+        row = live.publish_twitch(NS(text=text, broadcaster=NS(id="1"), source_broadcaster=source,
+                                     chatter=NS(id="2", name="alice")))
+        assert row.kind == "chat"
+    assert "Your stats" in await dispatch("!!sttas")
+    assert live._classify("1", "!!sttas", twitch=True) == "command"

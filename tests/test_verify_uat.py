@@ -10,6 +10,24 @@ spec.loader.exec_module(gate)
 START = '{"MESSAGE":"Application startup complete","PRIORITY":"6"}'
 
 
+def test_discord_smoke_without_credentials():
+    import subprocess
+    import sys
+
+    subprocess.run([sys.executable, "-I", "-B", "-c", """
+import importlib.util
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path.cwd()))
+spec = importlib.util.spec_from_file_location("gate", "deploy/linux/verify_uat.py")
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+gate.ROOT = Path.cwd()
+gate.discord_smoke()
+assert "config.settings" not in sys.modules
+"""], env={}, check=True, timeout=15)
+
+
 @pytest.fixture
 def startup(monkeypatch):
     monkeypatch.setattr(gate, "ROOT", Path.cwd())
