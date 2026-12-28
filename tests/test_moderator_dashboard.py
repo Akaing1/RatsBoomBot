@@ -549,3 +549,44 @@ async def test_moderator_pin_cannot_restore_deleted_text(env, monkeypatch, actio
     assert response.status_code == 409
     assert 'deleted text' not in response.text
     assert live.get_pinned_message('1') is None
+
+
+@pytest.mark.asyncio
+async def test_streamer_navigation_requires_finished_active_owner(env, monkeypatch):
+    client, session, db, bot = env
+    monkeypatch.setattr(viewer, 'get_bot', lambda: bot)
+    monkeypatch.setattr(viewer, 'get_db', lambda: db)
+    bot.services.chatter_stats = SimpleNamespace(get_global_profile=AsyncMock(return_value=None))
+    session.pop('channel_user_id')
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    page = await client.get('/me')
+    assert '/me/mod/1' in page.text and 'Streamer Dashboard' not in page.text
+    active = {'2': SimpleNamespace(id='2')}
+    bot.services.broadcasters.get_broadcasters = lambda: active
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("INSERT INTO streamer_setup (broadcaster_id) VALUES ('2')")
+        await conn.execute("INSERT INTO tokens (user_id, token, refresh) VALUES ('2', 'fake', 'fake')")
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("UPDATE streamer_setup SET status='finished' WHERE broadcaster_id='2'")
+    page = await client.get('/me')
+    assert 'Streamer Dashboard' in page.text and '/connect"' in page.text
+    assert 'channel_user_id' not in session
+    session['channel_user_id'] = '99'
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    session['channel_user_id'] = '2'
+    page = await client.get('/me')
+    assert 'Streamer Dashboard' in page.text and '/channel"' in page.text
+    active.clear()
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    active['2'] = SimpleNamespace(id='2')
+    async with db.acquire() as conn:
+        await conn.execute("DELETE FROM tokens WHERE user_id='2'")
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("INSERT INTO tokens (user_id, token, refresh) VALUES ('2', 'fake', 'fake')")
+    await revoke_viewer_session(db, session['viewer_server_token'])
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    session.clear()
+    assert (await client.get('/me')).headers['location'] == '/me/connect'

@@ -15,7 +15,7 @@ from web.shared.markdown import render_markdown
 from web.state import get_bot, get_db
 from web.viewer.auth import VIEWER_SERVER_TOKEN_KEY, viewer_user_id
 from web.viewer.moderation import mod_bar_channels
-from web.viewer.routers import GAMBLE_RESULT_KEY, SHOP_RESULTS, SHOP_WEAPONS
+from web.viewer.routers import GAMBLE_RESULT_KEY, SHOP_RESULTS, SHOP_WEAPONS, streamer_dashboard_url
 
 router = APIRouter()
 
@@ -167,6 +167,7 @@ async def public_chatter_profile(request: Request, chatter_name: str):
             "public_base_url": settings.PUBLIC_BASE_URL.rstrip("/"),
             "viewer_user_id": signed_in_user_id,
             "account_mode": is_owner,
+            "streamer_dashboard_url": await streamer_dashboard_url(request, runtime_bot.services, signed_in_user_id) if is_owner else None,
             "mod_channels": await mod_bar_channels(request) if is_owner else [],
             "csrf_token": get_csrf_token(request) if is_owner else None,
         },
