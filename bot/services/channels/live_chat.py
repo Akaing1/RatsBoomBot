@@ -335,6 +335,12 @@ class LiveChatService:
         message_id = str(getattr(payload, "id", None) or secrets.token_urlsafe(12))
         color = getattr(payload, "color", None)
         reward_id = getattr(payload, "channel_points_id", None)
+        kind = "chat"
+        if not notice:
+            if self._consume_command_response(broadcaster_id, message_id):
+                kind = "command"
+            elif source is None:  # TwitchIO ignores sourced messages, including same-channel echoes.
+                kind = self._classify(broadcaster_id, twitch_command_text(payload), twitch=True)
         message = UnifiedChatMessage(
             id=f"twitch:{message_id}",
             is_shared=shared,
@@ -343,8 +349,7 @@ class LiveChatService:
             source_channel_name=str(getattr(source or payload.broadcaster, "display_name", "") or getattr(source or payload.broadcaster, "name", "") or source_id),
             source_message_id=str(getattr(payload, "source_id", "") or message_id),
             platform="twitch",
-            kind="chat" if notice else "command" if self._consume_command_response(broadcaster_id, message_id) else self._classify(
-                broadcaster_id, twitch_command_text(payload), twitch=not shared),
+            kind=kind,
             username=username,
             display_name=display_name,
             message=message_text,
@@ -2445,7 +2450,8 @@ class LiveChatService:
         if not stripped.startswith(prefix):
             return "chat"
 
-        command_parts = stripped[len(prefix):].split(maxsplit=1)
+        body = stripped[len(prefix):]
+        command_parts = body.split(maxsplit=1)
         if not command_parts:
             return "chat"
         invoked_with = command_parts[0].casefold()
@@ -2458,7 +2464,9 @@ class LiveChatService:
         if profile is not None and invoked_with == profile.points.command_alias.casefold():
             return "command"
 
-        if twitch and is_channel_command(self.bot, str(broadcaster_id), invoked_with,
+        # Preserve the overlay's whitespace tolerance for known commands, but
+        # only infer extra Twitch commands where TwitchIO would parse a token.
+        if twitch and stripped == message and not body[:1].isspace() and is_channel_command(self.bot, str(broadcaster_id), invoked_with,
                                          command_parts[1] if len(command_parts) > 1 else ""):
             return "command"
 
