@@ -52,6 +52,19 @@ def get(path):
         conn.close()
 
 
+def signed_out_viewer_smoke():
+    """Check the local entry point without following sign-in or using an account."""
+    conn = http.client.HTTPConnection("127.0.0.1", 4346, timeout=5)
+    try:
+        conn.request("GET", "/me")
+        response = conn.getresponse()
+        require(response.status == 303 and response.getheader("Location") == "/me/connect"
+                and "no-store" in response.getheader("Cache-Control", "").lower().split(", "),
+                "viewer sign-in gate mismatch")
+    finally:
+        conn.close()
+
+
 def analytics_smoke():
     """No cookies, authorization headers, redirects or response data."""
     for path, expected in (("/me/analytics", 401), ("/channel/analytics", 401),
@@ -149,6 +162,7 @@ def verify(sha, version, since):
     require(health.get("environment") == "uat" and health.get("status") == "healthy"
             and health.get("version") == version, "health mismatch")
     require(b'action="/admin/login"' in get("/admin/login"), "login form missing")
+    signed_out_viewer_smoke()
     analytics_smoke()
     migrations = database_ready()
     websub_smoke()
@@ -168,7 +182,8 @@ def verify(sha, version, since):
         ready += int("Application startup complete" in message)
     require(state(sha, version, since) == (token, pid), "service changed during check")
     print(json.dumps(dict(sha=sha, invocation=token, pid=pid, since_epoch=since, until_epoch=until,
-                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, openid_disabled=True, analytics_private=True, discord_stream_routes=0, migrations=migrations)))
+                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, openid_disabled=True, analytics_private=True, viewer_signed_out=True,
+                          discord_stream_routes=0, migrations=migrations)))
     require(ready == 1 and errors == 0, "startup marker or error count failed")
 
 

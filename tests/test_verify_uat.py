@@ -32,6 +32,7 @@ assert "config.settings" not in sys.modules
 def startup(monkeypatch):
     monkeypatch.setattr(gate, "ROOT", Path.cwd())
     monkeypatch.setattr(gate, "analytics_smoke", lambda: None)
+    monkeypatch.setattr(gate, "signed_out_viewer_smoke", lambda: None)
     monkeypatch.setattr(gate, "database_ready", lambda: 101)
     monkeypatch.setattr(gate.time, "sleep", lambda _: None)
     monkeypatch.setattr(gate.time, "time", lambda: 130)
@@ -147,3 +148,26 @@ def test_private_analytics_status(monkeypatch, bad):
     else:
         gate.analytics_smoke()
         assert conn.close.call_count == 3
+
+
+@pytest.mark.parametrize("status,location,cache", [
+    (303, "/me/connect", "no-store"),
+    (200, "/me/connect", "no-store"),
+    (303, "/", "no-store"),
+    (303, "/me/connect", "public"),
+])
+def test_signed_out_viewer_gate(monkeypatch, status, location, cache):
+    from unittest.mock import Mock
+
+    conn = Mock()
+    response = conn.getresponse.return_value
+    response.status = status
+    response.getheader.side_effect = {"Location": location, "Cache-Control": cache}.get
+    monkeypatch.setattr(gate.http.client, "HTTPConnection", lambda *a, **kw: conn)
+    if (status, location, cache) == (303, "/me/connect", "no-store"):
+        gate.signed_out_viewer_smoke()
+    else:
+        with pytest.raises(ValueError, match="viewer sign-in"):
+            gate.signed_out_viewer_smoke()
+    conn.request.assert_called_once_with("GET", "/me")
+    conn.close.assert_called_once()
