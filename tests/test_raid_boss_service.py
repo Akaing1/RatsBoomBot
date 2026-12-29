@@ -2234,3 +2234,94 @@ async def test_flag_purchase_waits_for_last_attack(tmp_path, monkeypatch):
         result, status = await asyncio.wait_for(asyncio.gather(final, purchase), 10)
         assert not result.error and not result.flag_bearer_activated
         assert status == "flag_attacks_exhausted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True], ids=["sqlite-failure", "cancel"])
+async def test_winning_hit_and_drops_rollback_and_retry_once(tmp_path, monkeypatch, cancel):
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        await run_migrations(database)
+        service = RaidBossService(bot=None, db=database)
+        await service.setup()
+        config = build_config(tutorial_enabled=True, tutorial_hp=10000, base_damage_min=5000, base_damage_max=5000)
+        event = await service.spawn("channel", "melee", config, "tutorial")
+        await service.attack("channel", "stream", "a", "alice", config)
+
+        if cancel:
+            add_weapon = service._add_weapon_copy
+
+            async def interrupt(connection, channel, user, *args):
+                if user == "b":
+                    raise asyncio.CancelledError
+                await add_weapon(connection, channel, user, *args)
+
+            monkeypatch.setattr(service, "_add_weapon_copy", interrupt)
+        else:
+            async with database.acquire() as conn:
+                await conn.execute("""
+                    CREATE TRIGGER fail_second_drop BEFORE INSERT ON raid_boss_inventory
+                    WHEN NEW.user_id='b' BEGIN SELECT RAISE(ABORT, 'second drop'); END
+                """)
+
+        with pytest.raises(asyncio.CancelledError if cancel else sqlite3.IntegrityError):
+            await service.attack("channel", "stream", "b", "bob", config)
+
+        assert not await service.has_completed_tutorial("channel")
+        async with database.acquire() as conn:
+            row = await conn.fetchone("SELECT status, current_hp, rewards_paid FROM raid_boss_events WHERE id=?", (event.id,))
+            assert tuple(row) == ("active", 5000, 0)
+            assert [r["user_id"] for r in await conn.fetchall("SELECT user_id FROM raid_boss_attacks")] == ["a"]
+            for table in ("raid_boss_inventory", "raid_boss_reward_items", "raid_boss_reward_summaries"):
+                assert not await conn.fetchall(f"SELECT 1 FROM {table}")
+            assert not await conn.fetchall("SELECT 1 FROM viewers WHERE points > 0")
+            await conn.execute("DROP TRIGGER IF EXISTS fail_second_drop")
+
+        # Fresh services share SQLite but not an in-process attack lock.
+        results = await asyncio.wait_for(asyncio.gather(*(
+            RaidBossService(bot=None, db=database).attack("channel", "stream", user, user, config)
+            for user in ("b", "c")
+        )), timeout=10)
+        winner, = [result for result in results if result.defeated]
+        assert len(winner.drops) == 2
+        assert await service.has_completed_tutorial("channel")
+        assert await service.resolve("channel", defeated=True) == 0
+        async with database.acquire() as conn:
+            assert len(await conn.fetchall("SELECT * FROM raid_boss_attacks")) == 2
+            assert len(await conn.fetchall("SELECT * FROM raid_boss_reward_items")) == 2
+            assert (await conn.fetchone("SELECT SUM(quantity) FROM raid_boss_inventory"))[0] == 2
+            total = await conn.fetchone("SELECT SUM(points) FROM viewers")
+            bonus = await conn.fetchone("SELECT final_hit_reward FROM raid_boss_events")
+            achievements = await conn.fetchone("SELECT SUM(points) FROM channel_achievement_rewards")
+            assert total[0] == winner.reward + bonus[0] + achievements[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settle", [True, False], ids=["resolution", "second-hit"])
+async def test_intervening_attack_uses_committed_hp(tmp_path, monkeypatch, settle):
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        await run_migrations(database)
+        first = RaidBossService(bot=None, db=database)
+        delayed = RaidBossService(bot=None, db=database)
+        config = build_config(base_damage_min=600, base_damage_max=600)
+        await first.spawn("channel", "melee", config)
+        original = delayed.get_active_event
+
+        async def read_before_hit(channel):
+            snapshot = await original(channel)
+            hit = await first.attack(channel, "stream", "a", "alice", config)
+            assert hit.damage == 600
+            return snapshot
+
+        monkeypatch.setattr(delayed, "get_active_event", read_before_hit)
+        if settle:
+            assert await delayed.resolve("channel", defeated=False) == 900
+        else:
+            stale = await delayed.attack("channel", "stream", "b", "bob", config)
+            assert stale.error and stale.damage == 0 and stale.current_hp == 400
+            async with database.acquire() as conn:
+                assert [tuple(r) for r in await conn.fetchall("SELECT user_id,damage FROM raid_boss_attacks")] == [("a", 600)]
+            monkeypatch.setattr(delayed, "get_active_event", original)
+            retry = await delayed.attack("channel", "stream", "b", "bob", config)
+            assert retry.defeated and retry.damage == 400
+            async with database.acquire() as conn:
+                assert (await conn.fetchone("SELECT SUM(damage) FROM raid_boss_attacks"))[0] == 1000
