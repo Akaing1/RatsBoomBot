@@ -128,6 +128,10 @@ The repository includes a disabled `template_profile`. Dashboard overrides are s
 
 Each channel can name its currency and choose its command. The shared system supports passive chat rewards, balance checks, leaderboards, moderator grants, broadcaster resets, gambling, and viewer duels.
 
+Passive loyalty worker transitions are serialized across stream start, offline,
+and shutdown transitions, so a stale worker cannot continue paying after a
+newer lifecycle event. Existing payout and permission rules are unchanged.
+
 Points can remain disabled without disabling unrelated redeem tracking. Meinya silently awards 500 petals for a new subscription and 200 petals for a cheer of at least 100 Bits. These rewards use existing subscription and chat-message events and do not require additional OAuth scopes.
 
 ### Chatter Profiles
