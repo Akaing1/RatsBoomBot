@@ -306,6 +306,8 @@ Correction covers raid, socials, help, stats, choice, 8ball, dailies, lucky, sma
 
 In **For You → Custom Commands**, choose **Add command**, name it, and build a response on the block canvas. Commands start disabled with a zero-second cooldown. Use **Run test** to preview a flow before enabling it. Blocks can send messages, branch on arguments or roles, pick a random reply, roll a named random number, and update a channel counter. For example, increment `deaths` and send `Deaths: {counter.deaths}`. Open **Counters** in the editor to see which commands use each saved value, edit it, or reset it between streams. See the [editor guide](docs/custom_commands.md).
 
+Custom-command replay protection is process-local: a Twitch message ID is remembered for up to ten minutes (with a bounded 10,000-entry cache) and is shared by the chat and command routes in that process. It is not a distributed deduplication guarantee across workers or a restart; persistent command state and normal cooldown/permission checks remain authoritative.
+
 ### Patch Notes
 
 `/patch-notes` shows the latest published release and a card archive. Articles provide version/date details and section navigation. Patch notes are linked from the homepage and shared account/community headers.
