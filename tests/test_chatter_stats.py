@@ -355,3 +355,31 @@ async def test_targeted_profile_commands_respect_feature_toggle(command) -> None
 
     resolver.assert_not_awaited()
     ctx.reply.assert_not_awaited()
+
+
+def test_recent_raids_limit_applies_to_distinct_participating_finished_events():
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE raid_boss_events(id INTEGER PRIMARY KEY, broadcaster_id, boss_name, boss_tier, status, spawned_at);
+            CREATE TABLE raid_boss_contributions(event_id, user_id, damage);
+            CREATE TABLE raid_boss_reward_summaries(event_id, user_id, contribution_points, final_hit_points, bonus_points);
+            INSERT INTO raid_boss_reward_summaries VALUES(7,'alice',10,20,30);
+        """)
+        for event in range(1, 11):
+            channel = "b" if event == 8 else "a"
+            status = "active" if event == 9 else "failed" if event == 7 else "defeated"
+            db.execute("INSERT INTO raid_boss_events VALUES (?,?,'Boss','main',?,'now')", (event, channel, status))
+            db.execute("INSERT INTO raid_boss_contributions VALUES (?, 'bob', 5)", (event,))
+            if event != 10:
+                db.executemany("INSERT INTO raid_boss_contributions VALUES (?, 'alice', ?)", [(event, 2), (event, 3)])
+        recent = ChatterStatsService._recent_raids_query
+        all_rows = db.execute(recent(), ("alice", "alice", "alice")).fetchall()
+        rows = db.execute(recent(channel=True), ("alice", "a", "alice", "alice")).fetchall()
+        assert [row["id"] for row in all_rows] == [8, 7, 6, 5, 4]
+        assert [row["id"] for row in rows] == [7, 6, 5, 4, 3]
+        assert rows[0]["reward_points"] == 60
+        assert all(row["placement"] == 1 and row["participant_count"] == 2 and row["damage"] == 5 for row in rows)

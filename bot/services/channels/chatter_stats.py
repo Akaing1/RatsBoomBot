@@ -188,7 +188,7 @@ class ChatterStatsService:
                 """,
                 (user_id,)
             )
-            recent_raids = await connection.fetchall(self._recent_raids_query(), (user_id, user_id))
+            recent_raids = await connection.fetchall(self._recent_raids_query(), (user_id, user_id, user_id))
             channels = await connection.fetchall(
                 """
                 SELECT observations.broadcaster_id,
@@ -405,7 +405,7 @@ class ChatterStatsService:
                 """,
                 (broadcaster_id, user_id)
             )
-            recent_raids = await connection.fetchall(self._recent_raids_query(channel=True), (user_id, user_id, broadcaster_id))
+            recent_raids = await connection.fetchall(self._recent_raids_query(channel=True), (user_id, broadcaster_id, user_id, user_id))
 
         profile = get_active_profile(broadcaster_id)
         claim_counts = {str(row["redeem_type"]): int(row["claim_count"]) for row in claims}
@@ -469,11 +469,21 @@ class ChatterStatsService:
 
     @staticmethod
     def _recent_raids_query(channel: bool = False) -> str:
+        # Limit events first. Ranking still needs every contributor in each selected event.
         channel_filter = "AND events.broadcaster_id = ?" if channel else ""
         return f"""
-        WITH contributions AS (
+        WITH recent AS (
+            SELECT DISTINCT events.id
+            FROM raid_boss_contributions AS participation
+            JOIN raid_boss_events AS events ON events.id = participation.event_id
+            WHERE participation.user_id = ? {channel_filter}
+              AND events.status IN ('defeated', 'failed')
+            ORDER BY events.id DESC LIMIT 5
+        ),
+        contributions AS (
             SELECT event_id, user_id, SUM(damage) AS damage
             FROM raid_boss_contributions
+            WHERE event_id IN (SELECT id FROM recent)
             GROUP BY event_id, user_id
         ),
         ranked AS (
@@ -489,8 +499,7 @@ class ChatterStatsService:
         FROM raid_boss_events AS events
         JOIN ranked AS mine ON mine.event_id = events.id
         LEFT JOIN raid_boss_reward_summaries AS summaries ON summaries.event_id = events.id AND summaries.user_id = ?
-        WHERE mine.user_id = ? {channel_filter}
-          AND events.status IN ('defeated', 'failed')
+        WHERE mine.user_id = ?
         ORDER BY events.id DESC
         LIMIT 5
         """
