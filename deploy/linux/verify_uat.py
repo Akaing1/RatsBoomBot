@@ -100,13 +100,11 @@ def websub_smoke():
 
 
 def discord_smoke():
-    """Check the deployed default without loading credentials or using a network."""
-    import asyncio
-    from runpy import run_path
-    transport = run_path(str(ROOT / "bot/services/stream/discord.py"))
-    sender = transport["DiscordStreams"]()
-    require(sender.routes == {}, "unexpected Discord stream routes")
-    asyncio.run(sender.online(None, "31", "41", "smoke"))
+    """Reject leftover integration entry points on the deployed checkout."""
+    for path in ("bot/services/stream/discord.py", "bot/services/stream/discord_settings.py",
+                 "web/channel/routers/discord.py", "web/discord_interactions.py",
+                 "web/viewer/discord.py", "web/youtube_uploads.py"):
+        require(not (ROOT / path).exists(), "unexpected Discord integration")
 
 
 def verify(sha, version, since):

@@ -3,8 +3,6 @@ import logging
 from twitchio.ext import commands
 
 from bot.profiles import FeatureName, get_active_profile
-from bot.services.stream.discord import DiscordStreams
-from config.settings import settings
 from rpg_minigame import raid_conclusion_message
 
 LOGGER = logging.getLogger("RatBoomBot")
@@ -14,21 +12,6 @@ class StreamEvents(commands.Component):
 
     def __init__(self, bot):
         self.bot = bot
-        self.discord = DiscordStreams()
-
-    @commands.Component.listener("stream_online")
-    async def notify_discord(self, payload) -> None:
-        # Separate TwitchIO listener so webhook latency cannot delay stream setup.
-        services = self.bot.services
-        if not self.discord.routes and not settings.DISCORD_WEBHOOK_KEY:
-            return
-        if services is None or getattr(payload, "type", None) != "live":
-            return
-        broadcaster = getattr(payload, "broadcaster", None)
-        await self.discord.online(
-            services.db, str(getattr(broadcaster, "id", "")), str(getattr(payload, "id", "")),
-            str(getattr(broadcaster, "name", "") or ""), broadcaster,
-        )
 
     @commands.Component.listener()
     async def event_stream_online(self, payload) -> None:

@@ -113,3 +113,13 @@ def test_database_readiness(tmp_path, monkeypatch, case):
         with pytest.raises((ValueError, sqlite3.OperationalError)):
             gate.database_ready()
     assert path.read_bytes() == before
+
+
+def test_reject_leftover_discord_router(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    gate.discord_smoke()
+    router = tmp_path / "web/viewer/discord.py"
+    router.parent.mkdir(parents=True)
+    router.touch()
+    with pytest.raises(ValueError, match="unexpected Discord"):
+        gate.discord_smoke()

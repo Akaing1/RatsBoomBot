@@ -12,7 +12,6 @@ SECTIONS = (
     ("events", "Stream Events", "Community messages, Twitch raids, and redeems.", "M4 10v5h4l10 5V4L8 10H4ZM8 15l2 6M21 9v6"),
     ("shoutouts", "Shoutouts", "Shoutout messages, incoming raid shoutouts, and automatic whitelist triggers.", "M3 11v4h4l11 5V4L7 11H3ZM7 15l2 6M21 9v6"),
     ("timers", "Timers", "Automated chat messages and their availability.", "M9 2h6M12 5v2M19 5l-2 2M20 14a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM12 10v5l3 2"),
-    ("discord", "Discord", "Choose where to post announcements and customize each message.", "M6 9a6 6 0 0 1 12 0c0 5 2 6 2 8H4c0-2 2-3 2-8ZM10 20a2 2 0 0 0 4 0"),
     ("connections", "Connections", "Social links and bot identity.", "M9 15l6-6M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 10a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-1 1"),
 )
 
@@ -56,7 +55,7 @@ TOGGLE_DESCRIPTIONS = {
 }
 
 
-def build_settings_sections(groups, channel_features, profile_features, global_groups, global_commands, profile=None, *, include_discord=False):
+def build_settings_sections(groups, channel_features, profile_features, global_groups, global_commands, profile=None):
     sections = {key: dict(key=key, label=label, description=description, icon=icon, groups={}, toggles=[]) for key, label, description, icon in SECTIONS}
     sections['games'] = dict(key='games', label='Games', description='Settings for your enabled game integrations.', icon=sections['pets']['icon'], groups={}, toggles=[])
     definitions = [command for command in get_registered_definitions(profile or ChannelProfile(channel_name="settings")) if command.visibility is CommandVisibility.PUBLIC]
@@ -148,5 +147,5 @@ def build_settings_sections(groups, channel_features, profile_features, global_g
             key=lambda item: (section['key'] == 'general' and item[0] != 'Enable bot', item[0]),
             reverse=section['key'] == 'pets',
         )
-    order = ('general', 'chat', 'events', 'shoutouts', 'timers', 'connections', 'discord', 'loyalty', 'queue', 'pets', 'games')
-    return [sections[key] for key in order if (key != 'games' or enabled_games) and (key != 'discord' or include_discord)]
+    order = ('general', 'chat', 'events', 'shoutouts', 'timers', 'connections', 'loyalty', 'queue', 'pets', 'games')
+    return [sections[key] for key in order if key != 'games' or enabled_games]

@@ -46,7 +46,6 @@
             {% if not moderator_mode %}<section class="settings-group"><header class="settings-group-heading"><h4>YouTube chat connection</h4></header><div class="panel" id="youtube-integration">{% with settings_notebook=true %}{% include "shared/youtube_settings.html" %}{% endwith %}</div></section>{% endif %}
             <section class="settings-group"><header class="settings-group-heading"><h4>Protected users</h4></header><div class="panel">{% with protected_search_url=channel_root ~ '/protected-users/search', protected_add_url=channel_root ~ '/protected-users/add', protected_remove_url=channel_root ~ '/protected-users/remove' %}{% include 'shared/protected_settings.html' %}{% endwith %}</div></section>
             {% endif %}
-            {% if section.key == 'discord' and not moderator_mode %}{% include "channel/settings_discord.html" %}{% endif %}
             {% if section.key == 'connections' %}{% include "channel/settings_identity.html" %}{% endif %}
             {% if section.key == 'general' and not moderator_mode %}{% include "shared/widget_settings.html" %}{% endif %}
             {% if section.key == 'queue' %}
@@ -100,6 +99,5 @@
 <script src="/static/js/settings-finder.js?v={{ deployment_stamp() }}-single-outgoing-menu" defer></script>
 <script src="/static/js/settings-menu-highlight.js?v={{ deployment_stamp() }}-single-outgoing-menu" defer></script>
 <script src="/static/js/automatic-shoutout-settings.js?v={{ deployment_stamp() }}-shared-whitelist-state" defer></script>
-{% if not moderator_mode %}<script src="/static/js/discord-settings.js?v={{ deployment_stamp() }}" defer></script>{% endif %}
 <script src="/static/js/ad-announcement-settings.js?v={{ deployment_stamp() }}" defer></script>
 {% endblock %}
