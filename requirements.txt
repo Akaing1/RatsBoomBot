@@ -22,3 +22,4 @@ httpx2~=2.18.2
 
 pytest
 pytest-asyncio
+PyJWT[crypto]>=2.12,<3

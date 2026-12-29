@@ -151,7 +151,11 @@
             </div>
             <div class="channel-auth-banner" data-channel-auth-banner data-auth-platform="YouTube" data-auth-endpoint="/channel/api/youtube/authorization" role="status" hidden>
                 <p data-channel-auth-message></p>
-                <a class="button primary" href="/channel/youtube/connect" data-channel-auth-connect hidden>Reauthorize YouTube</a>
+                {% if youtube_openid_enabled %}
+                    <a class="button primary" href="/channel/settings?section=general&amp;social_tab=youtube#youtube-integration" data-channel-auth-connect hidden>Review YouTube connection</a>
+                {% else %}
+                    <a class="button primary" href="/channel/youtube/connect" data-channel-auth-connect hidden>Reauthorize YouTube</a>
+                {% endif %}
                 <button class="button secondary" type="button" data-channel-auth-retry hidden>Retry permission check</button>
             </div>
             {% endif %}

@@ -133,3 +133,85 @@ def test_youtube_banner_is_above_content_and_owner_only():
     assert 'data-auth-platform="YouTube"' in streamer.split('{% endif %}', 1)[0]
     assert owner_section.index('data-auth-platform="YouTube"') < owner_section.index('{% block content %}')
     assert 'href="/channel/youtube/connect"' in owner_section
+    assert 'href="/channel/settings?section=general&amp;social_tab=youtube#youtube-integration"' in owner_section
+
+
+@pytest.mark.asyncio
+async def test_settings_guards_same_channel_relink_and_inflight_callback(service, tmp_path, monkeypatch):
+    from web.admin.auth import CSRF_SESSION_KEY
+    from web.channel.auth import CHANNEL_USER_ID_KEY, YOUTUBE_OAUTH_STATE_KEY
+
+    monkeypatch.setattr(youtube.settings, "YOUTUBE_OPENID_ENABLED", True)
+    monkeypatch.setattr(youtube, 'get_bot', lambda: SimpleNamespace(services=SimpleNamespace(live_chat=service)))
+    req = SimpleNamespace(session={CHANNEL_USER_ID_KEY: 'owner', CSRF_SESSION_KEY: 'csrf'})
+    channel = YouTubeChannel('youtube-id', 'Channel')
+    token = YouTubeTokenResponse('replacement', 'new-refresh', (datetime.now(UTC) + timedelta(hours=1)).isoformat(), 'subject', 'client')
+    async with asqlite.create_pool(str(tmp_path / 'guards.db')) as db:
+        await run_migrations(db)
+        service.db = db
+        old = service.get_youtube_state('owner').generation
+        await youtube.connect_youtube(req, old)
+        state = req.session[YOUTUBE_OAUTH_STATE_KEY]
+
+        async def exchange(code, state):
+            await service.connect_youtube('owner', channel, token)
+            return YouTubeTokenResponse('stale', 'old-refresh', token.expires_at)
+
+        monkeypatch.setattr(youtube, 'exchange_youtube_code', exchange)
+        monkeypatch.setattr(youtube, 'fetch_youtube_channel', AsyncMock(return_value=channel))
+        result = await youtube.youtube_callback(req, code='mock', state=state)
+        assert 'youtube_result=error' in result.headers['location']
+        assert 'youtube_result=error' in (await youtube.connect_youtube(req, old)).headers['location']
+        current = service.youtube_generation('owner')
+        assert current != old
+        for stale in (old, '', service.youtube_generation('other'), LiveChatService(None).youtube_generation('owner')):
+            result = await youtube.disconnect_youtube(req, 'csrf', stale)
+            assert 'youtube_result=error' in result.headers['location']
+            assert service.connections['owner'].access_token == 'replacement'
+        await youtube.connect_youtube(req, current)
+        pending = SimpleNamespace(session=req.session.copy())
+        result = await youtube.disconnect_youtube(req, 'csrf', current)
+        assert 'Google+access+remains' in result.headers['location']
+        assert 'owner' not in service.connections
+        exchange_mock = AsyncMock()
+        monkeypatch.setattr(youtube, 'exchange_youtube_code', exchange_mock)
+        result = await youtube.youtube_callback(pending, code='mock', state=pending.session[YOUTUBE_OAUTH_STATE_KEY])
+        assert 'youtube_result=error' in result.headers['location']
+        exchange_mock.assert_not_awaited()
+        assert 'youtube_result=error' in (await youtube.disconnect_youtube(req, 'csrf', current)).headers['location']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('older_first', [True, False])
+async def test_old_tab_cannot_cancel_current_flow(service, monkeypatch, older_first):
+    from web.channel.auth import CHANNEL_USER_ID_KEY, YOUTUBE_OAUTH_STATE_KEY
+
+    monkeypatch.setattr(youtube.settings, "YOUTUBE_OPENID_ENABLED", True)
+    monkeypatch.setattr(youtube, 'get_bot', lambda: SimpleNamespace(services=SimpleNamespace(live_chat=service)))
+    req = SimpleNamespace(session={CHANNEL_USER_ID_KEY: 'owner'})
+    generation = service.youtube_generation('owner')
+    assert 'youtube_result=error' in (await youtube.connect_youtube(req)).headers['location']
+    await youtube.connect_youtube(req, generation)
+    older = req.session[YOUTUBE_OAUTH_STATE_KEY]
+    await youtube.connect_youtube(req, generation)
+    newer = req.session[YOUTUBE_OAUTH_STATE_KEY]
+    for state in ([older, newer] if older_first else [newer, older]):
+        result = await youtube.youtube_callback(req, state=state, error='access_denied')
+        assert ('cancelled' in result.headers['location']) == (state == newer)
+    assert YOUTUBE_OAUTH_STATE_KEY not in req.session
+    assert generation == service.youtube_generation('owner')
+
+
+def test_settings_render_local_disconnect_and_google_warning(service, monkeypatch):
+    monkeypatch.setattr(youtube.settings, "YOUTUBE_OPENID_ENABLED", True)
+    from jinja2 import Environment, FileSystemLoader
+
+    template = Environment(loader=FileSystemLoader('web/templates'), autoescape=True).get_template(
+        'shared/youtube_settings.html')
+    state = service.get_youtube_state('owner')
+    html = template.render(youtube_chat=state, csrf_token='csrf', settings_notebook=True)
+    assert f'/channel/youtube/connect?generation={state.generation}' in html
+    assert f'name="generation" value="{state.generation}"' in html
+    assert 'Google access remains' in html
+    assert 'other channels using the same Google account' in html
+    assert 'https://myaccount.google.com/connections' in html
