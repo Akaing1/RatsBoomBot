@@ -446,6 +446,8 @@ The UAT instance runs independently beside production and can deploy validated c
 
 UAT uses `https://uat.ratsboombot.com`, an independent Twitch application, and the test bot/broadcaster accounts configured in its own `.env`. Never copy the production `.env` or SQLite databases into UAT.
 
+For UAT-only rollback testing of draft migrations 107–109, use the compatibility path so an older application can open a database carrying newer additive IDs; this must never be enabled for production or used to weaken production migration validation.
+
 Pull requests targeting `uat` or `release/**`, and pushes to those branches, run Python compilation and pytest. When `UAT_DEPLOY_ENABLED` is `true`, eligible pushes and same-repository, non-draft PRs targeting `release/**` deploy UAT after validation. The workflow also supports manual dispatch. UAT deployments do not publish GitHub releases or restart the production service.
 
 Complete the one-time Raspberry Pi, Twitch, Cloudflare, and GitHub setup in [`deploy/linux/UAT.md`](deploy/linux/UAT.md). Open feature and fix PRs against the active release branch (`release/19.0.0`), verify them in UAT, and merge the release branch into `master` when ready to ship.
