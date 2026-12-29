@@ -5,6 +5,7 @@ from typing import Any
 import asqlite
 
 from storage.migrations import MIGRATIONS, Migration, validate_migrations
+from storage.uat_compatibility import compatible_addition
 
 LOGGER = logging.getLogger("RatBoomBot")
 
@@ -98,6 +99,8 @@ async def run_migrations(db: asqlite.Pool) -> None:
             version, name = int(row["version"]), row["name"]
             migration = registered.get(version)
             if migration is None:
+                if version == expected_version and await compatible_addition(connection, registered, version, name):
+                    continue
                 # Analytics's additive migration leaves the dashboard's schema usable.
                 previous = registered.get(92)
                 if (version == expected_version == 93 and name == "stream_summaries"
