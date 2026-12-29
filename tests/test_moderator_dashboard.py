@@ -590,3 +590,21 @@ async def test_streamer_navigation_requires_finished_active_owner(env, monkeypat
     assert 'Streamer Dashboard' not in (await client.get('/me')).text
     session.clear()
     assert (await client.get('/me')).headers['location'] == '/me/connect'
+
+
+@pytest.mark.asyncio
+async def test_super_command_counters_require_current_channel_grant_and_csrf(env, monkeypatch):
+    from web.channel.routers import workspace
+    client, session, db, bot = env
+    monkeypatch.setattr(workspace, 'get_db', lambda: db)
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'super')
+    url = '/me/mod/1/api/for-you/commands/counters'
+    form = dict(csrf_token='secret', name='wins', value='5', broadcaster_id='99')
+    assert (await client.post(url, data={**form, 'csrf_token': 'bad'})).status_code == 403
+    assert (await client.post(url, data=form)).status_code == 200
+    assert (await client.get(url)).json()['counters'] == {'wins': 5}
+    assert (await client.get(url.replace('/1/', '/3/'))).status_code in (403, 404)
+    assert session['channel_user_id'] == '99'
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    assert (await client.get(url)).status_code == 403
+    assert (await client.post(url, data=form)).status_code == 403
