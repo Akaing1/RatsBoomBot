@@ -173,20 +173,7 @@ class ChatterStatsService:
                 (user_id,)
             )
             top_contributor = await connection.fetchone(
-                """
-                WITH contributions AS (
-                    SELECT event_id, user_id, SUM(damage) AS damage
-                    FROM raid_boss_contributions
-                    GROUP BY event_id, user_id
-                )
-                SELECT COUNT(*) AS finishes
-                FROM contributions AS mine
-                JOIN raid_boss_events AS events ON events.id = mine.event_id
-                WHERE mine.user_id = ?
-                  AND events.status IN ('defeated', 'failed')
-                  AND mine.damage = (SELECT MAX(others.damage) FROM contributions AS others WHERE others.event_id = mine.event_id)
-                """,
-                (user_id,)
+                self._top_contributor_query(), (user_id,)
             )
             recent_raids = await connection.fetchall(self._recent_raids_query(), (user_id, user_id, user_id))
             channels = await connection.fetchall(
@@ -389,21 +376,7 @@ class ChatterStatsService:
                 (broadcaster_id, user_id)
             )
             top_contributor = await connection.fetchone(
-                """
-                WITH contributions AS (
-                    SELECT event_id, user_id, SUM(damage) AS damage
-                    FROM raid_boss_contributions
-                    WHERE broadcaster_id = ?
-                    GROUP BY event_id, user_id
-                )
-                SELECT COUNT(*) AS finishes
-                FROM contributions AS mine
-                JOIN raid_boss_events AS events ON events.id = mine.event_id
-                WHERE mine.user_id = ?
-                  AND events.status IN ('defeated', 'failed')
-                  AND mine.damage = (SELECT MAX(others.damage) FROM contributions AS others WHERE others.event_id = mine.event_id)
-                """,
-                (broadcaster_id, user_id)
+                self._top_contributor_query(channel=True), (user_id, broadcaster_id)
             )
             recent_raids = await connection.fetchall(self._recent_raids_query(channel=True), (user_id, broadcaster_id, user_id, user_id))
 
@@ -466,6 +439,35 @@ class ChatterStatsService:
             "display_name": broadcaster.display_name or broadcaster.login or str(broadcaster.id),
             "profile_image_url": broadcaster.profile_image_url
         }
+
+    @staticmethod
+    def _top_contributor_query(channel: bool = False) -> str:
+        # Scope by contribution channel even for shared or imported events.
+        channel_filter = "AND c.broadcaster_id = ?2" if channel else ""
+        # Probe each source directly: correlating against the UNION ALL view
+        # makes SQLite build a temporary index on every event's contributions.
+        return f"""
+        WITH mine AS (
+            SELECT c.event_id, SUM(c.damage) AS damage
+            FROM raid_boss_contributions AS c
+            JOIN raid_boss_events AS events ON events.id = c.event_id
+            WHERE c.user_id = ?1 {channel_filter}
+              AND events.status IN ('defeated', 'failed')
+            GROUP BY c.event_id
+        )
+        SELECT COUNT(*) AS finishes FROM mine
+        WHERE NOT EXISTS (
+            SELECT 1 FROM (
+                SELECT user_id, damage FROM raid_boss_attacks AS c
+                WHERE c.event_id = mine.event_id {channel_filter}
+                UNION ALL
+                SELECT user_id, damage FROM raid_boss_bonus_contributions AS c
+                WHERE c.event_id = mine.event_id {channel_filter}
+            )
+            GROUP BY user_id
+            HAVING SUM(damage) > mine.damage
+        )
+        """
 
     @staticmethod
     def _recent_raids_query(channel: bool = False) -> str:
