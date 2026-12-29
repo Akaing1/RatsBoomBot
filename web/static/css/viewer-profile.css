@@ -6,21 +6,17 @@
 }
 .viewer-layout > .chatter-profile-content { padding-top: 0; }
 .viewer-controls, .viewer-picker { display:flex; flex-wrap:wrap; align-items:center; gap:10px; position:relative; margin-bottom:16px; }
-.viewer-controls summary, .viewer-picker select, .viewer-controls > .button {
+.viewer-picker select, .viewer-controls .button {
     display:flex; align-items:center; min-height:44px; padding:9px 14px; cursor:pointer;
     background:#20242c; color:#f3f4f6; border:1px solid #414755; border-radius:11px;
     font:600 14px/1.35 system-ui,sans-serif;
 }
-.viewer-controls summary::after { content:"⌄"; margin-left:8px; color:#cfbaff; }
-.viewer-controls summary:hover, .viewer-controls details[open] summary { background:#302b41; }
-.viewer-controls .viewer-menu {
-    position:absolute; top:calc(100% + 6px); left:0; z-index:6; max-width:100%;
-    width:max-content; padding:16px; border-radius:14px; border:1px solid #495365;
-    background:#20242c; box-shadow:0 16px 48px #0009;
-}
-.viewer-menu .chatter-search {display:flex; gap:8px; margin:0; width:100%}
-.viewer-menu input {min-width:0; flex:1}
-.viewer-menu p {max-width:38ch; line-height:1.5; margin:12px 0 0; color:#ced4df}
+.viewer-controls form {margin:0}
+.viewer-layout .viewer-controls .chatter-search {order:0;flex:1 1 300px;max-width:410px;min-width:0}
+.viewer-controls .chatter-search input {min-width:0;flex:1;min-height:44px;font-size:16px}
+.viewer-controls .button:hover {background:#302b41}
+.viewer-layout .viewer-controls {margin-bottom:8px}
+.viewer-help {line-height:1.5;margin:0 0 16px;color:#ced4df;font-size:14px}
 .viewer-layout :focus-visible {outline:3px solid #94ceff;outline-offset:3px}
 .viewer-layout .chatter-profile-hero {
     margin:0; background:linear-gradient(115deg,#282339,#211e2d 50%,#1c1e26);
@@ -70,14 +66,14 @@
     .viewer-layout .chatter-pet,.viewer-channel .channel-profile-hero .button {grid-column:1/-1}
     .viewer-layout .viewer-channel .channel-profile-hero {grid-template-columns:auto minmax(0,1fr)}
     .viewer-controls {gap:6px}
-    .viewer-controls summary,.viewer-controls #rail-toggle {padding:9px 10px;font-size:13px}
+    .viewer-controls .button,.viewer-controls #rail-toggle {padding:9px 10px;font-size:13px}
     .viewer-picker select {flex:1;min-width:130px}
     .viewer-layout .chatter-tabs button {font-size:13px}
 }
 @media(max-width:480px){
     .viewer-controls {gap:5px}
-    .viewer-controls > details summary, .viewer-controls #rail-toggle {padding:8px;font-size:13px}
-    .viewer-controls summary::after {margin-left:4px}
+    .viewer-controls .button, .viewer-controls #rail-toggle {padding:8px;font-size:13px}
+    .viewer-layout .viewer-controls .chatter-search {flex-basis:100%;max-width:none}
     .viewer-layout .chatter-profile-hero {padding:12px;gap:10px}
     .viewer-layout .chatter-profile-avatar {width:52px;height:52px;font-size:25px}
     .viewer-layout .chatter-profile-hero .chatter-pet {display:grid;grid-template-columns:auto 1fr;column-gap:10px;text-align:left;justify-items:start}
