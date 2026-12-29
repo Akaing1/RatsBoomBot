@@ -4,13 +4,13 @@ RatsBoomBot is a multi-channel Twitch chatbot and streamer dashboard built with 
 
 The project is privately operated for Ninjakaing and a growing group of stream communities. Core broadcaster onboarding is self-service on the hosted website; specialized integrations and premium features may require maintainer assistance.
 
-The [working version](config/version.py) is **19.0.6** on `release/19.0.0`. The latest published release is **v19.0.3**.
+The [working version](config/version.py) is **20.0.0** on `release/20.0.0` (staging only). The latest published release is **v19.0.3**.
 
-### Discord stream notification foundation
+### Discord integration preview
 
-The 19.0.6 candidate includes [Discord delivery safeguards](docs/discord-streams.md).
-The Twitch live handler has no destinations and exits without sending anything.
-Migration 102 records delivery attempts. Streamer settings are still in development.
+This branch preserves the [Discord delivery safeguards](docs/discord-streams.md), announcement settings, media inbox, viewer linking and private read-only points and profile commands. Activation remains disabled. No webhook destinations, subscriptions, grants or registrations are required. Version 20 has no shared UAT deployment.
+
+Migrations 102–106 retain their original numbers and schema on both branches. Carry later v19 fixes forward selectively, preserving the Discord modules and their tests. Do not import the v19 removal commit or replay these migrations. Reconcile future migration numbers against the current registry before review. Activation, retention and public release require separate approval.
 
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 
