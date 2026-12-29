@@ -615,9 +615,11 @@ class RaidBossCommands(commands.Component):
             await ctx.reply("The shared holiday hunt ends on victory or New Year’s Day.")
             return
 
-        reward = await self.bot.services.raid_bosses.resolve(context[0], defeated=False)
-        damage_dealt = event.max_hp - event.current_hp
-        await ctx.send(raid_conclusion_message(event, damage_dealt, reward))
+        message = await self.bot.services.raid_bosses.end_encounter(context[0], event.id)
+        if message is None:
+            await ctx.reply("That encounter has already ended.")
+            return
+        await ctx.send(message)
 
     async def get_stream_id(self, broadcaster_id: str, config: RaidBossConfig) -> str | None:
         stream_id = await self.get_live_stream_id(broadcaster_id)
