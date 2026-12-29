@@ -26,11 +26,14 @@ for channel in ['testchannel', 'second']:
     pages['/chatters/alice/channels/'+channel] = env.get_template('public/chatter_channel_profile.html').render(
         profile=data, owner_mode=True, gamble_signed_in=True, gamble_available=True,
         gamble_chance=0.5, community_login=channel, csrf_token='fixture')
+pages['/chatters/alice'] = env.get_template('public/chatter_profile.html').render(profile=profile,account_mode=False)
+pages['/chatters/alice/channels/public'] = env.get_template('public/chatter_channel_profile.html').render(
+    profile=data, owner_mode=False, gamble_signed_in=False, gamble_available=False, community_login='second')
 print(json.dumps(pages))
 `], {encoding:'utf8'}));
 }
 
-for (const width of [1440, 320]) {
+for (const width of [1440, 390, 320]) {
     test('Viewer overlay, inline stats and activity at ' + width, {
         skip: !chromium || !fs.existsSync(executablePath || ''),
     }, async t => {
@@ -51,6 +54,13 @@ for (const width of [1440, 320]) {
             return route.fulfill({contentType:'text/html',body:pages[path]});
         });
         await page.goto('https://viewer.test/me');
+        assert.equal(await page.locator('.viewer-controls details').count(),0);
+        for(const control of await page.locator('.viewer-controls input:visible,.viewer-controls button:visible').all()){
+            const box=await control.boundingBox();
+            assert.ok(box.height>=44 && box.x>=0 && box.x+box.width<=width);
+        }
+        assert.ok(await page.getByRole('searchbox',{name:'Find a chatter'}).isVisible());
+        assert.ok(await page.getByRole('button',{name:'Sign out'}).isVisible());
         const totals = await page.innerText('.viewer-totals');
         const geometry = () => page.locator('main').boundingBox();
         const before = await geometry();
@@ -64,10 +74,10 @@ for (const width of [1440, 320]) {
         assert.equal(await rail.locator('#rail-close').count(), 0);
         if (width < 600) {
             await toggle.tap();
-            const tools = await page.locator('.viewer-controls summary').first().boundingBox();
-            await page.touchscreen.tap(tools.x + 10, tools.y + 10);
+            const logout = await page.getByRole('button',{name:'Sign out'}).boundingBox();
+            await page.touchscreen.tap(logout.x + 10, logout.y + 10);
             assert.equal(await rail.isVisible(), false);
-            assert.equal(await page.locator('.viewer-controls details[open]').count(), 0);
+            assert.deepEqual(errors, []);
             await toggle.tap();
         } else {
             await page.emulateMedia({reducedMotion:'no-preference'});
@@ -103,6 +113,15 @@ for (const width of [1440, 320]) {
         await page.selectOption('#viewer-community', '');
         await page.locator('.viewer-breakdown').waitFor();
         assert.equal(await page.locator('[data-bet-all]').count(), 0);
+        pages['/chatters/alice/channels/second']=pages['/chatters/alice/channels/public'];
+        await page.goto('https://viewer.test/chatters/alice/channels/second');
+        const login=page.locator('.viewer-controls').getByRole('link',{name:'Sign in with Twitch'});
+        await login.waitFor();
+        const next=async()=>new URL(await login.evaluate(a=>a.href)).searchParams.get('next');
+        assert.equal(await next(),'/chatters/alice/channels/second');
+        await page.selectOption('#viewer-community','');
+        assert.equal(await next(),'/chatters/alice');
+        assert.equal(await page.locator('form[action="/me/logout"]').count(),0);
         assert.deepEqual(errors, []);
     });
 }

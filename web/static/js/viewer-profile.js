@@ -2,17 +2,6 @@
     // Enhance the same authorized HTML used by chat links. Never cache another
     // community's controls, balance, or transaction result between selections.
     const initial = document.querySelector('main[data-viewer]');
-    const menus = () => document.querySelectorAll('.viewer-controls details[open]');
-    document.addEventListener('click', event => {
-        for (const menu of menus()) if (!menu.contains(event.target)) menu.open = false;
-    });
-    document.addEventListener('keydown', event => {
-        if (event.key !== 'Escape' || document.querySelector('dialog:modal')) return;
-        for (const menu of menus()) {
-            menu.open = false;
-            menu.querySelector('summary').focus();
-        }
-    });
     if (!initial) return;
     const globalPath = '/chatters/' + encodeURIComponent(initial.dataset.viewer);
     const direct = initial.dataset.community;
@@ -44,7 +33,7 @@
         let pending;
         function mark(path) {
             select.value = path;
-            const signIn = document.querySelector('.viewer-menu a[href^="/me/connect?"]');
+            const signIn = document.querySelector('.viewer-controls > a[href^="/me/connect?"]');
             if (signIn) signIn.href = '/me/connect?next=' + encodeURIComponent(path || globalPath);
             for (const link of links) {
                 if (link.pathname === path) link.setAttribute('aria-current', 'page');
@@ -122,7 +111,7 @@
         const layout = page.querySelector('.viewer-layout');
         if (!layout || !layout.querySelector('#viewer-content') || !initial.isConnected) return;
         const login = document.querySelector('.chatter-channel-auth');
-        if (login) layout.querySelector('.viewer-menu a')?.replaceWith(login);
+        if (login) layout.querySelector('.viewer-controls > a')?.replaceWith(login);
         const back = document.querySelector('.chatter-channel-back');
         if (back) layout.querySelector('.viewer-controls').append(back);
         document.querySelector('.site-header form[action="/me/logout"]')?.remove();
