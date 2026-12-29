@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private analytics · RatsBoomBot</title>
+<link rel="stylesheet" href="/static/css/analytics.css?v={{ deployment_stamp() }}">
+<script src="/static/js/analytics.js?v={{ deployment_stamp() }}" defer></script>
+</head>
+<body>
+<main class="chat-insights">
+    <header><a href="/me">‹ My account</a><small>Private · Channel owner</small></header>
+    <h1>Channel analytics</h1>
+    <nav aria-label="Date range">
+        {% for value in (7, 30) %}
+        <a href="?days={{ value }}"{% if value == days %} aria-current="true"{% endif %}>Last {{ value }} days</a>
+        {% endfor %}
+    </nav>
+    {% if activity is none %}
+    <p>Chat analytics aren’t available yet. Try again later.</p>
+    {% else %}
+    {% if not activity.messages %}<p>No chat activity recorded in this range. Try a different date range.</p>{% endif %}
+    <dl>
+        {% for label, number in [('Messages', activity.messages), ('Unique chatters', activity.unique), ('Returning chatters', activity.returning)] %}
+        <div><dt>{{ label }}</dt><dd>{{ "{:,}".format(number) if activity.messages else "—" }}</dd></div>
+        {% endfor %}
+        {% if observed %}
+        <div><dt>Streams first seen</dt><dd>{{ observed.streams.values()|sum or "—" }}</dd></div>
+        <div><dt>Redeem claims</dt><dd>{{ observed.claims.values()|sum or "—" }}</dd></div>
+        {% endif %}
+    </dl>
+    <p>Returning chatters spoke on at least two UTC days. Chatters exclude silent viewers. Imports and counter corrections can add messages.</p>
+    {% if activity.messages or (observed and (observed.streams or observed.claims)) %}
+    <section class="chat-panel">
+        <h2>Daily activity</h2>
+        <div role="group" aria-label="Chart metric">
+            {% for metric, label in [('messages','Messages'), ('chatters','Chatters'), ('streams','Streams first seen'), ('claims','Redeem claims')] %}
+            {% if activity.series|selectattr(metric)|list %}<button type="button" data-metric="{{ metric }}">{{ label }}</button>{% endif %}
+            {% endfor %}
+        </div>
+        <p>Days follow UTC. Today is incomplete. Gaps mean no records.</p>
+        <output aria-live="polite"></output>
+        <div class="chat-bars" role="group" aria-label="Daily results">
+            {% for row in activity.series %}
+            <button type="button" data-day="{{ row.day }}" data-messages="{{ row.messages }}" data-chatters="{{ row.chatters }}" data-streams="{{ row.streams }}" data-claims="{{ row.claims }}">
+                <span></span><time datetime="{{ row.day }}">{{ row.day[-2:] }}</time>
+            </button>
+            {% endfor %}
+        </div>
+        <small>Tap a day or use the arrow keys to inspect it.</small>
+    </section>
+    {% endif %}
+    {% if observed %}
+    <div class="observations">
+        <section><h2>Stream activity</h2>
+        {% if observed.latest %}<p>Last observed start <time data-local datetime="{{ observed.latest }}">in this period</time></p>{% endif %}
+        <p>We count each stream when first detected. Complete durations aren’t recorded.</p>
+        <p>Claims count recorded rewards, not every redemption request.</p></section>
+        <section><h2>Sampled categories</h2>
+        {% for row in observed.categories %}<p>{{ row.category }} · {{ row.samples }} sample{{ 's' if row.samples != 1 }}</p>
+        {% else %}<p>No category samples recorded.</p>{% endfor %}
+        <small>Up to five categories from loyalty checks. Samples don’t measure airtime.</small></section>
+        <section><h2>Commands · {{ observed.year }} UTC</h2>
+        <strong>{{ "{:,}".format(observed.commands) if observed.commands else "No commands recorded" }}</strong>
+        <p>Only annual totals are available. The date filter doesn’t apply here.</p></section>
+    </div>
+    {% else %}<p>Stream and reward reports aren’t available yet.</p>{% endif %}
+    {% endif %}
+</main>
+</body>
+</html>

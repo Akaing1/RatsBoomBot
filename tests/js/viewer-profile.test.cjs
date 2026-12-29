@@ -18,6 +18,10 @@ profile = asyncio.run(stats.get_global_profile('alice'))
 profile['channels'].append(dict(profile['channels'][0], login='second', display_name='Second'))
 profile['identity']['profile_image_url'] = None
 pages = {'/me': env.get_template('public/chatter_profile.html').render(profile=profile, account_mode=True)}
+pages['/me?owner'] = env.get_template('public/chatter_profile.html').render(
+    profile=profile, account_mode=True, streamer_dashboard_url='/channel')
+pages['/me/analytics'] = env.get_template('channel/analytics.html').render(
+    days=7, activity=dict(messages=0), observed=None)
 for channel in ['testchannel', 'second']:
     data = asyncio.run(stats.get_channel_profile('alice','testchannel'))
     data['channel'].update(login=channel, display_name=channel.title())
@@ -123,5 +127,40 @@ for (const width of [1440, 390, 320]) {
         assert.equal(await next(),'/chatters/alice');
         assert.equal(await page.locator('form[action="/me/logout"]').count(),0);
         assert.deepEqual(errors, []);
+    });
+}
+
+for (const width of [1440, 320]) {
+    test('Owner reaches private analytics from Communities at ' + width, {
+        skip: !chromium || !fs.existsSync(executablePath || ''),
+    }, async t => {
+        const pages = profiles();
+        const browser = await chromium.launch({executablePath});
+        t.after(() => browser.close());
+        const page = await browser.newPage({viewport: {width, height: 740}, hasTouch: width < 600});
+        page.setDefaultTimeout(5000);
+        await page.route('**/*', route => {
+            const {pathname, search} = new URL(route.request().url());
+            if (pathname.startsWith('/static/')) return route.fulfill({path: 'web' + pathname});
+            const body = pages[pathname + search];
+            return body ? route.fulfill({contentType: 'text/html', body}) : route.abort();
+        });
+        await page.goto('https://viewer.test/me');
+        assert.equal(await page.locator('a[href="/me/analytics"]').count(), 0);
+        await page.goto('https://viewer.test/me?owner');
+        assert.ok(await page.getByRole('searchbox', {name: 'Find a chatter'}).isVisible());
+        assert.ok(await page.getByRole('button', {name: 'Sign out'}).isVisible());
+        const open = page.getByRole('button', {name: 'Communities'});
+        if (width < 600) await open.tap();
+        else await open.press('Enter');
+        const rail = page.locator('#viewer-rail');
+        assert.ok(await rail.getByRole('link', {name: /Streamer Dashboard/}).isVisible());
+        const link = rail.getByRole('link', {name: /Analytics/});
+        if (width < 600) await link.tap();
+        else await link.press('Enter');
+        await page.waitForURL('https://viewer.test/me/analytics');
+        assert.ok(await page.getByText('No chat activity recorded', {exact:false}).isVisible());
+        assert.equal(await page.locator('a[href^="/me/analytics/community"]').count(), 0);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     });
 }

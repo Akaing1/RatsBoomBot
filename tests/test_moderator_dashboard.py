@@ -571,6 +571,7 @@ async def test_streamer_navigation_requires_finished_active_owner(env, monkeypat
     async with db.acquire() as conn:
         await conn.execute("UPDATE streamer_setup SET status='finished' WHERE broadcaster_id='2'")
     page = await client.get('/me')
+    assert 'href="/me/analytics"' in page.text
     assert 'Streamer Dashboard' in page.text and '/connect"' in page.text
     assert 'channel_user_id' not in session
     session['channel_user_id'] = '99'

@@ -13,14 +13,14 @@ The newer Discord stream-notification, settings, media, and viewer-linking work
 is preserved for selective synchronization into the v20 staging line and is not
 activated in this v19 release.
 
-The local OpenID binding draft adds migration 107 and remains inert by default
-(`YOUTUBE_OPENID_ENABLED=false`). It records nullable Google subject/client
-identity fields for future verified YouTube reconnects; it does not broaden
-Google permissions, revoke grants, or activate new account linking. The v19
-application version stays **19.0.6**; allocate a new version only when this
-work is approved for a release. The additive migration is deployment-compatible
-with existing connections, but enablement still requires owner approval, OAuth
-review, migration-order verification, and the normal CI/UAT gates.
+The 19.0.6 candidate adds migration 107 for inert Google identity binding
+(`YOUTUBE_OPENID_ENABLED=false`) and private owner-scoped analytics indexes in
+migrations 108–109 over existing data. Google permissions are unchanged; no
+grants are revoked, and no new collection, directory, Favorites, viewer counts,
+viewing duration, public data, or sharing path is enabled. The owner-only view
+is available from the `/me` drawer at `/me/analytics`. Activation beyond this
+candidate requires owner approval, OAuth and privacy/security review,
+migration-order verification, and the normal CI/UAT gates.
 
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 

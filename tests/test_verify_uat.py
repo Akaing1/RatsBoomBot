@@ -31,6 +31,7 @@ assert "config.settings" not in sys.modules
 @pytest.fixture
 def startup(monkeypatch):
     monkeypatch.setattr(gate, "ROOT", Path.cwd())
+    monkeypatch.setattr(gate, "analytics_smoke", lambda: None)
     monkeypatch.setattr(gate, "database_ready", lambda: 101)
     monkeypatch.setattr(gate.time, "sleep", lambda _: None)
     monkeypatch.setattr(gate.time, "time", lambda: 130)
@@ -97,6 +98,8 @@ def test_database_readiness(tmp_path, monkeypatch, case):
     db.execute("CREATE TABLE youtube_chat_connections(google_subject_key, google_client_id)")
     if case == "unexpected_binding":
         db.execute("INSERT INTO youtube_chat_connections VALUES (NULL, 'fixture')")
+    for index in ("recap_channel_chat", "owner_streams", "owner_categories", "owner_commands"):
+        db.execute(f"CREATE INDEX {index} ON youtube_chat_connections(google_client_id)")
     db.execute("CREATE TABLE discord_stream_posts(broadcaster_id, stream_id, guild_id, channel_id, message_id)")
     if case != "absent_table":
         db.execute("CREATE TABLE custom_command_revisions(broadcaster_id TEXT, last_revision INTEGER)")
@@ -127,3 +130,20 @@ def test_reject_leftover_discord_router(tmp_path, monkeypatch):
     router.touch()
     with pytest.raises(ValueError, match="unexpected Discord"):
         gate.discord_smoke()
+
+@pytest.mark.parametrize("bad", [None, "/me/analytics", "/channel/analytics", "/me/analytics/community"])
+def test_private_analytics_status(monkeypatch, bad):
+    from unittest.mock import Mock
+    conn = Mock()
+    conn.getresponse.side_effect = lambda: Mock(status=conn.status)
+    def check(method, path):
+        assert method == "GET"
+        conn.status = 200 if bad == path else 404 if path.endswith("/community") else 401
+    conn.request.side_effect = check
+    monkeypatch.setattr(gate.http.client, "HTTPConnection", lambda *a, **kw: conn)
+    if bad:
+        with pytest.raises(ValueError, match="analytics access"):
+            gate.analytics_smoke()
+    else:
+        gate.analytics_smoke()
+        assert conn.close.call_count == 3
