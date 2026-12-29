@@ -52,6 +52,18 @@ def get(path):
         conn.close()
 
 
+def analytics_smoke():
+    """No cookies, authorization headers, redirects or response data."""
+    for path, expected in (("/me/analytics", 401), ("/channel/analytics", 401),
+                           ("/me/analytics/community", 404)):
+        conn = http.client.HTTPConnection("127.0.0.1", 4346, timeout=5)
+        try:
+            conn.request("GET", path)
+            require(conn.getresponse().status == expected, "analytics access mismatch")
+        finally:
+            conn.close()
+
+
 def database_ready():
     from storage.migrations import MIGRATIONS
 
@@ -73,6 +85,9 @@ def database_ready():
         require(not db.execute(
             "SELECT 1 FROM youtube_chat_connections WHERE google_subject_key IS NOT NULL "
             "OR google_client_id IS NOT NULL LIMIT 1").fetchone(), "unexpected identity binding")
+        for index in ("recap_channel_chat", "owner_streams", "owner_categories", "owner_commands"):
+            require(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                               (index,)).fetchone(), "analytics index missing")
     return len(rows)
 
 
@@ -134,6 +149,7 @@ def verify(sha, version, since):
     require(health.get("environment") == "uat" and health.get("status") == "healthy"
             and health.get("version") == version, "health mismatch")
     require(b'action="/admin/login"' in get("/admin/login"), "login form missing")
+    analytics_smoke()
     migrations = database_ready()
     websub_smoke()
     discord_smoke()
@@ -152,7 +168,7 @@ def verify(sha, version, since):
         ready += int("Application startup complete" in message)
     require(state(sha, version, since) == (token, pid), "service changed during check")
     print(json.dumps(dict(sha=sha, invocation=token, pid=pid, since_epoch=since, until_epoch=until,
-                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, openid_disabled=True, discord_stream_routes=0, migrations=migrations)))
+                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, openid_disabled=True, analytics_private=True, discord_stream_routes=0, migrations=migrations)))
     require(ready == 1 and errors == 0, "startup marker or error count failed")
 
 
