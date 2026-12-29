@@ -2573,10 +2573,9 @@ async def test_boss_hunt_dashboard_schedules_with_channel_config(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_boss_hunt_dashboard_ends_and_announces_active_encounter(monkeypatch):
-    event = SimpleNamespace(boss_name="Training Dummy", boss_tier="tutorial", max_hp=1000, current_hp=600, stream_limit=2)
     boss_service = SimpleNamespace(
-        get_active_event=AsyncMock(return_value=event),
-        resolve=AsyncMock(return_value=200),
+        get_active_event=AsyncMock(return_value=SimpleNamespace(id=42)),
+        end_encounter=AsyncMock(return_value="Training Dummy fled."),
     )
     chat_identity = SimpleNamespace(send_message=AsyncMock())
     services = SimpleNamespace(
@@ -2597,7 +2596,7 @@ async def test_boss_hunt_dashboard_ends_and_announces_active_encounter(monkeypat
     response = await dashboard_router.channel_boss_hunt_action(request, "end", "csrf")
     assert response.status_code == 303
     assert response.headers["location"].endswith("result=ended")
-    boss_service.resolve.assert_awaited_once_with("channel-1", defeated=False)
+    boss_service.end_encounter.assert_awaited_once_with("channel-1", 42)
     chat_identity.send_message.assert_awaited_once()
 
 @pytest.mark.asyncio

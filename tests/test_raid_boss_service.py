@@ -2325,3 +2325,60 @@ async def test_intervening_attack_uses_committed_hp(tmp_path, monkeypatch, settl
             assert retry.defeated and retry.damage == 400
             async with database.acquire() as conn:
                 assert (await conn.fetchone("SELECT SUM(damage) FROM raid_boss_attacks"))[0] == 1000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dashboard", [True, False])
+@pytest.mark.parametrize("replace_boss", [True, False])
+async def test_manual_end_announces_only_committed_encounter(tmp_path, monkeypatch, dashboard, replace_boss):
+    from starlette.requests import Request
+    from bot.shared.commands.raid_boss import RaidBossCommands
+    from web.channel.routers import dashboard as router
+    from web.admin.auth import CSRF_SESSION_KEY
+    from web.channel.auth import CHANNEL_USER_ID_KEY
+
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        await run_migrations(database)
+        service = RaidBossService(bot=None, db=database)
+        other = RaidBossService(bot=None, db=database)
+        config = build_config(base_damage_min=600, base_damage_max=600)
+        await service.spawn("channel", "melee", config)
+        original = service.get_active_event
+
+        async def interleave(channel):
+            snapshot = await original(channel)
+            monkeypatch.setattr(service, "get_active_event", original)
+            if replace_boss:
+                await other.resolve(channel, defeated=False)
+                await other.spawn(channel, "magic", config)
+            else:
+                await other.attack(channel, "stream", "a", "alice", config)
+            return snapshot
+
+        monkeypatch.setattr(service, "get_active_event", interleave)
+        send = AsyncMock()
+        bot = SimpleNamespace(create_partialuser=str, services=SimpleNamespace(
+            broadcasters=SimpleNamespace(get_broadcasters=lambda: {"channel": object()}),
+            features=SimpleNamespace(is_enabled=lambda *_: True),
+            raid_bosses=service, chat_identity=SimpleNamespace(send_message=send),
+        ))
+        if dashboard:
+            monkeypatch.setattr(router, "get_bot", lambda: bot)
+            monkeypatch.setattr(router, "get_active_profile", lambda _: SimpleNamespace(raid_bosses=config))
+            request = Request({"type": "http", "method": "POST", "path": "/channel/boss-hunt/action",
+                               "headers": [], "query_string": b"",
+                               "session": {CHANNEL_USER_ID_KEY: "channel", CSRF_SESSION_KEY: "csrf"}})
+            response = await router.channel_boss_hunt_action(request, "end", "csrf")
+            assert response.headers["location"].endswith("result=no-encounter" if replace_boss else "result=ended")
+        else:
+            command = RaidBossCommands(bot)
+            monkeypatch.setattr(command, "get_context", lambda _: ("channel", config))
+            ctx = SimpleNamespace(chatter=SimpleNamespace(moderator=True), send=send, reply=AsyncMock())
+            await command.end_boss.callback(command, ctx)
+        if replace_boss:
+            send.assert_not_awaited()
+            assert (await original("channel")).boss_type == "magic"
+        else:
+            send.assert_awaited_once()
+            message = send.await_args.args[-1]
+            assert "Baron Nashor" in message and "600 damage" in message and "900 points" in message

@@ -2911,16 +2911,11 @@ async def channel_boss_hunt_action(
             result = "scheduled" if scheduled else "already-active"
     elif action == "end":
         event = await services.raid_bosses.get_active_event(broadcaster_id)
-        if event is None:
+        message = await services.raid_bosses.end_encounter(broadcaster_id, event.id) if event else None
+        if message is None:
             result = "no-encounter"
         else:
-            from bot.services.engagement.raid_boss import raid_conclusion_message
-            reward = await services.raid_bosses.resolve(broadcaster_id, defeated=False)
-            damage_dealt = event.max_hp - event.current_hp
-            await services.chat_identity.send_message(
-                runtime_bot.create_partialuser(str(broadcaster_id)),
-                raid_conclusion_message(event, damage_dealt, reward),
-            )
+            await services.chat_identity.send_message(runtime_bot.create_partialuser(str(broadcaster_id)), message)
             result = "ended"
     else:
         result = "invalid"

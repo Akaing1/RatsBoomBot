@@ -1721,6 +1721,26 @@ class RaidBossService(LiveMimic):
             "items": tuple(str(item["item_id"]) for item in items)
         }
 
+    async def end_encounter(self, broadcaster_id: str, event_id: int) -> str | None:
+        """Conclude only the observed hunt and announce its committed damage."""
+        async with self.db.acquire() as connection, immediate_transaction(connection):
+            row = await connection.fetchone("""
+                SELECT id, boss_name, boss_type, boss_tier, max_hp, current_hp, reward_pool,
+                       status, stream_limit,
+                       (SELECT COUNT(*) FROM raid_boss_streams WHERE event_id = raid_boss_events.id) AS streams_used
+                FROM raid_boss_events
+                WHERE id = ? AND broadcaster_id = ? AND status = 'active' AND boss_tier != 'mimic'
+            """, (event_id, str(broadcaster_id)))
+            if row is None:
+                return None
+            event = self._event_from_row(row)
+            resolved = await self._resolve_event(connection, broadcaster_id, event, False, None, None)
+            if resolved is None:
+                return None
+        reward, _ = resolved
+        self._finish_resolution(broadcaster_id, event, "failed", reward)
+        return raid_conclusion_message(event, event.max_hp - event.current_hp, reward)
+
     async def resolve(self, broadcaster_id: str, defeated: bool, final_hitter_id: str | None = None, final_hitter_name: str | None = None, *, takeover: bool = False) -> int:
         event = await self.get_active_event(broadcaster_id)
 
