@@ -1,5 +1,5 @@
 /* Without JS, keep the original sidebar in the account layout. */
-#rail-toggle, #rail-close, #rail-edge { display: none; }
+#rail-toggle, .rail-hint, #rail-edge { display: none; }
 html:not(.viewer-rail-ready) #viewer-rail {
     display: block;
     position: static;
@@ -12,7 +12,7 @@ html:not(.viewer-rail-ready) #viewer-rail {
     color: inherit;
 }
 .viewer-rail-ready .mod-account-layout.account-layout { grid-template-columns: minmax(0, 1fr); }
-.viewer-rail-ready :is(#rail-toggle, #rail-close) {
+.viewer-rail-ready #rail-toggle {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -36,6 +36,7 @@ html:not(.viewer-rail-ready) #viewer-rail {
     max-height: calc(100dvh - 32px);
     padding: 12px;
     overflow: auto;
+    overflow-x: hidden;
     overscroll-behavior: contain;
     scrollbar-width: thin;
     border: 1px solid #4e709a;
@@ -44,6 +45,14 @@ html:not(.viewer-rail-ready) #viewer-rail {
     background: linear-gradient(145deg, #28374af7, #1a2433fa);
     box-shadow: -16px 24px 70px #03091699, -5px 6px 20px #03091670, -2px 0 18px #388ef733;
 }
+.viewer-rail-ready .rail-hint {
+    display: block;
+    margin: 3px 0 12px;
+    color: #d3e4f6;
+    text-align: center;
+    font-size: 13px;
+}
+#viewer-rail .rail-hint:focus { outline: none; }
 #viewer-rail::backdrop { background: transparent; }
 .viewer-rail-ready #viewer-rail .account-sidebar {
     position: static;
@@ -80,9 +89,9 @@ html:not(.viewer-rail-ready) #viewer-rail {
 }
 @media (prefers-reduced-motion: no-preference) {
     .viewer-rail-ready #viewer-rail[open] { animation: rail-arrive .19s ease-out; }
-    #viewer-rail[open] .account-sidebar > .mod-bar { animation: rail-arrive .2s ease-out backwards; }
-    #viewer-rail[open] .account-sidebar > .mod-bar:nth-child(2) { animation-delay: .055s; }
-    #viewer-rail[open] .account-sidebar > .mod-bar:nth-child(3) { animation-delay: .11s; }
+    #viewer-rail[open] .account-sidebar > .mod-bar { animation: rail-section .18s ease-out .19s backwards; }
+    #viewer-rail[open] .account-sidebar > .mod-bar:nth-child(2) { animation-delay: .26s; }
+    #viewer-rail[open] .account-sidebar > .mod-bar:nth-child(3) { animation-delay: .33s; }
     #rail-edge.moving span {
         position: absolute;
         right: -40px;
@@ -106,6 +115,8 @@ html:not(.viewer-rail-ready) #viewer-rail {
         animation: rail-drift 2s ease-out calc(var(--n) * -.33s) infinite;
     }
 }
+#viewer-rail[open] .account-sidebar > .mod-bar:focus-within { animation: none; }
+@keyframes rail-section { from { transform: translateX(22px); opacity: 0; } }
 @keyframes rail-arrive { from { transform: translateX(20px); opacity: .35; } }
 @keyframes rail-pulse {
     0% { transform: scale(.1); opacity: 0; }

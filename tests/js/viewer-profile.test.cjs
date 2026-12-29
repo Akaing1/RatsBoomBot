@@ -60,8 +60,33 @@ for (const width of [1440, 320]) {
         assert.deepEqual(await geometry(), before);
         await page.keyboard.press('Escape');
         assert.ok(await toggle.evaluate(el => el === document.activeElement));
-        if (width < 600) await toggle.tap();
-        else await page.mouse.move(width-4,300);
+        const rail = page.locator('#viewer-rail');
+        assert.equal(await rail.locator('#rail-close').count(), 0);
+        if (width < 600) {
+            await toggle.tap();
+            const tools = await page.locator('.viewer-controls summary').first().boundingBox();
+            await page.touchscreen.tap(tools.x + 10, tools.y + 10);
+            assert.equal(await rail.isVisible(), false);
+            assert.equal(await page.locator('.viewer-controls details[open]').count(), 0);
+            await toggle.tap();
+        } else {
+            await page.emulateMedia({reducedMotion:'no-preference'});
+            await page.mouse.move(width-4,300);
+            await rail.waitFor();
+            const timing = await rail.evaluate(el => [
+                getComputedStyle(el).animationDuration,
+                getComputedStyle(el.querySelector('.community-bar')).animationDelay,
+            ]);
+            assert.ok(parseFloat(timing[1]) >= parseFloat(timing[0]));
+            await page.mouse.move(200,300);
+            await page.mouse.move(width-110,300);
+            await page.waitForTimeout(230);
+            assert.ok(await rail.isVisible());
+            await page.mouse.move(200,300);
+            await rail.waitFor({state:'hidden'});
+            assert.deepEqual(await geometry(), before);
+            await page.mouse.move(width-4,300);
+        }
         await page.locator('#viewer-rail .community-bar a').first().click();
         await page.selectOption('#viewer-community', {label:'Second'});
         await page.getByText('Current stars').waitFor();

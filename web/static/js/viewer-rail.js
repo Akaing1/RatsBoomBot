@@ -2,8 +2,7 @@ function initViewerRail() {
     const rail = document.getElementById('viewer-rail');
     const toggle = document.getElementById('rail-toggle');
     const edge = document.getElementById('rail-edge');
-    const close = document.getElementById('rail-close');
-    if (!rail?.showModal || !toggle || !edge || !close) return;
+    if (!rail?.showModal || !toggle || !edge) return;
 
     rail.removeAttribute('open');
     document.documentElement.classList.add('viewer-rail-ready');
@@ -12,14 +11,13 @@ function initViewerRail() {
     toggle.setAttribute('aria-expanded', 'false');
     const desktop = matchMedia('(min-width: 901px) and (hover: hover) and (pointer: fine)');
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-    let hovering = false;
+    let leaveTimer;
     let previous;
     let armed = true;
 
     function show(proximity) {
         if (rail.open || document.querySelector('dialog:modal')) return;
         previous = proximity ? document.activeElement : toggle;
-        hovering = proximity;
         armed = !proximity;
         toggle.setAttribute('aria-expanded', 'true');
         rail.showModal();
@@ -28,15 +26,15 @@ function initViewerRail() {
 
     function dismiss() {
         if (!rail.open) return;
+        clearTimeout(leaveTimer);
+        leaveTimer = null;
         rail.close();
         toggle.setAttribute('aria-expanded', 'false');
         if (previous?.isConnected && previous !== document.body) previous.focus({preventScroll: true});
-        else if (!hovering) toggle.focus({preventScroll: true});
-        hovering = false;
+        else toggle.focus({preventScroll: true});
     }
 
-    toggle.addEventListener('click', () => show(false));
-    close.addEventListener('click', dismiss);
+    toggle.addEventListener('click', () => rail.open ? dismiss() : show(false));
     rail.addEventListener('cancel', event => {
         event.preventDefault();
         dismiss();
@@ -49,12 +47,15 @@ function initViewerRail() {
         if (event.clientX < box.left || event.clientX > box.right ||
             event.clientY < box.top || event.clientY > box.bottom) dismiss();
     });
-    // Once the visitor interacts, keep the dialog open until explicitly dismissed.
-    for (const type of ['keydown', 'pointerdown', 'focusin']) {
-        rail.addEventListener(type, event => {
-            if (type !== 'focusin' || event.target !== close) hovering = false;
-        });
+    function stay() {
+        clearTimeout(leaveTimer);
+        leaveTimer = null;
     }
+    function leave() {
+        if (rail.open && !leaveTimer) leaveTimer = setTimeout(dismiss, 180);
+    }
+    rail.addEventListener('keydown', stay);
+    rail.addEventListener('pointerdown', stay);
 
     document.addEventListener('pointermove', event => {
         if (!desktop.matches || event.pointerType !== 'mouse' || event.buttons) return;
@@ -62,12 +63,15 @@ function initViewerRail() {
         if (distance > 48) armed = true;
         edge.classList.toggle('near', distance < 96);
         if (distance < 96) edge.style.setProperty('--pointer-y', event.clientY + 'px');
-        if (hovering && event.clientX < rail.getBoundingClientRect().left - 8) dismiss();
-        else if (armed && distance >= 0 && distance <= 22) show(true);
+        if (rail.open) {
+            // Measure the settled boundary, independent of the entrance transform.
+            if (distance > rail.offsetWidth + 44) leave();
+            else stay();
+        } else if (armed && distance >= 0 && distance <= 22) show(true);
     }, {passive: true});
     document.documentElement.addEventListener('pointerleave', () => {
         edge.classList.remove('near');
-        if (hovering) dismiss();
+        if (desktop.matches) leave();
     });
 
     // Reuse a fixed set of nodes. CSS owns animation timing, including idle pauses.
