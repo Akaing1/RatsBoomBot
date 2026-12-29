@@ -1,4 +1,6 @@
-document.querySelectorAll('[data-achievement-filter]').forEach(button => button.addEventListener('click', () => {
+document.addEventListener('click', event => {
+    const button = event.target.closest('[data-achievement-filter]');
+    if (!button) return;
     const category = button.dataset.achievementFilter;
     document.querySelectorAll('[data-achievement-filter]').forEach(filter => {
         const active = filter === button;
@@ -11,4 +13,4 @@ document.querySelectorAll('[data-achievement-filter]').forEach(button => button.
         if (!card.hidden) visible += 1;
     });
     document.getElementById('achievement-empty').hidden = visible > 0;
-}));
+});

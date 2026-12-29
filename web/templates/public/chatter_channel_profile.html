@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/static/css/mod-access.css?v={{ deployment_stamp() }}">
 <link rel="stylesheet" href="/static/css/public-header.css?v={{ deployment_stamp() }}">
 <link rel="stylesheet" href="/static/css/community-nav.css?v={{ deployment_stamp() }}">
+{% include 'viewer/profile_assets.html' %}
 </head>
 <body class="chatter-profile-page profile-page channel-chatter-page">
     {% from "shared/public_header.html" import public_header with context %}
@@ -24,7 +25,7 @@
         {% endif %}
     {% endcall %}
 
-    <main class="chatter-profile-content">
+    <main class="chatter-profile-content" data-viewer="{{ profile.identity.login }}" data-owner="{{ 1 if owner_mode else 0 }}" data-community="{{ profile.channel.login }}">
         <header class="chatter-profile-hero channel-profile-hero">
             {% if profile.channel.profile_image_url %}<img src="{{ profile.channel.profile_image_url }}" alt="{{ profile.channel.display_name }}">{% else %}<div class="chatter-profile-avatar">{{ profile.channel.display_name[0] | upper }}</div>{% endif %}
             <div>
@@ -115,5 +116,6 @@
 
     </main>
     <script src="{{ url_for('static', path='/js/chatter-tabs.js') }}?v={{ deployment_stamp() }}" defer></script>
+    {% if not gamble_signed_in %}<script src="/static/js/chatter-gamble.js?v={{ deployment_stamp() }}" defer></script>{% endif %}
 </body>
 </html>

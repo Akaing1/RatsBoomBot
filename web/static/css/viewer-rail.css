@@ -1,0 +1,119 @@
+/* Without JS, keep the original sidebar in the account layout. */
+#rail-toggle, #rail-close, #rail-edge { display: none; }
+html:not(.viewer-rail-ready) #viewer-rail {
+    display: block;
+    position: static;
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+}
+.viewer-rail-ready .mod-account-layout.account-layout { grid-template-columns: minmax(0, 1fr); }
+.viewer-rail-ready :is(#rail-toggle, #rail-close) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 14px;
+    border-radius: 12px;
+    border: 1px solid #5279a8;
+    background: #203652;
+    color: #e6f3ff;
+    font: inherit;
+    cursor: pointer;
+}
+.viewer-rail-ready #viewer-rail[open] {
+    position: fixed;
+    inset: 0 12px 0 auto;
+    margin: auto 0;
+    box-sizing: border-box;
+    width: min(338px, 94vw);
+    max-width: none;
+    max-height: calc(100dvh - 32px);
+    padding: 12px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    border: 1px solid #4e709a;
+    border-radius: 20px;
+    color: inherit;
+    background: linear-gradient(145deg, #28374af7, #1a2433fa);
+    box-shadow: -16px 24px 70px #03091699, -5px 6px 20px #03091670, -2px 0 18px #388ef733;
+}
+#viewer-rail::backdrop { background: transparent; }
+.viewer-rail-ready #viewer-rail .account-sidebar {
+    position: static;
+    margin: 10px 0 0;
+    gap: 10px;
+    grid-template-columns: minmax(0, 1fr);
+}
+#viewer-rail .mod-channel, #viewer-rail summary { min-height: 44px; }
+#viewer-rail .community-more summary { display: flex; align-items: center; justify-content: center; }
+#viewer-rail :focus-visible, #rail-toggle:focus-visible {
+    outline: 2px solid #9bd9ff;
+    outline-offset: -2px;
+}
+#viewer-rail .community-bar a[aria-current] { background: #213954; }
+@media (max-width: 900px), (pointer: coarse) {
+    .viewer-rail-ready #viewer-rail[open] {
+        inset: auto 0 max(12px, env(safe-area-inset-bottom));
+        margin: 0 auto;
+        width: min(420px, 94vw);
+        max-height: 85dvh;
+    }
+}
+@media (min-width: 901px) and (hover: hover) and (pointer: fine) {
+    .viewer-rail-ready #rail-edge {
+        display: block;
+        position: fixed;
+        inset: 0 0 0 auto;
+        width: 30px;
+        pointer-events: none;
+        overflow: hidden;
+        background: linear-gradient(to left, #4fafffa6, #2b8eff22 30%, transparent);
+    }
+    #rail-edge.near { box-shadow: inset -5px 0 16px -8px #9fe3ff; }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .viewer-rail-ready #viewer-rail[open] { animation: rail-arrive .19s ease-out; }
+    #viewer-rail[open] .account-sidebar > .mod-bar { animation: rail-arrive .2s ease-out backwards; }
+    #viewer-rail[open] .account-sidebar > .mod-bar:nth-child(2) { animation-delay: .055s; }
+    #viewer-rail[open] .account-sidebar > .mod-bar:nth-child(3) { animation-delay: .11s; }
+    #rail-edge.moving span {
+        position: absolute;
+        right: -40px;
+        width: 80px;
+        height: 80px;
+        border-radius: 50%;
+        border: 1px solid #7cdaff;
+        box-shadow: 0 0 14px #2d95ff, inset 0 0 20px #62bcff;
+        animation: rail-pulse 6s ease-out infinite;
+    }
+    #rail-edge.moving span:last-child { animation-duration: 8s; animation-delay: -3s; }
+    #rail-edge.moving.near i {
+        position: absolute;
+        right: 2px;
+        top: calc(var(--pointer-y) + var(--n) * 10px - 25px);
+        width: 3px;
+        height: 3px;
+        background: #abdeff;
+        border-radius: 50%;
+        box-shadow: 0 0 5px #279bff;
+        animation: rail-drift 2s ease-out calc(var(--n) * -.33s) infinite;
+    }
+}
+@keyframes rail-arrive { from { transform: translateX(20px); opacity: .35; } }
+@keyframes rail-pulse {
+    0% { transform: scale(.1); opacity: 0; }
+    30% { opacity: .85; }
+    90%, 100% { transform: scale(1.8); opacity: 0; }
+}
+@keyframes rail-drift {
+    0% { opacity: 0; }
+    30% { opacity: 1; }
+    100% { transform: translate(-26px, -18px); opacity: 0; }
+}

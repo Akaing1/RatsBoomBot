@@ -1,5 +1,7 @@
-(() => {
+function bindViewerGamble() {
     const panel = document.querySelector(".activity-gamble");
+    if (!panel || !panel.querySelector("[data-bet-all]") || panel.dataset.bound) return;
+    panel.dataset.bound = "true";
     const opener = panel.querySelector("[data-bet-all]");
     const dialog = panel.querySelector(".gamble-confirm");
     const controls = panel.querySelectorAll("button");
@@ -24,11 +26,14 @@
         pending = true;
         controls.forEach(button => { button.disabled = true; });
     });
-    window.addEventListener("pageshow", event => {
-        if (event.persisted) {
-            dialog.close();
-            reset();
-        }
+    panel.addEventListener("restore-gamble", () => {
+        dialog.close();
+        reset();
     });
     reset();
-})();
+}
+bindViewerGamble();
+document.addEventListener("viewer-content", bindViewerGamble);
+window.addEventListener("pageshow", event => {
+    if (event.persisted) document.querySelector(".activity-gamble")?.dispatchEvent(new Event("restore-gamble"));
+});
