@@ -70,6 +70,9 @@ def database_ready():
         # Compile a real application query without retrieving any channel data.
         db.execute("SELECT broadcaster_id, last_revision FROM custom_command_revisions LIMIT 0")
         db.execute("SELECT broadcaster_id, stream_id, guild_id, channel_id, message_id FROM discord_stream_posts LIMIT 0")
+        require(not db.execute(
+            "SELECT 1 FROM youtube_chat_connections WHERE google_subject_key IS NOT NULL "
+            "OR google_client_id IS NOT NULL LIMIT 1").fetchone(), "unexpected identity binding")
     return len(rows)
 
 
@@ -99,6 +102,22 @@ def websub_smoke():
     raise ValueError("modified upload accepted")
 
 
+def youtube_scope_smoke():
+    """Build a URL locally using fixture settings. Never navigate or read .env."""
+    subprocess.run([sys.executable, "-I", "-B", "-c", """
+import sys
+from urllib.parse import parse_qs, urlsplit
+sys.path.insert(0, sys.argv[1])
+from web.shared.youtube_oauth import build_youtube_oauth_url, settings
+query = parse_qs(urlsplit(build_youtube_oauth_url("fixture")).query)
+if (settings.YOUTUBE_OPENID_ENABLED is not False or "nonce" in query
+        or query.get("scope") != ["https://www.googleapis.com/auth/youtube.force-ssl"]):
+    sys.exit(1)
+""", str(ROOT)], env={"PYTHON_DOTENV_DISABLED": "1", "SESSION_SECRET": "fixture",
+                      "YOUTUBE_OPENID_ENABLED": "true"}, timeout=10, check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def discord_smoke():
     """Reject leftover integration entry points on the deployed checkout."""
     for path in ("bot/services/stream/discord.py", "bot/services/stream/discord_settings.py",
@@ -118,6 +137,7 @@ def verify(sha, version, since):
     migrations = database_ready()
     websub_smoke()
     discord_smoke()
+    youtube_scope_smoke()
     until = int(time.time())
     require(15 <= until - since <= 180, "invalid startup window")
     rows = run("journalctl", "--no-pager", "-u", UNIT, "_SYSTEMD_INVOCATION_ID=" + token,
@@ -132,7 +152,7 @@ def verify(sha, version, since):
         ready += int("Application startup complete" in message)
     require(state(sha, version, since) == (token, pid), "service changed during check")
     print(json.dumps(dict(sha=sha, invocation=token, pid=pid, since_epoch=since, until_epoch=until,
-                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, discord_stream_routes=0, migrations=migrations)))
+                          records=len(rows), startup=ready, errors=errors, health=True, login=True, websub=True, openid_disabled=True, discord_stream_routes=0, migrations=migrations)))
     require(ready == 1 and errors == 0, "startup marker or error count failed")
 
 

@@ -5,6 +5,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
+from config.settings import settings
 from config.version import APP_VERSION, get_deployment_stamp
 from web.shared.markdown import render_markdown
 from web.admin.auth import get_csrf_token, is_admin_authenticated
@@ -24,6 +25,7 @@ def channel_presentation(request):
     access = getattr(request.state, 'channel_access', None)
     return {
         'moderator_mode': bool(access),
+        'youtube_openid_enabled': settings.YOUTUBE_OPENID_ENABLED,
         'channel_root': f"/me/mod/{access['broadcaster_id']}" if access else '/channel',
         'can_moderate': not access or access['permission'] in ('edit', 'super'),
         'can_customize': can_customize_channel(access),

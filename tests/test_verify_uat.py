@@ -54,6 +54,7 @@ def test_summary_only(startup, capsys):
     output = capsys.readouterr().out
     assert '"discord_stream_routes": 0' in output
     assert '"websub": true' in output
+    assert '"openid_disabled": true' in output
     assert '"startup": 1' in output and '"errors": 0' in output and "Application" not in output
 
 
@@ -80,7 +81,7 @@ def test_wrong_health(startup, monkeypatch):
         startup()
 
 
-@pytest.mark.parametrize("case", ["ok", "legacy", "missing", "wrong", "extra", "absent_table"])
+@pytest.mark.parametrize("case", ["ok", "legacy", "missing", "wrong", "extra", "absent_table", "unexpected_binding"])
 def test_database_readiness(tmp_path, monkeypatch, case):
     from storage.migrations import MIGRATIONS
 
@@ -93,6 +94,9 @@ def test_database_readiness(tmp_path, monkeypatch, case):
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT)")
     db.executemany("INSERT INTO schema_migrations VALUES (?, ?)", [(m.version, m.name) for m in MIGRATIONS])
+    db.execute("CREATE TABLE youtube_chat_connections(google_subject_key, google_client_id)")
+    if case == "unexpected_binding":
+        db.execute("INSERT INTO youtube_chat_connections VALUES (NULL, 'fixture')")
     db.execute("CREATE TABLE discord_stream_posts(broadcaster_id, stream_id, guild_id, channel_id, message_id)")
     if case != "absent_table":
         db.execute("CREATE TABLE custom_command_revisions(broadcaster_id TEXT, last_revision INTEGER)")

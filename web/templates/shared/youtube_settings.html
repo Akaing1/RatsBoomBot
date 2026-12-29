@@ -14,16 +14,23 @@
                     <span data-youtube-settings-status class="toggle-status {% if youtube_chat.status == 'live' and not youtube_chat.reauth_required %}enabled{% endif %}">{% if youtube_chat.reauth_required %}Disconnected — reauthorize YouTube{% elif youtube_chat.status == "live" %}Receiving chat{% elif youtube_chat.connected %}Linked{% elif youtube_chat.configured %}Not linked{% else %}Unavailable{% endif %}</span>
                 </div>
 
+                {% if youtube_chat.generation %}
+                <p class="panel-description">Connecting requests OpenID to verify your Google account and YouTube access to read live chat and send your replies. We store a coded account identifier. We do not request email or profile access. Disconnect first to switch accounts.</p>
+                {% endif %}
                 {% if youtube_chat.connected %}
+                    {% if youtube_chat.generation and not youtube_chat.identity_verified %}
+                        <p class="panel-description">Reconnect this channel to verify its Google account. Your current link remains active until disconnected.</p>
+                    {% endif %}
                     <div class="channel-user-details youtube-channel-details">
                         <div><span>Linked channel</span><strong>{{ youtube_chat.channel_title }}</strong></div>
                         <div><span>YouTube channel ID</span><strong>{{ youtube_chat.channel_id }}</strong></div>
                         <div><span>Chat status</span><strong data-youtube-settings-detail>{{ youtube_chat.detail }}</strong></div>
                     </div>
                     <div class="toggle-actions">
-                        <a class="button secondary" href="/channel/youtube/connect">Reconnect YouTube</a>
-                        <form method="post" action="/channel/youtube/disconnect" data-channel-title="{{ youtube_chat.channel_title | e }}" onsubmit="return confirm('Disconnect ' + this.dataset.channelTitle + ' from combined chat?');">
+                        <a class="button secondary" href="/channel/youtube/connect{% if youtube_chat.generation %}?generation={{ youtube_chat.generation }}{% endif %}">Reconnect YouTube</a>
+                        <form method="post" action="/channel/youtube/disconnect" data-channel-title="{{ youtube_chat.channel_title | e }}" onsubmit="return confirm('Disconnect ' + this.dataset.channelTitle + ' from {% if youtube_chat.generation %}RatsBoomBot? This stops YouTube chat and discovery here. Google access remains.{% else %}combined chat?{% endif %}');">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                            {% if youtube_chat.generation %}<input type="hidden" name="generation" value="{{ youtube_chat.generation }}">{% endif %}
                             <button class="button danger" type="submit">Disconnect YouTube</button>
                         </form>
                     </div>
@@ -44,10 +51,15 @@
                     {% endif %}
                 {% elif youtube_chat.configured %}
                     <p class="panel-description">Authorization lets RatsBoomBot discover your active livestream, display its chat, and send messages you submit from the dashboard.</p>
-                    <a class="button primary" href="/channel/youtube/connect">Connect YouTube Channel</a>
+                    <a class="button primary" href="/channel/youtube/connect{% if youtube_chat.generation %}?generation={{ youtube_chat.generation }}{% endif %}">Connect YouTube Channel</a>
                 {% else %}
                     <p class="panel-description">YouTube integration has not been configured on this deployment yet.</p>
                     <p class="panel-description">Your bot administrator needs to enable it before you can connect your channel. <a class="settings-help-link" href="{{ channel_root | default('/channel') }}/help#youtube-setup">YouTube setup help</a></p>
+                {% endif %}
+                {% if youtube_chat.generation %}
+                <p class="panel-description">Disconnecting here leaves Google access in place. To remove it, open
+                    <a class="settings-help-link" href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Google Account connections</a>
+                    and select RatsBoomBot. Removing access can disconnect other channels using the same Google account for this app.</p>
                 {% endif %}
             </article>
 
