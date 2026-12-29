@@ -12,10 +12,10 @@ from web.shared.common import templates
 from web.shared.live_chat import stream_chat_events
 from web.shared.markdown import render_markdown
 from web.state import get_bot, get_db
-from web.viewer.auth import viewer_user_id
+from web.viewer.auth import GAMBLE_RESULT_KEY, viewer_user_id
 from web.viewer.moderation import mod_bar_channels
 from web.viewer.routers import (
-    GAMBLE_RESULT_KEY, SHOP_RESULTS, SHOP_WEAPONS, profile_pets, profile_viewer_id, streamer_dashboard_url,
+    SHOP_RESULTS, SHOP_WEAPONS, profile_pets, profile_viewer_id, streamer_dashboard_url,
 )
 
 router = APIRouter()
@@ -197,7 +197,13 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
     actions_signed_in = gamble_available
     shop_signed_in = shop_available
     gamble_result = request.session.get(GAMBLE_RESULT_KEY) if actions_signed_in and request.query_params.get("tab") in {"activity", "gamble"} else None
-    if gamble_result is not None and gamble_result.get("channel_id") == broadcaster_id:
+    if gamble_result is not None and (
+        not isinstance(gamble_result, dict) or gamble_result.get("viewer_id") != signed_in_user_id
+    ):
+        # Discard results from another viewer or older cookies without an owner.
+        request.session.pop(GAMBLE_RESULT_KEY, None)
+        gamble_result = None
+    elif gamble_result is not None and gamble_result.get("channel_id") == broadcaster_id:
         request.session.pop(GAMBLE_RESULT_KEY, None)
     else:
         gamble_result = None
