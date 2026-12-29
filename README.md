@@ -6,11 +6,12 @@ The project is privately operated for Ninjakaing and a growing group of stream c
 
 The [working version](config/version.py) is **19.0.6** on `release/19.0.0`. The latest published release is **v19.0.3**.
 
-### Discord stream notification foundation
+### Discord and social integrations
 
-The 19.0.6 candidate includes [Discord delivery safeguards](docs/discord-streams.md).
-The Twitch live handler has no destinations and exits without sending anything.
-Migration 102 records delivery attempts. Streamer settings are still in development.
+The 19.0.6 release retains the original patch-note and social-link behavior.
+The newer Discord stream-notification, settings, media, and viewer-linking work
+is preserved for selective synchronization into the v20 staging line and is not
+activated in this v19 release.
 
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 
@@ -357,7 +358,7 @@ League statistics are stored separately in `.data/league.db`. This database cont
 
 Migrations run automatically during startup. The authoritative ordered registry is [`storage/migrations/__init__.py`](storage/migrations/__init__.py). It includes the original engagement schema, Boss Hunt progression, achievements, YouTube chat, viewer sessions, quotes, global pets, and raid-browser settings.
 
-Migrations 81–85 add custom commands and counters, moderation observations, guided setup, and recent Stream Together partners. Migrations 86–90 add pet XP tracking, Loyalty Gain progression, the Gamble Luck cap, Mimic participation, and daily recap counters. Migrations 97–98 extend daily and yearly recap tracking. Migration 101 adds a per-channel custom command revision counter so deleting and recreating a command cannot reuse the previous revision. Applied migration versions and names are recorded in `schema_migrations`.
+Migrations 81–85 add custom commands and counters, moderation observations, guided setup, and recent Stream Together partners. Migrations 86–90 add pet XP tracking, Loyalty Gain progression, the Gamble Luck cap, Mimic participation, and daily recap counters. Migrations 97–98 extend daily and yearly recap tracking. Migration 101 adds a per-channel custom command revision counter so deleting and recreating a command cannot reuse the previous revision. Migrations 102–106 are retained with their original numbers and schemas for selective v20 synchronization; they are not an activation claim for this v19 release and must not be replayed. Reconcile future migration numbers against the current registry before review. Applied migration versions and names are recorded in `schema_migrations`.
 
 Migrations are grouped into core, loyalty, achievements, Boss Hunts, and pets while retaining one global version sequence. See the [migration contributor guide](docs/migrations.md) for numbering, registration, upgrade tests, and recovery. Use a new migration for schema changes instead of rebuilding the production database.
 

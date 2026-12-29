@@ -3065,7 +3065,6 @@ async def channel_customization_page(request: Request):
                 services.features.get_profile_features(broadcaster_id),
                 services.features.get_global_groups(broadcaster_id),
                 services.features.get_global_commands(broadcaster_id), profile=profile,
-                include_discord=not getattr(request.state, "channel_access", None),
             )),
             "toggle_result": request.query_params.get("toggle_result"),
             "toggle_message": request.query_params.get("toggle_message"),

@@ -1,9 +1,0 @@
-{% if discord_link_enabled and discord_viewer_binding %}
-<section class="mod-bar panel account-discord" data-viewer-discord data-binding="{{ discord_viewer_binding }}" data-csrf="{{ csrf_token }}" hidden aria-label="Discord account">
-    <header class="mod-bar-heading"><h2>Discord account</h2></header>
-    <p role="status" tabindex="-1"></p>
-    <div data-actions></div>
-    <ul data-balances hidden aria-label="Your channel balances"></ul>
-</section>
-<script src="/static/js/viewer-discord.js?v={{ deployment_stamp() }}" defer></script>
-{% endif %}
