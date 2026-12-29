@@ -4,6 +4,7 @@ import re
 from fastapi import Request
 
 
+GAMBLE_RESULT_KEY = "viewer_gamble_result"
 VIEWER_OAUTH_STATE_KEY = "viewer_oauth_state"
 VIEWER_OAUTH_NEXT_KEY = "viewer_oauth_next"
 VIEWER_USER_ID_KEY = "viewer_user_id"
@@ -33,5 +34,5 @@ def viewer_user_id(request: Request) -> str | None:
 
 
 def logout_viewer(request: Request) -> None:
-    for key in (VIEWER_USER_ID_KEY, VIEWER_USER_LOGIN_KEY, VIEWER_USER_DISPLAY_NAME_KEY, VIEWER_SERVER_TOKEN_KEY, VIEWER_OAUTH_STATE_KEY, VIEWER_OAUTH_NEXT_KEY):
+    for key in (GAMBLE_RESULT_KEY, VIEWER_USER_ID_KEY, VIEWER_USER_LOGIN_KEY, VIEWER_USER_DISPLAY_NAME_KEY, VIEWER_SERVER_TOKEN_KEY, VIEWER_OAUTH_STATE_KEY, VIEWER_OAUTH_NEXT_KEY):
         request.session.pop(key, None)

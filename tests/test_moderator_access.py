@@ -160,6 +160,7 @@ async def test_new_chatter_can_use_mod_bar_without_channel_activity(setup, monke
     from web.viewer import routers
     client, session, db, note, _ = setup
     client._transport.app.include_router(routers.router)
+    monkeypatch.setattr(routers, "get_db", lambda: db)
     monkeypatch.setattr(routers, 'get_bot', lambda: SimpleNamespace(services=SimpleNamespace(
         chatter_stats=SimpleNamespace(get_global_profile=AsyncMock(return_value=None)))))
     assert 'Mod Bar' not in (await client.get('/me')).text
@@ -168,7 +169,9 @@ async def test_new_chatter_can_use_mod_bar_without_channel_activity(setup, monke
     assert page.status_code == 200
     assert 'Mod Bar' in page.text and 'href="/me/mod/1"' in page.text
     await revoke_viewer_session(db, session['viewer_server_token'])
-    assert 'Mod Bar' not in (await client.get('/me')).text
+    revoked = await client.get('/me')
+    assert revoked.status_code == 303 and revoked.headers['location'] == '/me/connect'
+    assert 'Mod Bar' not in revoked.text
 
 
 @pytest.mark.asyncio

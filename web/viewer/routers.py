@@ -16,6 +16,7 @@ from web.shared.oauth import build_viewer_oauth_url, exchange_code_for_token, fe
 from web.state import get_bot, get_db
 from web.viewer.moderation import mod_bar_channels
 from web.viewer.auth import (
+    GAMBLE_RESULT_KEY,
     VIEWER_USER_DISPLAY_NAME_KEY,
     VIEWER_OAUTH_NEXT_KEY,
     VIEWER_SERVER_TOKEN_KEY,
@@ -29,7 +30,6 @@ from web.viewer.auth import (
 
 router = APIRouter()
 PRIVATE_HEADERS = {"Cache-Control": "no-store"}
-GAMBLE_RESULT_KEY = "viewer_gamble_result"
 SHOP_WEAPONS = (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES)
 SHOP_RESULTS = {
     "bought": "Weapon purchased. Your inventory and balance are updated.",
@@ -109,9 +109,41 @@ async def streamer_dashboard_url(request: Request, services, user_id: str) -> st
     return f"{settings.DASHBOARD_BASE_URL.rstrip('/')}{destination}"
 
 
+async def profile_viewer_id(request: Request, *, private: bool = False) -> str | None:
+    """A signed cookie can outlive its server-side viewer session."""
+    user_id = viewer_user_id(request)
+    if user_id is None:
+        return None
+    db = get_db()
+    if db is None:
+        if private:
+            raise HTTPException(503, "Chatter profiles are temporarily unavailable.", headers=PRIVATE_HEADERS)
+        return None
+    if not await valid_viewer_session(db, user_id, request.session.get(VIEWER_SERVER_TOKEN_KEY)):
+        logout_viewer(request)
+        return None
+    return user_id
+
+
+async def profile_pets(services, profile: dict, *, owner: bool) -> dict:
+    """Keep owner-only collection details out of the shared profile object."""
+    user_id = profile["identity"]["user_id"]
+    pets = getattr(services, "pets", None)
+    collection = getattr(pets, "get_collection", None)
+    rates = getattr(pets, "get_summon_rates", None)
+    unobtained = getattr(pets, "get_unobtained_pets", None)
+    return {
+        **profile,
+        "pet": await pets.get_equipped_pet(user_id) if pets is not None else None,
+        "pets": await collection(user_id) if callable(collection) else [],
+        "pet_rates": await rates() if callable(rates) else [],
+        "unobtained_pets": await unobtained(user_id) if owner and callable(unobtained) else None,
+    }
+
+
 @router.get("/me", response_class=HTMLResponse)
 async def my_account(request: Request):
-    user_id = viewer_user_id(request)
+    user_id = await profile_viewer_id(request, private=True)
     if user_id is None:
         return RedirectResponse("/me/connect", status_code=303, headers=PRIVATE_HEADERS)
 
@@ -123,14 +155,7 @@ async def my_account(request: Request):
     mod_channels = await mod_bar_channels(request)
     profile = await runtime_bot.services.chatter_stats.get_global_profile(user_id)
     if profile is not None and str(profile["identity"]["user_id"]) == user_id:
-        pets = getattr(runtime_bot.services, "pets", None)
-        profile["pet"] = await pets.get_equipped_pet(user_id) if pets is not None else None
-        collection = getattr(pets, "get_collection", None)
-        profile["pets"] = await collection(user_id) if callable(collection) else []
-        unobtained = getattr(pets, "get_unobtained_pets", None)
-        profile["unobtained_pets"] = await unobtained(user_id) if callable(unobtained) else []
-        rates = getattr(pets, "get_summon_rates", None)
-        profile["pet_rates"] = await rates() if callable(rates) else []
+        profile = await profile_pets(runtime_bot.services, profile, owner=True)
         return templates.TemplateResponse(
             request=request,
             name="public/chatter_profile.html",
@@ -306,12 +331,12 @@ async def viewer_gamble(
 
     balance = await services.points.get_points(broadcaster_id, user_id)
     if amount == "all" and bet != balance:
-        request.session[GAMBLE_RESULT_KEY] = {
-            "channel_id": broadcaster_id, "message": "Your balance changed. No bet was placed. Review your balance and try again.",
+        result = {
+            "message": "Your balance changed. No bet was placed. Review your balance and try again.",
         }
     elif bet <= 0 or bet > balance:
         message = "You have no points to gamble." if balance <= 0 else "Enter a bet within your current balance."
-        request.session[GAMBLE_RESULT_KEY] = {"channel_id": broadcaster_id, "message": message}
+        result = {"message": message}
     else:
         pets = getattr(services, "pets", None)
         benefits = await pets.gamble_benefits(user_id) if pets is not None else GambleBenefits()
@@ -321,14 +346,15 @@ async def viewer_gamble(
             bet * 2 if won else 0, game="gamble", with_refund=True, gamble_benefits=benefits,
             channel_name=str(profile["channel"]["login"]),
         )
-        request.session[GAMBLE_RESULT_KEY] = (
-            {"channel_id": broadcaster_id, "message": "Your balance changed before the bet was placed. Please try again."}
+        result = (
+            {"message": "Your balance changed before the bet was placed. Please try again."}
             if settlement is None else {
-                "channel_id": broadcaster_id, "won": won, "bet": bet, "balance": settlement[0],
+                "won": won, "bet": bet, "balance": settlement[0],
                 "refund": settlement[1],
             }
         )
 
+    request.session[GAMBLE_RESULT_KEY] = {"viewer_id": user_id, "channel_id": broadcaster_id, **result}
     return RedirectResponse(f"/chatters/{profile['identity']['login']}/channels/{profile['channel']['login']}?tab=activity", status_code=303, headers=PRIVATE_HEADERS)
 
 
