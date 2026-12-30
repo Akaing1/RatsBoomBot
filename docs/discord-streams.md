@@ -31,3 +31,9 @@ own opt-in. Both categories share duplicate protection.
 
 References: [webhook API](https://docs.discord.com/developers/resources/webhook)
 and [rate limits](https://docs.discord.com/developers/topics/rate-limits).
+
+The viewer clip adapter remains unscheduled. When supplied with a test source,
+it checks up to 50 clips per minute per owner. A second page uses the next
+minute’s check and requires unchanged consent. Cursors expire after two minutes.
+Clips older than five minutes, downtime clips and busy windows beyond two pages
+can be missed. A remaining cursor on page two produces a warning without IDs.
