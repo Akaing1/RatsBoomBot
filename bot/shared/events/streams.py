@@ -14,7 +14,7 @@ class StreamEvents(commands.Component):
 
     def __init__(self, bot):
         self.bot = bot
-        self.discord = DiscordStreams()
+        self.discord = getattr(getattr(bot, "services", None), "discord", None) or DiscordStreams()
 
     @commands.Component.listener("stream_online")
     async def notify_discord(self, payload) -> None:

@@ -30,7 +30,8 @@ class UploadQuotaExceeded(Exception):
 
 
 class UploadTrigger:
-    def __init__(self, services, discord, budget, lookup, videos_list, *, now=lambda: datetime.now(UTC)):
+    def __init__(self, services, discord, budget, lookup, videos_list, *, now=lambda: datetime.now(UTC),
+                 sleep=asyncio.sleep):
         self.services = services
         self.discord = discord
         self.budget = budget
@@ -38,16 +39,51 @@ class UploadTrigger:
         self.videos_list = videos_list
         self.now = now
         self.lock = asyncio.Lock()
+        self._sleep = sleep
+        self._worker = None
+        self._lifecycle = asyncio.Lock()
+
+    def _enabled(self):
+        chat = getattr(self.services, "live_chat", None)
+        return bool(getattr(self.services, "upload_trigger", self) is self
+                    and not getattr(chat, "_youtube_budget_failed", False)
+                    and getattr(chat, "discovery_budget", self.budget) is self.budget
+                    and settings.DISCORD_MEDIA_ENABLED and settings.DISCORD_WEBHOOK_KEY
+                    and self.budget and callable(self.lookup) and callable(self.videos_list)
+                    and callable(getattr(self.discord, "verified_uploads", None))
+                    and getattr(self.services, "db", None)
+                    and callable(getattr(getattr(self.services, "broadcasters", None), "get_broadcaster", None)))
+
+    async def start(self):
+        async with self._lifecycle:
+            if self._enabled() and (self._worker is None or self._worker.done()):
+                self._worker = asyncio.create_task(self._run(), name="youtube-upload-retry")
+
+    async def stop(self):
+        async with self._lifecycle:
+            if self._worker is not None:
+                self._worker.cancel()
+                await asyncio.gather(self._worker, return_exceptions=True)
+                self._worker = None
+
+    async def _run(self):
+        while self._enabled():
+            try:
+                await self.retry_pending()
+            except Exception:
+                logging.getLogger("RatBoomBot").warning("[Discord] Upload retry tick deferred.")
+            if self._enabled():
+                await self._sleep(60)
 
     async def notify(self, owner: str, body: bytes, signature: str) -> int:
         """Process only IDs in this signed hint. Return settled IDs, not message count.
 
         Invalid hints raise ValueError. Retries use the same durable queue as signed replays. Each videos_list(link, query) call must issue one request.
         """
-        if not settings.DISCORD_MEDIA_ENABLED or not self.budget or not settings.DISCORD_WEBHOOK_KEY:
+        if not self._enabled():
             return 0
         link = self.lookup(owner)
-        broadcaster = self.services.broadcasters.get_broadcasters().get(owner)
+        broadcaster = self.services.broadcasters.get_broadcaster(owner)
         if not link or link.broadcaster_id != owner or not link.connected_at or broadcaster is None:
             return 0
         try:
@@ -62,7 +98,7 @@ class UploadTrigger:
 
     async def retry_pending(self):
         """One bounded tick. No task scheduled or callback registered by default."""
-        if not settings.DISCORD_MEDIA_ENABLED or not self.budget or not settings.DISCORD_WEBHOOK_KEY:
+        if not self._enabled():
             return 0
         async with self.lock:
             now = int(self.now().timestamp())
@@ -77,9 +113,11 @@ class UploadTrigger:
                 groups.setdefault((owner, channel, binding), []).append(video)
             settled = 0
             for (owner, channel, binding), ids in groups.items():
-                link = self.lookup(owner)
-                broadcaster = self.services.broadcasters.get_broadcasters().get(owner)
+                if not self._enabled():
+                    break
                 try:
+                    link = self.lookup(owner)
+                    broadcaster = self.services.broadcasters.get_broadcaster(owner)
                     if (link and link.broadcaster_id == owner and link.channel_id == channel
                             and link.connected_at and broadcaster is not None
                             and link.enabled_at <= self.now() < link.expires_at):
@@ -98,8 +136,8 @@ class UploadTrigger:
         owner = link.broadcaster_id
 
         def current():
-            return (settings.DISCORD_MEDIA_ENABLED and self.lookup(owner) == link
-                    and self.services.broadcasters.get_broadcasters().get(owner) is broadcaster
+            return (self._enabled() and self.lookup(owner) == link
+                    and self.services.broadcasters.get_broadcaster(owner) is broadcaster
                     and link.enabled_at <= self.now() < link.expires_at)
 
         routes = await self._routes(link)

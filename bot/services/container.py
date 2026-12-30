@@ -1,3 +1,5 @@
+from bot.services.channels.youtube_uploads import UploadTrigger
+from bot.services.stream.discord import DiscordStreams
 from bot.services.channels.custom_commands import CustomCommandService
 import asyncio
 import logging
@@ -23,9 +25,13 @@ LOGGER = logging.getLogger("RatBoomBot")
 
 class ServiceContainer:
 
-    def __init__(self, bot, db, broadcaster_ids, league_db=None):
+    def __init__(self, bot, db, broadcaster_ids, league_db=None, *, upload_lookup=None, videos_list=None):
         self.bot = bot
         self.db = db
+        self.discord = DiscordStreams()
+        self._upload_lookup = upload_lookup
+        self._videos_list = videos_list
+        self.upload_trigger = None
         self._command_cleanup_task = None
 
         LOGGER.info("[Services] Creating service container.")
@@ -143,6 +149,16 @@ class ServiceContainer:
 
             LOGGER.info("[Services] %s started.", name)
 
+        # Discovery owns the project budget and initializes it in LiveChatService.start.
+        # No subscription registry or provider transport is installed by default.
+        if (settings.DISCORD_MEDIA_ENABLED and settings.DISCORD_WEBHOOK_KEY
+                and callable(self._upload_lookup) and callable(self._videos_list)
+                and not self.live_chat._youtube_budget_failed and self.live_chat.discovery_budget is not None):
+            if self.upload_trigger is None:
+                self.upload_trigger = UploadTrigger(self, self.discord, self.live_chat.discovery_budget,
+                                                    self._upload_lookup, self._videos_list)
+            await self.upload_trigger.start()
+
         self.raid_bosses.start_holiday_clock()
         self._start_command_cleanup()
         LOGGER.info("[Services] Background services started.")
@@ -170,6 +186,9 @@ class ServiceContainer:
 
     async def stop(self) -> None:
         LOGGER.info("[Shutdown] Stopping services.")
+        if self.upload_trigger is not None:
+            await self.upload_trigger.stop()
+            self.upload_trigger = None
         await self._stop_command_cleanup()
 
         services = (
