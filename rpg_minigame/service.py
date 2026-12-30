@@ -5,6 +5,7 @@ import math
 import random
 import re
 import unicodedata
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -84,6 +85,14 @@ BOSS_TYPES = frozenset({"melee", "ranged", "magic"})
 ALL_WEAPON_TYPE = "all"
 ITEM_ALIASES = {"sword": "basic_sword", "bow": "basic_bow", "tome": "apprentice_tome", "spellbook": "apprentice_tome", "refined_tome": "enchanted_tome", "refined_spellbook": "enchanted_tome", "masterwork_tome": "archmage_grimoire", "masterwork_spellbook": "archmage_grimoire", "power": "potion", "power_potion": "potion", "secondwind": "second_wind", "lucky": "lucky_dice", "dice": "lucky_dice", "fool": "fools_card", "fool_card": "fools_card", "the_fools_card": "fools_card", "ancient": "ancient_pact", "pact": "ancient_pact", "flag": "flag_bearer", "flag_bearer": "flag_bearer", "flag_bearers_will": "flag_bearer", "blessing_of_the_gods": "blessing", "heaven": "heavens_judgement", "heavens_judgement": "heavens_judgement", "heaven's_judgement": "heavens_judgement", "fools_dagger": "fools_dagger", "the_fool's_dagger": "fools_dagger", "brutalizer": "obsidian_brutalizer", "faithless": "forgotten_daggers", "forgotten_daggers_of_the_faithless": "forgotten_daggers", "yggdrasil": "branch_of_yggdrasil", "archmage's_grimoire": "archmage_grimoire", "archmage’s_grimoire": "archmage_grimoire"}
 ITEM_IGNORABLE_PATTERN = re.compile(r"[\u200B-\u200D\u2060\uFE00-\uFE0F\uFEFF\U000E0100-\U000E01EF]")
+CONSUMABLE_COLUMNS = {
+    "potion": "potion_attacks_remaining",
+    "second_wind": "second_wind_charges",
+    "berserk": "berserk_charges",
+    "lucky_dice": "lucky_dice_charges",
+    "fools_card": "fools_card_charges",
+}
+MAX_BUY_QUANTITY = 99
 BUFF_ITEMS = frozenset({"potion", "second_wind", "berserk", "lucky_dice", "fools_card", "blessing", "ancient_pact", "flag_bearer"})
 CRAFTING_RECIPES = {
     "refined_sword": "basic_sword", "refined_bow": "basic_bow", "enchanted_tome": "apprentice_tome",
@@ -142,6 +151,22 @@ class RaidAttackResult:
 
 
 class RaidBossService(LiveMimic):
+    # A name change must not split rewards or reorder tied damage.
+    _CONTRIBUTORS = """
+        SELECT user_id, MAX(username) AS username, SUM(damage) AS total_damage
+        FROM raid_boss_contributions
+        WHERE event_id = ?
+        GROUP BY user_id
+        ORDER BY total_damage DESC, user_id
+    """
+
+    @staticmethod
+    def damage_range(config: RaidBossConfig, ancient_pact_active: bool, lucky_dice_uses: int) -> tuple[int, int]:
+        standard_base_damage_max = config.base_damage_max + (config.ancient_pact_ceiling_bonus if ancient_pact_active else 0)
+        base_damage_min = round(config.base_damage_min * config.lucky_dice_floor_multiplier ** lucky_dice_uses)
+        base_damage_max = round(standard_base_damage_max * config.lucky_dice_ceiling_multiplier ** lucky_dice_uses)
+        return base_damage_min, base_damage_max
+
 
     PRE_SPAWN_SECONDS = 10 * 60
     AUTOMATIC_WARNING_SECONDS = 20 * 60
@@ -717,7 +742,7 @@ class RaidBossService(LiveMimic):
 
         async with self.db.acquire() as connection:
             prior = await connection.fetchone(
-                "SELECT COUNT(*) AS attacks, COALESCE(SUM(CASE WHEN buff_used = 'berserk' THEN 1 ELSE 0 END), 0) AS berserks, COALESCE(SUM(overdrive_attempted), 0) AS overdrive_attempts, COALESCE(SUM(CASE WHEN overdrive_consumable = 'second_wind' THEN 1 ELSE 0 END), 0) AS overdrive_second_winds FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?",
+                "SELECT COUNT(*) AS attacks, COALESCE(SUM(CASE WHEN buff_used = 'berserk' THEN 1 ELSE 0 END), 0) AS berserks, COALESCE(SUM(CASE WHEN buff_used = 'flag_bearer' THEN 1 ELSE 0 END), 0) AS flag_sacrifices, COALESCE(SUM(overdrive_attempted), 0) AS overdrive_attempts, COALESCE(SUM(CASE WHEN overdrive_consumable = 'second_wind' THEN 1 ELSE 0 END), 0) AS overdrive_second_winds FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?",
                 (event.id, stream_id, user_id)
             )
             brutalizer = await connection.fetchone("SELECT COUNT(*) AS attacks FROM raid_boss_attacks WHERE event_id = ? AND user_id = ? AND weapon = 'obsidian_brutalizer'", (event.id, user_id))
@@ -735,6 +760,11 @@ class RaidBossService(LiveMimic):
                 flag_weapons = await connection.fetchall("SELECT item_id FROM raid_boss_inventory WHERE broadcaster_id IN (?, '') AND user_id = ? AND quantity > 0 AND durability > 0", (broadcaster_id, str(flag_bearer["user_id"])))
 
         attack_number = int(prior["attacks"]) + 1
+
+        # Raising the flag forfeits the attack allowance for this encounter and
+        # stream, even when an unused Second Wind or Overdrive charge remains.
+        if int(prior["flag_sacrifices"]) > 0:
+            return RaidAttackResult(0, event.current_hp, event.boss_name, weapon, False, False, error=f"You sacrificed your attack with {config.item_names.flag_bearer}. {config.item_names.second_wind} cannot grant another attack against this boss this stream.")
 
         if attack_number > 2 or (attack_number == 2 and second_wind_charges <= 0 and int(prior["overdrive_second_winds"]) <= 0):
             return RaidAttackResult(0, event.current_hp, event.boss_name, weapon, False, False, error="You already attacked during this stream.")
@@ -796,9 +826,7 @@ class RaidBossService(LiveMimic):
         fools_card_uses += int(overdrive_consumable == "fools_card")
         lucky_dice_used = lucky_dice_uses > 0
         ancient_pact_active = effects is not None and effects["ancient_pact_username"] is not None
-        standard_base_damage_max = config.base_damage_max + (config.ancient_pact_ceiling_bonus if ancient_pact_active else 0)
-        base_damage_min = round(config.base_damage_min * config.lucky_dice_floor_multiplier ** lucky_dice_uses)
-        base_damage_max = round(standard_base_damage_max * config.lucky_dice_ceiling_multiplier ** lucky_dice_uses)
+        base_damage_min, base_damage_max = self.damage_range(config, ancient_pact_active, lucky_dice_uses)
         damage = random.randint(base_damage_min, base_damage_max)
         weapon_passive = None
         weapon_passive_damage = 0
@@ -861,10 +889,10 @@ class RaidBossService(LiveMimic):
         if critical_hit:
             damage_multipliers.append(config.critical_multiplier)
 
-        damage = self.apply_damage_multipliers(damage, tuple(damage_multipliers))
-
         if weapon_used == "forgotten_daggers":
             damage += weapon_passive_damage
+
+        damage = self.apply_damage_multipliers(damage, tuple(damage_multipliers))
 
         if self.pets is not None:
             damage += (damage * await self.pets.bonus_bps(user_id, RAID_DAMAGE)) // 10_000
@@ -1086,15 +1114,33 @@ class RaidBossService(LiveMimic):
             (count, max_durability, channel, user, weapon)
         )
 
-    async def buy(self, broadcaster_id: str, user_id: str, username: str, item_id: str, config: RaidBossConfig, stream_id: str | None = None) -> str | None:
-        item_id = self.normalize_item(item_id, config)
-        costs = {"potion": config.potion_cost, "second_wind": config.second_wind_cost, "berserk": config.berserk_cost, "lucky_dice": config.lucky_dice_cost, "fools_card": config.fools_card_cost, "blessing": config.blessing_cost, "ancient_pact": config.ancient_pact_cost, "flag_bearer": config.flag_bearer_cost}
-        cost = config.overclocked_weapon_cost if item_id in OVERCLOCKED_WEAPON_TYPES else costs.get(item_id, config.weapon_cost)
+    async def buy(
+        self, broadcaster_id: str, user_id: str, username: str, item_id: str | dict[str, int],
+        config: RaidBossConfig, stream_id: str | None = None,
+    ) -> str | None:
+        # A cart accepts only canonical personal consumables. Exclusive items
+        # still go through their individual stock and ownership checks.
+        if isinstance(item_id, dict):
+            cart = item_id.copy()
+            if not cart or not cart.keys() <= CONSUMABLE_COLUMNS.keys():
+                return None
+            if any(type(q) is not int or not 1 <= q <= MAX_BUY_QUANTITY for q in cart.values()):
+                return "invalid_quantity"
+            item_id = None  # No individual stock or weapon path for a cart.
+        else:
+            item_id = self.normalize_item(item_id, config)
+            cart = {item_id: 1} if item_id in CONSUMABLE_COLUMNS else {}
 
-        if item_id not in (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES, *costs):
+        costs = {key: getattr(config, f"{key}_cost") for key in BUFF_ITEMS}
+        if cart:
+            cost = sum(costs[key] * quantity for key, quantity in cart.items())
+        else:
+            cost = config.overclocked_weapon_cost if item_id in OVERCLOCKED_WEAPON_TYPES else costs.get(item_id, config.weapon_cost)
+
+        if not cart and item_id not in (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES, *costs):
             return None
 
-        if self.is_buff(item_id) and stream_id is None:
+        if (cart or self.is_buff(item_id)) and stream_id is None:
             return "stream_required"
 
         event = await self.get_active_event(broadcaster_id) if item_id in {"blessing", "ancient_pact", "flag_bearer"} else None
@@ -1102,8 +1148,18 @@ class RaidBossService(LiveMimic):
         if item_id == "flag_bearer" and event is None:
             return "active_raid_required"
 
-        async with self.db.acquire() as connection, immediate_transaction(connection):
-            if stream_id is not None:
+        # Attacks read flag state before writing the attack. Hold the same
+        # lock so a final attack cannot slip between a purchase and activation.
+        guard = self._shared_inventory_lock if item_id == "flag_bearer" else nullcontext()
+        async with guard, self.db.acquire() as connection, immediate_transaction(connection):
+            if item_id == "flag_bearer":
+                active = await connection.fetchone(
+                    "SELECT 1 FROM raid_boss_events WHERE id = ? AND status = 'active' AND current_hp > 0",
+                    (event.id,),
+                )
+                if not active:
+                    return "active_raid_required"
+            if stream_id is not None and not cart:
                 await connection.execute("DELETE FROM raid_boss_flag_bearers WHERE broadcaster_id = ? AND stream_id != ?", (str(broadcaster_id), str(stream_id)))
             if item_id in {"blessing", "ancient_pact"}:
                 existing = await connection.fetchone("SELECT blessing_user_id, blessing_username, ancient_pact_user_id, ancient_pact_username FROM raid_boss_stream_effects WHERE broadcaster_id = ? AND stream_id = ?", (str(broadcaster_id), str(stream_id)))
@@ -1132,6 +1188,16 @@ class RaidBossService(LiveMimic):
                 if existing_flag is not None:
                     return f"flag_out_of_stock:{existing_flag['username']}"
 
+                usage = await connection.fetchone(
+                    """
+                    SELECT COUNT(*) AS attacks, MAX(buff_used = 'flag_bearer') AS sacrificed
+                    FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?
+                    """,
+                    (event.id, str(stream_id), str(user_id)),
+                )
+                if usage["attacks"] >= 2 or usage["sacrificed"]:
+                    return "flag_attacks_exhausted"
+
                 effects = await connection.fetchone("SELECT blessing_user_id, ancient_pact_user_id FROM raid_boss_stream_effects WHERE broadcaster_id = ? AND stream_id = ?", (str(broadcaster_id), str(stream_id)))
 
                 if effects is not None and str(user_id) in {str(effects["blessing_user_id"]), str(effects["ancient_pact_user_id"])}:
@@ -1151,13 +1217,14 @@ class RaidBossService(LiveMimic):
             )
             await self._ensure_player(connection, broadcaster_id, user_id, username)
 
-            if item_id in {"potion", "second_wind", "berserk", "lucky_dice", "fools_card"}:
-                column = {"potion": "potion_attacks_remaining", "second_wind": "second_wind_charges", "berserk": "berserk_charges", "lucky_dice": "lucky_dice_charges", "fools_card": "fools_card_charges"}[item_id]
-                amount = config.potion_attacks if item_id == "potion" else 1
-                await connection.execute(
-                    f"UPDATE raid_boss_players SET {column} = {column} + ? WHERE broadcaster_id = ? AND user_id = ?",
-                    (amount, str(broadcaster_id), str(user_id))
-                )
+            if cart:
+                for key, quantity in cart.items():
+                    column = CONSUMABLE_COLUMNS[key]
+                    amount = config.potion_attacks * quantity if key == "potion" else quantity
+                    await connection.execute(
+                        f"UPDATE raid_boss_players SET {column} = {column} + ? WHERE broadcaster_id = ? AND user_id = ?",
+                        (amount, str(broadcaster_id), str(user_id))
+                    )
             elif item_id == "flag_bearer":
                 inserted = await connection.fetchone("INSERT INTO raid_boss_flag_bearers (event_id, broadcaster_id, user_id, username, purchased_at, stream_id) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING RETURNING username", (event.id, str(broadcaster_id), str(user_id), username, datetime.now(UTC).isoformat(), str(stream_id)))
 
@@ -1198,9 +1265,9 @@ class RaidBossService(LiveMimic):
             category = "weapons" if item_id in (*BASIC_WEAPON_TYPES, *OVERCLOCKED_WEAPON_TYPES) else "buffs" if item_id in {"blessing", "ancient_pact", "flag_bearer"} else "consumables"
             await connection.execute("""
                 INSERT INTO raid_purchase_totals (user_id, broadcaster_id, category, purchases)
-                VALUES (?, ?, ?, 1)
-                ON CONFLICT(user_id, broadcaster_id, category) DO UPDATE SET purchases = purchases + 1
-            """, (str(user_id), str(broadcaster_id), category))
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, broadcaster_id, category) DO UPDATE SET purchases = purchases + excluded.purchases
+            """, (str(user_id), str(broadcaster_id), category, sum(cart.values()) if cart else 1))
 
         return "purchased"
 
@@ -1287,7 +1354,7 @@ class RaidBossService(LiveMimic):
                 if normalized == configured:
                     return candidate
 
-        return canonical
+        return "fools_card" if normalized in {"fool_s_card", "the_fool_s_card"} else canonical
 
     async def equip(self, broadcaster_id: str, user_id: str, username: str, weapon: str) -> bool:
         weapon = self.normalize_item(weapon)
@@ -1295,7 +1362,7 @@ class RaidBossService(LiveMimic):
         if weapon not in WEAPON_TYPES:
             return False
 
-        async with self.db.acquire() as connection:
+        async with self.db.acquire() as connection, immediate_transaction(connection):
             owned = await connection.fetchone(
                 "SELECT quantity FROM raid_boss_inventory WHERE broadcaster_id = ? AND user_id = ? AND item_id = ? AND quantity > 0",
                 (self.inventory_scope(broadcaster_id, weapon), str(user_id), weapon)
@@ -1323,6 +1390,32 @@ class RaidBossService(LiveMimic):
 
     async def sell(self, broadcaster_id: str, user_id: str, username: str, weapon: str, config: RaidBossConfig) -> str:
         weapon = self.normalize_item(weapon, config)
+
+        if weapon in CONSUMABLE_COLUMNS:
+            # One sale returns half of one current shop purchase. A potion
+            # purchase grants multiple attack charges, so require the full bundle.
+            column = CONSUMABLE_COLUMNS[weapon]
+            charges = config.potion_attacks if weapon == "potion" else 1
+            sale_value = getattr(config, f"{weapon}_cost") // 2
+            if charges <= 0:
+                return "invalid"
+            # Serialize with attacks, which read charges before applying effects.
+            async with self._shared_inventory_lock, self.db.acquire() as connection, immediate_transaction(connection):
+                owned = await connection.fetchone(
+                    f"UPDATE raid_boss_players SET {column} = {column} - ? WHERE broadcaster_id = ? AND user_id = ? AND {column} >= ? RETURNING {column}",
+                    (charges, str(broadcaster_id), str(user_id), charges)
+                )
+                if owned is None:
+                    return "not_owned"
+                await self._add_points(connection, broadcaster_id, user_id, username, sale_value)
+                balance = await connection.fetchone(
+                    "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
+                    (str(broadcaster_id), str(user_id))
+                )
+            return f"sold:{weapon}:{sale_value}:{int(balance['points']) if balance else 0}"
+
+        if weapon in BUFF_ITEMS:
+            return "unsellable"
 
         if weapon not in WEAPON_TYPES:
             return "invalid"
@@ -1377,6 +1470,8 @@ class RaidBossService(LiveMimic):
 
         weapons = [(str(row["item_id"]), int(row["quantity"])) for row in rows]
         equipped = str(player["equipped_weapon"]) if player and player["equipped_weapon"] else None
+        if equipped and not any(item == equipped for item, _ in weapons):
+            equipped = None
         equipped_durability = next((int(row["durability"]) for row in rows if str(row["item_id"]) == equipped), 0)
         potions = {
             "power": int(player["potion_attacks_remaining"]) if player else 0,
@@ -1498,19 +1593,13 @@ class RaidBossService(LiveMimic):
                (SELECT COUNT(DISTINCT user_id) FROM raid_boss_attacks WHERE event_id = events.id) AS unique_attackers,
                (SELECT COALESCE(SUM(damage), 0) FROM raid_boss_contributions WHERE event_id = events.id) AS total_damage
         FROM raid_boss_events AS events
-        WHERE events.broadcaster_id = ?
+        WHERE (events.broadcaster_id = ?1 OR (events.boss_tier = 'mimic' AND events.id IN
+               (SELECT event_id FROM mimic_channels WHERE broadcaster_id = ?1)))
           AND events.status IN ('defeated', 'failed')
         ORDER BY events.id DESC
         LIMIT ?
         """
-        contributor_query = """
-        SELECT username, SUM(damage) AS total_damage
-        FROM raid_boss_contributions
-        WHERE event_id = ?
-        GROUP BY user_id, username
-        ORDER BY total_damage DESC, username COLLATE NOCASE
-        LIMIT 10
-        """
+        contributor_query = self._CONTRIBUTORS + " LIMIT 10"
 
         async with self.db.acquire() as connection:
             rows = await connection.fetchall(query, (str(broadcaster_id), max(1, limit)))
@@ -1540,13 +1629,7 @@ class RaidBossService(LiveMimic):
         if event is None:
             return []
 
-        query = """
-        SELECT MAX(username) AS username, SUM(damage) AS total_damage
-        FROM raid_boss_contributions
-        WHERE event_id = ?
-        GROUP BY user_id
-        ORDER BY total_damage DESC, username COLLATE NOCASE, user_id
-        """
+        query = self._CONTRIBUTORS
 
         async with self.db.acquire() as connection:
             rows = await connection.fetchall(query, (event.id,))
@@ -1559,38 +1642,55 @@ class RaidBossService(LiveMimic):
         if event is None:
             return []
 
-        query = """
-        SELECT MAX(username) AS username, SUM(damage) AS total_damage
-        FROM raid_boss_contributions
-        WHERE event_id = ?
-        GROUP BY user_id
-        ORDER BY total_damage DESC, username COLLATE NOCASE, user_id
-        LIMIT ?
-        """
+        query = self._CONTRIBUTORS + " LIMIT ?"
 
         async with self.db.acquire() as connection:
             rows = await connection.fetchall(query, (event.id, max(1, limit)))
 
         return [(str(row["username"]), int(row["total_damage"])) for row in rows]
 
-    async def get_latest_loot(self, broadcaster_id: str, user_id: str) -> dict[str, object] | None:
+    async def get_latest_loot(self, broadcaster_id: str, user_id: str, *, mimic_only: bool = False) -> dict[str, object] | None:
         query = """
-        SELECT events.id, events.boss_name, summaries.contribution_points, summaries.final_hit_points, summaries.bonus_points
+        SELECT events.id, events.boss_name, events.boss_tier, events.current_hp, summaries.contribution_points, summaries.final_hit_points, summaries.bonus_points
         FROM raid_boss_events AS events
         LEFT JOIN raid_boss_reward_summaries AS summaries
           ON summaries.event_id = events.id
-         AND summaries.user_id = ?
-        WHERE events.broadcaster_id = ?
+         AND summaries.user_id = ?2
+        WHERE (events.broadcaster_id = ?1 OR (events.boss_tier = 'mimic' AND events.id IN
+               (SELECT event_id FROM mimic_channels WHERE broadcaster_id = ?1)))
           AND events.status IN ('defeated', 'failed')
+          AND (?3 = 0 OR events.boss_tier = 'mimic')
         ORDER BY events.id DESC
         LIMIT 1
         """
 
         async with self.db.acquire() as connection:
-            row = await connection.fetchone(query, (str(user_id), str(broadcaster_id)))
+            row = await connection.fetchone(query, (str(broadcaster_id), str(user_id), mimic_only))
 
             if row is None:
                 return None
+
+            if row["boss_tier"] == "mimic":
+                # Match settle_mimic's global ordering. Historical random rolls were never logged.
+                participant = await connection.fetchone("""
+                    WITH ranks AS (
+                        SELECT user_id, ROW_NUMBER() OVER (ORDER BY SUM(damage) DESC, user_id) AS place
+                        FROM mistletoe_2026_contributions GROUP BY user_id
+                    )
+                    SELECT place, EXISTS (
+                        SELECT 1 FROM raid_boss_contributions
+                        WHERE event_id=? AND broadcaster_id=? AND user_id=ranks.user_id
+                    ) AS local FROM ranks WHERE user_id=?
+                """, (row["id"], str(broadcaster_id), str(user_id)))
+                if participant:
+                    reward = mistletoe.finale_reward(int(row["current_hp"]), participant["place"])
+                    return {
+                        "boss_name": row["boss_name"],
+                        "total_points": reward.points_per_participating_channel if participant["local"] else 0,
+                        "global_pet_tickets": reward.global_pet_tickets,
+                        "guaranteed_mythicals": reward.guaranteed_mythicals,
+                        "rank": participant["place"],
+                    }
 
             items = await connection.fetchall(
                 "SELECT item_id FROM raid_boss_reward_items WHERE event_id = ? AND user_id = ? ORDER BY item_id",
@@ -1643,7 +1743,7 @@ class RaidBossService(LiveMimic):
                     await save_difficulty(connection, broadcaster_id, difficulty.after_result(event.max_hp, defeated, int(streams["count"])))
 
                 contributions = await connection.fetchall(
-                    "SELECT user_id, username, SUM(damage) AS damage FROM raid_boss_contributions WHERE event_id = ? GROUP BY user_id, username ORDER BY damage DESC, username COLLATE NOCASE",
+                    self._CONTRIBUTORS,
                     (event.id,)
                 )
 
@@ -1709,13 +1809,7 @@ class RaidBossService(LiveMimic):
     async def _award_victory_drops(self, broadcaster_id: str, event: RaidBossEvent, config: RaidBossConfig) -> tuple[tuple[str, str], ...]:
         async with self.db.acquire() as connection:
             contributors = await connection.fetchall(
-                """
-                SELECT user_id, username, SUM(damage) AS total_damage
-                FROM raid_boss_contributions
-                WHERE event_id = ?
-                GROUP BY user_id, username
-                ORDER BY total_damage DESC, username COLLATE NOCASE
-                """,
+                self._CONTRIBUTORS,
                 (event.id,)
             )
 
@@ -1806,7 +1900,7 @@ class RaidBossService(LiveMimic):
         async with self.db.acquire() as connection:
             return await connection.fetchone(
                 """
-                SELECT players.equipped_weapon, players.potion_attacks_remaining,
+                SELECT inventory.item_id AS equipped_weapon, players.potion_attacks_remaining,
                        players.second_wind_charges, players.berserk_charges,
                        players.lucky_dice_charges, players.fools_card_charges,
                        COALESCE(inventory.durability, 0) AS weapon_durability
@@ -1814,7 +1908,7 @@ class RaidBossService(LiveMimic):
                 LEFT JOIN raid_boss_inventory AS inventory
                   ON inventory.broadcaster_id IN (players.broadcaster_id, '')
                  AND inventory.user_id = players.user_id
-                 AND inventory.item_id = players.equipped_weapon
+                 AND inventory.item_id = players.equipped_weapon AND inventory.quantity > 0
                 WHERE players.broadcaster_id = ? AND players.user_id = ?
                 """,
                 (str(broadcaster_id), str(user_id))

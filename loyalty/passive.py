@@ -6,6 +6,7 @@ from twitchio.exceptions import HTTPException
 
 from bot.profiles import FeatureName, get_active_profile
 from config.settings import settings
+from storage import recap_events
 from storage.transactions import immediate_transaction
 
 LOGGER = logging.getLogger("RatBoomBot")
@@ -47,6 +48,15 @@ class PassivePointsService:
         broadcaster_id = str(broadcaster_id)
         await self.stop_for_stream(broadcaster_id)
         self.permission_retry_at.pop(broadcaster_id, None)
+        try:
+            async with self.db.acquire() as connection:
+                if await recap_events.enabled(connection):
+                    await connection.execute("""
+                        INSERT INTO recap_streams(broadcaster_id,stream_id) VALUES (?,?)
+                        ON CONFLICT DO NOTHING
+                    """, (broadcaster_id, stream_id))
+        except Exception:
+            LOGGER.exception("[Recap] Could not record stream start for %s.", broadcaster_id)
         self.tasks[broadcaster_id] = asyncio.create_task(
             self._run(broadcaster_id, str(stream_id)),
             name=f"passive-points-{broadcaster_id}"
@@ -150,6 +160,13 @@ class PassivePointsService:
         awarded = 0
 
         async with self.db.acquire() as connection:
+            broadcasters = getattr(getattr(self.bot, "services", None), "broadcasters", None)
+            if broadcasters is not None:
+                category = broadcasters.current_category(broadcaster_id, str(stream_id))
+                if category:
+                    await connection.execute("""
+                        INSERT INTO recap_categories VALUES (?,?,?,?) ON CONFLICT DO NOTHING
+                    """, (broadcaster_id, stream_id, window, category))
             for user_id, username in eligible:
                 async with immediate_transaction(connection):
                     payout_key = (broadcaster_id, str(stream_id), int(window), user_id)

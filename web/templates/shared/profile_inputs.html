@@ -184,7 +184,7 @@
         </div>
 
         {% if group_name == "Redeems" %}
-            <p class="settings-hint">Daily, First, and VIP are the recurring redeem types available for self-service customization. Please contact the developer to add or change other custom redeems for your channel.</p>
+            <p class="settings-hint">Daily, First, Second, VIP, and Temporary VIP are the recurring redeem types available for self-service customization. Please contact the developer to add or change other custom redeems for your channel.</p>
         {% endif %}
         {% if group_name == "Commands" and not settings_notebook | default(false) %}
             <div data-command-panel="protected"{% if command_tab | default('responses') != 'protected' %} hidden{% endif %}>

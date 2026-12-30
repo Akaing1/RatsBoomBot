@@ -524,3 +524,69 @@ async def test_blacklist_is_managed_inside_settings(env, monkeypatch):
         getattr(bot.services.viewer_queue, f'{action}_' + ('to' if action == 'add' else 'from') + '_blacklist').assert_awaited_once_with('1', 'blockedviewer')
     invalid = await client.post('/me/mod/1/viewer-queue/blacklist', data={'action': 'add', 'username': 'blockedviewer', 'csrf_token': 'bad'})
     assert invalid.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["pin", "pin-duration"])
+async def test_moderator_pin_cannot_restore_deleted_text(env, monkeypatch, action):
+    from bot.services.channels.live_chat import LiveChatService
+
+    client, session, db, bot = env
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    live = bot.services.live_chat = LiveChatService(db)
+    message = live.publish_twitch(SimpleNamespace(
+        id='abc', text='deleted text', broadcaster=SimpleNamespace(id='1'),
+        chatter=SimpleNamespace(id='3', name='tester'))).as_dict()
+    if action == 'pin-duration':
+        assert await live.pin_message('1', message)
+
+    async def delayed(*args, **kwargs):
+        await live.remove_message('1', message['id'])
+
+    monkeypatch.setattr(dashboard, 'user_request', delayed)
+    response = await client.post('/me/mod/1/api/chat/moderate', data={
+        'csrf_token': 'secret', 'action': action, 'duration_minutes': '5', 'message_id': message['id']})
+    assert response.status_code == 409
+    assert 'deleted text' not in response.text
+    assert live.get_pinned_message('1') is None
+
+
+@pytest.mark.asyncio
+async def test_streamer_navigation_requires_finished_active_owner(env, monkeypatch):
+    client, session, db, bot = env
+    monkeypatch.setattr(viewer, 'get_bot', lambda: bot)
+    monkeypatch.setattr(viewer, 'get_db', lambda: db)
+    bot.services.chatter_stats = SimpleNamespace(get_global_profile=AsyncMock(return_value=None))
+    session.pop('channel_user_id')
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    page = await client.get('/me')
+    assert '/me/mod/1' in page.text and 'Streamer Dashboard' not in page.text
+    active = {'2': SimpleNamespace(id='2')}
+    bot.services.broadcasters.get_broadcasters = lambda: active
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("INSERT INTO streamer_setup (broadcaster_id) VALUES ('2')")
+        await conn.execute("INSERT INTO tokens (user_id, token, refresh) VALUES ('2', 'fake', 'fake')")
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("UPDATE streamer_setup SET status='finished' WHERE broadcaster_id='2'")
+    page = await client.get('/me')
+    assert 'Streamer Dashboard' in page.text and '/connect"' in page.text
+    assert 'channel_user_id' not in session
+    session['channel_user_id'] = '99'
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    session['channel_user_id'] = '2'
+    page = await client.get('/me')
+    assert 'Streamer Dashboard' in page.text and '/channel"' in page.text
+    active.clear()
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    active['2'] = SimpleNamespace(id='2')
+    async with db.acquire() as conn:
+        await conn.execute("DELETE FROM tokens WHERE user_id='2'")
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("INSERT INTO tokens (user_id, token, refresh) VALUES ('2', 'fake', 'fake')")
+    await revoke_viewer_session(db, session['viewer_server_token'])
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    session.clear()
+    assert (await client.get('/me')).headers['location'] == '/me/connect'

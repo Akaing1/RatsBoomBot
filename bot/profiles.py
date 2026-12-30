@@ -23,6 +23,7 @@ class FeatureName(Enum):
     REDEEM_FIRST = "redeem_first"
     REDEEM_SECOND = "redeem_second"
     REDEEM_VIP = "redeem_vip"
+    REDEEM_TEMPORARY_VIP = "redeem_temporary_vip"
     FOLLOW_RESPONSES = "follow_responses"
     SUBSCRIPTION_RESPONSES = "subscription_responses"
     RESUBSCRIPTION_RESPONSES = "resubscription_responses"
@@ -78,6 +79,7 @@ class FeatureDefaults:
     redeem_first: bool = True
     redeem_second: bool = True
     redeem_vip: bool = True
+    redeem_temporary_vip: bool = False
     follow_responses: bool = True
     subscription_responses: bool = True
     resubscription_responses: bool = True
@@ -313,6 +315,7 @@ class RedeemConfig:
     first_title: str = ""
     second_title: str = ""
     vip_title: str = ""
+    temporary_vip_title: str = "Temporary VIP"
     daily_amount: int = 0
     first_amount: int = 0
     second_amount: int = 0

@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 
 from config.settings import settings
 from storage.custom_bot_authorization_repository import consume_custom_bot_authorization_request, create_custom_bot_authorization_request, get_custom_bot_authorization_request
-from storage.database import delete_token, save_token
+from storage.database import save_token
 from storage.streamer_setup import initialize_setup, is_new_streamer
 from web.admin.auth import validate_csrf_token
 from web.channel.auth import (
@@ -189,10 +189,7 @@ async def disconnect_channel_custom_bot(request: Request, csrf_token: str = Form
     if services.broadcasters.get_broadcasters().get(str(broadcaster_id)) is None:
         return RedirectResponse(url="/connect", status_code=303)
 
-    previous_user_id = await services.chat_identity.disconnect(broadcaster_id)
-
-    if previous_user_id and not services.chat_identity.is_custom_bot(previous_user_id):
-        await delete_token(runtime_db, previous_user_id)
+    await runtime_bot.disconnect_custom_bot(broadcaster_id)
 
     return customization_redirect("success", "The custom bot account was disconnected. RatsBoomBot is active for this channel again.")
 

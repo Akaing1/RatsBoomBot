@@ -6,7 +6,7 @@ from dataclasses import dataclass, fields, replace
 from string import Formatter
 
 from bot.profiles import DEFAULT_OUTGOING_RAID_MESSAGE, ChannelProfile, LeagueConfig, PointsMessages
-from bot.timer_messages import format_timers, parse_timers
+from bot.timer_messages import format_timers, parse_timers, render_timer
 
 LOGGER = logging.getLogger("RatBoomBot")
 
@@ -69,6 +69,7 @@ PROFILE_SETTING_DEFINITIONS = (
     ProfileSettingDefinition("redeems.daily_title", "Redeems", "Daily redeem", "Exact Twitch reward title used for the daily claim.", maximum_length=100, rows=1),
     ProfileSettingDefinition("redeems.first_title", "Redeems", "First redeem", "Exact Twitch reward title used for first place.", maximum_length=100, rows=1),
     ProfileSettingDefinition("redeems.second_title", "Redeems", "Second redeem", "Exact Twitch reward title used for second place.", maximum_length=100, rows=1),
+    ProfileSettingDefinition("redeems.temporary_vip_title", "Redeems", "Temporary VIP redeem", "Exact Twitch reward title. Grants VIP immediately through the end of the next 10 streams. Use a different title from permanent VIP.", maximum_length=100, rows=1),
     ProfileSettingDefinition("redeems.vip_title", "Redeems", "VIP redeem", "Exact Twitch reward title that permanently grants VIP status.", maximum_length=100, rows=1),
     ProfileSettingDefinition("league.game_name", "League of Legends", "Riot game name", "Saved in the database. If blank or cleared after an account lookup failure, enter the current Riot game name and verify the tag and region.", maximum_length=100, rows=1),
     ProfileSettingDefinition("league.tag_line", "League of Legends", "Riot tag line", "The tag-line portion of your Riot ID.", maximum_length=20, rows=1),
@@ -590,6 +591,7 @@ class ProfileSettingsService:
                     raise ValueError("Each timer message must be 500 characters or fewer.")
                 if "\n" in entry.message or "\r" in entry.message:
                     raise ValueError("Each timer must contain a single message.")
+                render_timer(entry.message)
             value = format_timers(tuple(replace(entry, message=entry.message.strip()) for entry in entries if entry.message.strip()))
             if len(value) > definition.maximum_length:
                 raise ValueError("Timer messages are too long.")

@@ -179,3 +179,56 @@ async def test_native_raid_loads_profile_picture_without_losing_raid_on_lookup_f
     if not lookup_fails:
         await ModerationEvents(bot).event_mod_action(payload)
         bot.fetch_user.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_automod_replay_resolution_before_hold_and_channel_isolation():
+    live = LiveChatService(None)
+    events = ModerationEvents(SimpleNamespace(services=SimpleNamespace(live_chat=live)))
+    held = SimpleNamespace(broadcaster=SimpleNamespace(id="1"), user=SimpleNamespace(name="viewer"),
+                           held_at=datetime.now(UTC), message_id="abc", text="held")
+    await events.event_automod_message_hold(held)
+    await events.event_automod_message_update(held)
+    await events.event_automod_message_hold(held)
+    held.message_id = "def"
+    await events.event_automod_message_update(held)
+    await events.event_automod_message_hold(held)
+    assert live.get_moderation_activity("1")["automod"] == []
+    held.broadcaster.id = "2"
+    await events.event_automod_message_hold(held)
+    await events.event_automod_message_hold(held)
+    assert [row["id"] for row in live.get_moderation_activity("2")["automod"]] == ["def"]
+
+
+@pytest.mark.asyncio
+async def test_automod_limits_replay_and_discards_expired_holds(monkeypatch):
+    now = datetime.now(UTC)
+    clock = SimpleNamespace(now=lambda zone: now)
+    monkeypatch.setattr("bot.services.channels.live_chat.datetime", clock)
+    live = LiveChatService(None)
+    events = ModerationEvents(SimpleNamespace(services=SimpleNamespace(live_chat=live)))
+    held = SimpleNamespace(broadcaster=SimpleNamespace(id="1"), user=SimpleNamespace(name="viewer"),
+                           held_at=now - timedelta(days=1), text="held")
+    for i in range(5000):
+        held.message_id = str(i)
+        await events.event_automod_message_hold(held)
+    assert live.get_moderation_activity("1")["automod"] == []
+    held.held_at = now
+    for i in range(5000):
+        held.message_id = str(i)
+        await events.event_automod_message_hold(held)
+    assert len(live.get_moderation_activity("1")["automod"]) == live.AUTOMOD_PENDING_LIMIT
+    assert "4999" in live.automod_messages["1"]
+    for i in range(5000):
+        held.message_id = str(i)
+        await events.event_automod_message_update(held)
+    assert len(live._resolved_automod["1"]) <= live.AUTOMOD_RESOLVED_LIMIT
+    await events.event_automod_message_hold(held)
+    assert live.get_moderation_activity("1")["automod"] == []
+    held.message_id = "pending"
+    held.held_at = now + timedelta(days=1)  # clock skew cannot keep a message forever
+    await events.event_automod_message_hold(held)
+    assert len(live.get_moderation_activity("1")["automod"]) == 1
+    now += live.AUTOMOD_RETENTION
+    assert live.get_moderation_activity("1")["automod"] == []
+    assert not live._resolved_automod

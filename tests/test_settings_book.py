@@ -203,7 +203,7 @@ def test_related_response_switches_render_inside_their_message_cards():
         assert '<details class="settings-field-editor">' not in card
         assert '<div class="settings-field-body">' in card
         assert 'settings-finder-note' not in html
-        for name in ('daily', 'first', 'second', 'vip'):
+        for name in ('daily', 'first', 'second', 'vip', 'temporary_vip'):
             assert f'form="settings-toggle-feature-redeem_{name}"' in html
         assert 'settings-toggle-feature-redeems' not in html
     finally:

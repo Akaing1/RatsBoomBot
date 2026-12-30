@@ -1,12 +1,15 @@
 import random
+from typing import Annotated
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from config.settings import settings
+from pets.service import GambleBenefits
 from bot.profiles import FeatureName, get_active_profile
 from rpg_minigame import BASIC_WEAPON_TYPES, CRAFTING_RECIPES, OVERCLOCKED_WEAPON_TYPES, SELLABLE_WEAPON_TYPES
 from storage.viewer_sessions import claim_viewer_action, create_viewer_session, revoke_viewer_session, valid_viewer_session
+from web.channel.auth import CHANNEL_USER_ID_KEY
 from web.admin.auth import get_csrf_token, validate_csrf_token
 from web.shared.common import templates
 from web.shared.oauth import build_viewer_oauth_url, exchange_code_for_token, fetch_twitch_user
@@ -19,6 +22,7 @@ from web.viewer.auth import (
     VIEWER_USER_ID_KEY,
     VIEWER_USER_LOGIN_KEY,
     consume_viewer_oauth_state,
+    discord_viewer_binding,
     logout_viewer,
     start_viewer_oauth,
     viewer_user_id,
@@ -83,6 +87,29 @@ async def viewer_oauth_callback(request: Request, code: str | None = None, state
     return RedirectResponse(destination, status_code=303, headers=PRIVATE_HEADERS)
 
 
+async def streamer_dashboard_url(request: Request, services, user_id: str) -> str | None:
+    """Offer navigation only. The channel dashboard still requires its own login."""
+    channel_id = request.session.get(CHANNEL_USER_ID_KEY)
+    if channel_id and str(channel_id) != user_id:
+        return None
+    service = getattr(services, "broadcasters", None)
+    broadcaster = service.get_broadcasters().get(user_id) if service else None
+    if broadcaster is None or str(broadcaster.id) != user_id:
+        return None
+    db = get_db()
+    if db is None or not await valid_viewer_session(db, user_id, request.session.get(VIEWER_SERVER_TOKEN_KEY)):
+        return None
+    async with db.acquire() as connection:
+        onboarded = await connection.fetchone(
+            """SELECT 1 FROM streamer_setup s JOIN tokens t ON t.user_id = s.broadcaster_id
+               WHERE s.broadcaster_id = ? AND s.status = 'finished'""", (user_id,)
+        )
+    if not onboarded:
+        return None
+    destination = "/channel" if channel_id else "/connect"
+    return f"{settings.DASHBOARD_BASE_URL.rstrip('/')}{destination}"
+
+
 @router.get("/me", response_class=HTMLResponse)
 async def my_account(request: Request):
     user_id = viewer_user_id(request)
@@ -93,6 +120,7 @@ async def my_account(request: Request):
     if runtime_bot is None or runtime_bot.services is None:
         return HTMLResponse("Chatter profiles are temporarily unavailable.", status_code=503, headers=PRIVATE_HEADERS)
 
+    dashboard_url = await streamer_dashboard_url(request, runtime_bot.services, user_id)
     mod_channels = await mod_bar_channels(request)
     profile = await runtime_bot.services.chatter_stats.get_global_profile(user_id)
     if profile is not None and str(profile["identity"]["user_id"]) == user_id:
@@ -112,6 +140,9 @@ async def my_account(request: Request):
                 "public_base_url": settings.PUBLIC_BASE_URL.rstrip("/"),
                 "account_mode": True,
                 "mod_channels": mod_channels,
+                "streamer_dashboard_url": dashboard_url,
+                "discord_link_enabled": settings.DISCORD_VIEWER_LINKING_ENABLED is True,
+                "discord_viewer_binding": discord_viewer_binding(request),
                 "viewer_user_id": user_id,
                 "csrf_token": get_csrf_token(request),
             },
@@ -124,6 +155,9 @@ async def my_account(request: Request):
         context={
             "display_name": request.session.get(VIEWER_USER_DISPLAY_NAME_KEY, "Chatter"),
             "mod_channels": mod_channels,
+            "streamer_dashboard_url": dashboard_url,
+            "discord_link_enabled": settings.DISCORD_VIEWER_LINKING_ENABLED is True,
+            "discord_viewer_binding": discord_viewer_binding(request),
             "csrf_token": get_csrf_token(request),
         },
         headers=PRIVATE_HEADERS,
@@ -247,7 +281,10 @@ async def viewer_gamble_page(request: Request, channel_name: str):
 
 
 @router.post("/me/channels/{channel_name}/gamble")
-async def viewer_gamble(request: Request, channel_name: str, amount: str = Form(...), csrf_token: str = Form(...)):
+async def viewer_gamble(
+    request: Request, channel_name: str, amount: str = Form(...), csrf_token: str = Form(...),
+    confirmed_amount: Annotated[str | None, Form()] = None,
+):
     validate_csrf_token(request, csrf_token)
     context = await gamble_context(request, channel_name)
     if isinstance(context, RedirectResponse):
@@ -257,30 +294,43 @@ async def viewer_gamble(request: Request, channel_name: str, amount: str = Form(
     broadcaster_id = str(profile["channel"]["id"])
     user_id = str(profile["identity"]["user_id"])
     amount = amount.strip()
-    if amount != "all" and (not amount.isascii() or not amount.isdecimal() or len(amount) > 18):
-        raise HTTPException(400, "Enter a positive whole number or all.")
+    if amount == "all":
+        if not (
+            confirmed_amount and len(confirmed_amount) <= 19
+            and confirmed_amount.isascii() and confirmed_amount.isdecimal()
+        ):
+            raise HTTPException(400, "Refresh the page and confirm the exact bet amount.")
+        bet = int(confirmed_amount)
+    else:
+        if not amount.isascii() or not amount.isdecimal() or len(amount) > 18:
+            raise HTTPException(400, "Enter a positive whole number.")
+        bet = int(amount)
 
     if not await claim_viewer_action(runtime_db, user_id, token, interval=5):
         raise HTTPException(429, "Please wait before gambling again.")
 
     balance = await services.points.get_points(broadcaster_id, user_id)
-    bet = balance if amount == "all" else int(amount)
-    if bet <= 0 or bet > balance:
+    if amount == "all" and bet != balance:
+        request.session[GAMBLE_RESULT_KEY] = {
+            "channel_id": broadcaster_id, "message": "Your balance changed. No bet was placed. Review your balance and try again.",
+        }
+    elif bet <= 0 or bet > balance:
         message = "You have no points to gamble." if balance <= 0 else "Enter a bet within your current balance."
         request.session[GAMBLE_RESULT_KEY] = {"channel_id": broadcaster_id, "message": message}
     else:
         pets = getattr(services, "pets", None)
-        win_chance = await pets.gamble_win_chance(user_id, config.gamble_win_chance) if pets is not None else config.gamble_win_chance
-        won = random.random() < win_chance
-        new_balance = await services.points.settle_wager(
+        benefits = await pets.gamble_benefits(user_id) if pets is not None else GambleBenefits()
+        won = random.random() < benefits.win_chance(config.gamble_win_chance)
+        settlement = await services.points.settle_wager(
             broadcaster_id, user_id, str(profile["identity"]["login"]), bet,
-            bet * 2 if won else 0, game="gamble", channel_name=str(profile["channel"]["login"]),
+            bet * 2 if won else 0, game="gamble", with_refund=True, gamble_benefits=benefits,
+            channel_name=str(profile["channel"]["login"]),
         )
         request.session[GAMBLE_RESULT_KEY] = (
             {"channel_id": broadcaster_id, "message": "Your balance changed before the bet was placed. Please try again."}
-            if new_balance is None else {
-                "channel_id": broadcaster_id, "won": won, "bet": bet, "balance": new_balance,
-                "refund": await pets.gamble_loss_refund(user_id, bet) if not won and pets is not None else 0,
+            if settlement is None else {
+                "channel_id": broadcaster_id, "won": won, "bet": bet, "balance": settlement[0],
+                "refund": settlement[1],
             }
         )
 

@@ -227,6 +227,12 @@ def test_sign_in_from_public_profile_keeps_account_available(monkeypatch) -> Non
     monkeypatch.setattr("web.viewer.routers.fetch_twitch_user", fetch)
     monkeypatch.setattr("web.public.routers.get_bot", lambda: SimpleNamespace(services=SimpleNamespace(chatter_stats=FakeChatterStats())))
 
+    async def dashboard_url(request, services, user_id):
+        assert user_id == "user-1"
+        return "/connect"
+
+    monkeypatch.setattr("web.public.routers.streamer_dashboard_url", dashboard_url)
+
     async def mod_channels(request):
         return [{"broadcaster_id": "channel-1", "channel_name": "TestChannel",
                  "permission": "edit", "profile_image_url": None}]
@@ -252,6 +258,7 @@ def test_sign_in_from_public_profile_keeps_account_available(monkeypatch) -> Non
                 assert returned.status_code == 200
                 assert "<h2>Mod Bar</h2>" in returned.text
             else:
+                assert "Streamer Dashboard" in signed_in.text
                 assert "<h2>Mod Bar</h2>" in signed_in.text
                 assert "Sign out" in signed_in.text
                 assert "chatter-account-intro" not in signed_in.text
@@ -288,6 +295,7 @@ def test_another_chatter_profile_stays_public_after_sign_in(monkeypatch) -> None
         channel_profile = client.get("/chatters/alice/channels/testchannel")
 
     assert "Public chatter profile" in global_profile.text
+    assert "Streamer Dashboard" not in global_profile.text
     assert 'class="account-sidebar"' in global_profile.text
     assert global_profile.text.count('<h2>Communities</h2>') == 1
     assert '<h2>Mod Bar</h2>' not in global_profile.text
@@ -339,6 +347,8 @@ def test_public_profile_renders_full_pet_collection(monkeypatch):
     assert 'data-chatter-tab="pets"' in response.text
     assert 'data-chatter-panel="pets" aria-label="Pet collection" hidden' in response.text
     assert 'class="pet-rates"' in response.text
+    assert "Base summon rates" in response.text
+    assert "Empty tiers are excluded" in response.text
     assert "100.0%" not in response.text
     assert "Little Rat (33.3%)" not in response.text
     assert "Roll a rarity" not in response.text

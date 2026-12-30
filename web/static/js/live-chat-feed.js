@@ -108,6 +108,12 @@
     }
 
     function markMessageDeleted(feed, messageId) {
+        if (feed.pinnedContainer) {
+            // EventSub can beat a pin response already in flight to the browser.
+            feed.deletedPinIds.add(messageId);
+            if (feed.deletedPinIds.size > 1000) feed.deletedPinIds.delete(feed.deletedPinIds.values().next().value);
+            if (feed.pinnedMessageId === messageId) renderPinned(feed, null);
+        }
         feed.element.querySelectorAll(`[data-message-id="${CSS.escape(messageId)}"]`).forEach(row => {
             row.classList.add("is-deleted");
             row.setAttribute("aria-label", "Deleted message");
@@ -117,7 +123,7 @@
     }
 
     function renderPinned(feed, message, durationMinutes = undefined, endsAt = undefined) {
-        if (!feed.pinnedContainer) return;
+        if (!feed.pinnedContainer || message?.deleted || feed.deletedPinIds.has(message?.id)) return;
         const shouldFollowNewest = feed.followNewest && distanceFromBottom(feed.element) <= 24;
         const previousMessageId = feed.pinnedMessageId;
         window.clearTimeout(feed.pinExpiryTimer);
@@ -205,11 +211,7 @@
             if (!response.ok) throw new Error(result.detail || "The message could not be moderated.");
             if (result.action === "deleted") {
                 markMessageDeleted(feed, messageId);
-                if (feed.pinnedMessageId === messageId) renderPinned(feed, null);
             } else {
-                if (Object.hasOwn(result, "duration_minutes")) {
-                    feed.pinDurationMinutes = result.duration_minutes === null ? "" : String(result.duration_minutes);
-                }
                 renderPinned(feed, result.pinned || null, result.duration_minutes, result.ends_at);
             }
         } catch (error) {
@@ -500,10 +502,7 @@
 
     function renderMessage(feed, message) {
         if (!message || !message.id) return;
-        if (message.deleted && feed.seen.has(message.id)) {
-            markMessageDeleted(feed, message.id);
-            return;
-        }
+        if (message.deleted) markMessageDeleted(feed, message.id);
         if (feed.seen.has(message.id)) return;
         const shouldFollowNewest = atNewest(feed);
         const previousFirst = feed.newestFirst && !shouldFollowNewest
@@ -637,6 +636,7 @@
             pinnedUrl: element.dataset.pinnedUrl || "",
             csrfToken: element.dataset.csrfToken || "",
             pinnedMessageId: "",
+            deletedPinIds: new Set(),
             pinEndsAt: null,
             pinExpiryTimer: null,
             pinnedContainer: element.dataset.pinnedUrl ? makeElement("aside", "live-chat-pinned") : null,

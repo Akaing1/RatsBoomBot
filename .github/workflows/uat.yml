@@ -48,6 +48,8 @@ jobs:
   deploy-uat:
     name: Deploy UAT
     if: >-
+      github.ref != 'refs/heads/release/20.0.0' &&
+      github.base_ref != 'release/20.0.0' &&
       vars.UAT_DEPLOY_ENABLED == 'true' &&
       (github.event_name != 'pull_request' ||
       (startsWith(github.base_ref, 'release/') &&

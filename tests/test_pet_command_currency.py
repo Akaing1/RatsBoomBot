@@ -23,7 +23,7 @@ def setup_command():
         get_equipped_pet=AsyncMock(return_value=pet),
         ticket_count=AsyncMock(return_value=1),
         equip=AsyncMock(return_value=pet),
-        summon=AsyncMock(return_value=SimpleNamespace(display_name='Little Rat', rarity='common', duplicate=True, refund=12_500, refund_channel='source')),
+        summon=AsyncMock(return_value=SimpleNamespace(display_name='Little Rat', rarity='common', duplicate=True, refund=12_500, refund_channel='channel')),
     )
     features = SimpleNamespace(is_global_command_enabled=lambda *_: True, is_enabled=lambda *_: True)
     bot = SimpleNamespace(services=SimpleNamespace(pets=service, features=features, chatter_stats=SimpleNamespace(resolve_identity=AsyncMock(return_value=None))))
@@ -50,7 +50,8 @@ async def test_purchase_responses_use_channel_currency():
 async def test_summon_error_and_cross_channel_refund_currency():
     command, ctx, service = setup_command()
     await command.summon.callback(command, ctx)
-    assert "12,500 Cookies has been gifted as compensation." in ctx.reply.call_args.args[0]
+    service.summon.assert_awaited_once_with("viewer", "alice", broadcaster_id="channel")
+    assert "12,500 Shards in this channel." in ctx.reply.call_args.args[0]
     service.summon.side_effect = ValueError('You have no summon tickets. Buy one with !pets buy ticket (50,000 points).')
     await command.summon.callback(command, ctx)
     assert '(50,000 Shards)' in ctx.reply.call_args.args[0]
@@ -83,3 +84,15 @@ async def test_equip_parser_preserves_full_pet_name(text):
     await command.equip.callback(command, ctx, **kwargs)
     service.equip.assert_awaited_once_with('viewer', text)
     assert ctx.reply.call_args.args[0] == 'Little Rat equipped: 10% bonus Shards earned.'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1, 3])
+async def test_pet_status_ticket_count(count):
+    command, ctx, service = setup_command()
+    service.ticket_count.return_value = count
+    if count == 0:
+        service.get_equipped_pet.return_value = None
+    await command.pets.callback(command, ctx)
+    service.ticket_count.assert_awaited_once_with("viewer")
+    assert f"Summon tickets: {count}." in ctx.reply.call_args.args[0]

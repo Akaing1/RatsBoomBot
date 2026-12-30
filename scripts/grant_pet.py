@@ -5,35 +5,37 @@ from pathlib import Path
 import asqlite
 
 from pets import PetService
-from pets.passives import PASSIVES, GAMBLE_ODDS, LOYALTY_GAIN, RAID_DAMAGE, RAID_PROFIT
+from pets.passives import PASSIVES
+from pets.service import PET_CATALOG
 from config.settings import settings
 from storage.migration_runner import run_migrations
 
 
 async def grant_pet(chatter: str, pet_id: str = "bat", passive_type: str | None = None) -> None:
     database_path = Path(settings.DATABASE_PATH)
-    normalized = chatter.strip().removeprefix("@").strip()
+    selector = chatter.strip()
+    if selector.startswith("@"):
+        where, params = "login = ? COLLATE NOCASE", (selector[1:],)
+    elif selector.startswith("id:"):
+        where, params = "user_id = ?", (selector[3:],)
+    else:
+        where = "user_id = ? OR login = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE"
+        params = (selector,) * 3
 
     async with asqlite.create_pool(str(database_path)) as database:
         await run_migrations(database)
-
         async with database.acquire() as connection:
-            identity = await connection.fetchone(
-                """
-                SELECT user_id, display_name
-                FROM chatter_identities
-                WHERE user_id = ? OR login = ? COLLATE NOCASE OR display_name = ? COLLATE NOCASE
-                LIMIT 1
-                """,
-                (normalized, normalized, normalized)
+            matches = await connection.fetchall(
+                f"SELECT user_id, display_name FROM chatter_identities WHERE {where} LIMIT 2",
+                params,
             )
-
-        if identity is None:
+        if not matches:
             raise SystemExit(f"No chatter identity found for '{chatter}'.")
-
+        if len(matches) > 1:
+            raise SystemExit(f"Ambiguous identity '{chatter}'. Use @login or id:<user_id>.")
+        identity = matches[0]
         service = PetService(database)
-        catalog_id = {"bat": "dungeon_bat", "rat": "explosive_rat", "fox": "sleepy_fox", "wolf": "horned_wolf", "raven": "royal_raven", "cat": "witch_cat", "dog": "dog_of_the_sun", "hen": "honey_hen"}[pet_id]
-        default_passive = {"bat": GAMBLE_ODDS, "rat": LOYALTY_GAIN, "fox": RAID_DAMAGE, "wolf": RAID_DAMAGE, "raven": RAID_PROFIT, "cat": GAMBLE_ODDS, "dog": RAID_PROFIT, "hen": LOYALTY_GAIN}[pet_id]
+        catalog_id, default_passive = PET_CATALOG[pet_id]
         pet = await service.grant_pet(str(identity["user_id"]), catalog_id, passive_type or default_passive)
         print(
             f"Equipped {pet.display_name} for {identity['display_name']} "
@@ -44,8 +46,8 @@ async def grant_pet(chatter: str, pet_id: str = "bat", passive_type: str | None 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Grant and equip a pet on the selected environment.")
-    parser.add_argument("chatter", help="Twitch login, display name, or user ID")
-    parser.add_argument("--pet", choices=("bat", "rat", "fox", "wolf", "raven", "cat", "dog", "hen"), default="bat")
+    parser.add_argument("chatter", help="@login, id:<user_id>, or an unambiguous Twitch login, display name or ID")
+    parser.add_argument("--pet", choices=tuple(PET_CATALOG), default="bat")
     parser.add_argument("--passive", choices=tuple(PASSIVES), default=None, help="Override the pet's fixed passive for testing")
     arguments = parser.parse_args()
     asyncio.run(grant_pet(arguments.chatter, arguments.pet, arguments.passive))

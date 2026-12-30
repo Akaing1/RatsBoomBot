@@ -28,6 +28,7 @@ def validate_channel_oauth_state(request: Request, submitted_state: str | None) 
 
 def login_channel_user(request: Request, user_id: str, login: str, display_name: str) -> None:
     if str(request.session.get(CHANNEL_USER_ID_KEY, "")) != str(user_id):
+        request.session.pop("discord_state", None)
         request.session.pop(YOUTUBE_OAUTH_STATE_KEY, None)
         request.session.pop(YOUTUBE_OAUTH_OWNER_KEY, None)
     request.session[CHANNEL_USER_ID_KEY] = user_id
@@ -40,6 +41,7 @@ def logout_channel_user(request: Request) -> None:
         return
     request.session.pop(YOUTUBE_OAUTH_STATE_KEY, None)
     request.session.pop(YOUTUBE_OAUTH_OWNER_KEY, None)
+    request.session.pop("discord_state", None)
     request.session.pop(CHANNEL_USER_ID_KEY, None)
     request.session.pop(CHANNEL_USER_LOGIN_KEY, None)
     request.session.pop(CHANNEL_USER_DISPLAY_NAME_KEY, None)

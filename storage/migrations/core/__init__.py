@@ -4,6 +4,16 @@ from storage.migrations.core.v083_moderation_shadow import migrate as migrate_08
 from storage.migrations.core.v084_streamer_setup import migrate as migrate_084
 from .v090_recap_daily import migrate as migrate_090
 from .v096_stream_start_posts import migrate as migrate_096
+from .v097_recap_activity import migrate as migrate_097
+from .v098_recap_details import migrate as migrate_098
+from .v099_temporary_vips import migrate as migrate_099
+from .v100_patch_note_delivery import migrate as migrate_100
+from .v101_custom_command_revisions import migrate as migrate_101
+from .v102_discord_stream_posts import migrate as migrate_102
+from .v103_discord_destinations import migrate as migrate_103
+from .v104_youtube_upload_inbox import migrate as migrate_104
+from .v105_discord_viewer_links import migrate as migrate_105
+from .v106_discord_interaction_receipts import migrate as migrate_106
 from storage.migrations.model import Migration
 
 from .v001_initial_schema import migrate as migrate_001
@@ -109,4 +119,14 @@ MIGRATIONS = (
     Migration(91, "raid_favorites", migrate_091),
     Migration(92, "dashboard_activity_indexes", migrate_092),
     Migration(96, "stream_start_posts", migrate_096),
+    Migration(97, "recap_activity", migrate_097),
+    Migration(98, "recap_details", migrate_098),
+    Migration(99, "temporary_vips", migrate_099),
+    Migration(100, "patch_note_delivery", migrate_100),
+    Migration(101, "custom_command_revisions", migrate_101),
+    Migration(102, "discord_stream_posts", migrate_102),
+    Migration(103, "discord_destinations", migrate_103),
+    Migration(104, "youtube_upload_inbox", migrate_104),
+    Migration(105, "discord_viewer_links", migrate_105),
+    Migration(106, "discord_interaction_receipts", migrate_106),
 )

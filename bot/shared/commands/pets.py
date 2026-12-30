@@ -39,7 +39,8 @@ class PetsCommands(commands.Component):
         url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/chatters/{quote(login, safe='')}#pets"
         status = f"{pet.display_name} ({rarity_label(pet.rarity)}, {pet.progress_label}) equipped: {pet.passive_percent_label}% {pet.passive_description}." if pet else "No pet equipped."
         status = self.currency_text(status, get_context_broadcaster_id(ctx))
-        await ctx.reply(f"{status} View Collection: {url}")
+        tickets = await service.ticket_count(str(ctx.chatter.id))
+        await ctx.reply(f"{status} Summon tickets: {tickets}. View Collection: {url}")
 
     @pets.command(name="buy")
     async def buy(self, ctx: commands.Context, *, item: str = "") -> None:
@@ -67,11 +68,16 @@ class PetsCommands(commands.Component):
             await ctx.reply("Use !pets summon or !pets summon ticket.")
             return
         try:
-            result = await self.bot.services.pets.summon(str(ctx.chatter.id), str(ctx.chatter.name))
+            result = await self.bot.services.pets.summon(
+                str(ctx.chatter.id), str(ctx.chatter.name), broadcaster_id=get_context_broadcaster_id(ctx)
+            )
         except ValueError as error:
             await ctx.reply(self.currency_text(str(error), get_context_broadcaster_id(ctx)))
             return
-        status = f"Duplicate! {result.refund:,} {self.currency_name(result.refund_channel)} has been gifted as compensation." if result.duplicate else ("Equipped!" if result.equipped else f"Added to your collection. Equip with !pets equip {result.display_name}.")
+        if result.duplicate:
+            status = f"Duplicate! Refunded {result.refund:,} {self.currency_name(result.refund_channel)} in this channel."
+        else:
+            status = "Equipped!" if result.equipped else f"Added to your collection. Equip with !pets equip {result.display_name}."
         await ctx.reply(f"Summoned {result.display_name} ({rarity_label(result.rarity)}). {status}")
 
     @pets.command(name="equip")

@@ -11,7 +11,7 @@ from config.settings import settings
 
 
 def test_bot_commands_are_case_insensitive() -> None:
-    with patch("twitchio.ext.commands.AutoBot.__init__", return_value=None) as initialize:
+    with patch("twitchio.ext.commands.AutoBot.__init__", return_value=None) as initialize, patch.object(TwitchBot, "http"):
         TwitchBot(token_database=None, subs=[], broadcaster_ids=[])
 
     assert initialize.call_args.kwargs["case_insensitive"] is True

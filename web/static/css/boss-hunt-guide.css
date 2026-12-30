@@ -54,3 +54,10 @@
 .hunt-shop-filters button[aria-pressed=true]{border-color:#a78bfa;color:#e9d5ff;background:#342646}
 
 #public-raid-top-contributors { max-height: 15rem; overflow-y: auto; }
+
+.hunt-mythics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:14px;margin:18px 0}
+.hunt-mythics article{padding:18px;border:1px solid var(--border);border-radius:14px;background:linear-gradient(145deg,#2b2542,#191f29)}
+.hunt-mythics article>span{color:#f4ce82;font-weight:700;font-size:.85rem}
+.hunt-mythics h3{margin:8px 0 14px}
+.hunt-mythics strong{color:#c4afff}
+.hunt-mythics p{margin:6px 0 0;line-height:1.55;color:#cdd4e1}

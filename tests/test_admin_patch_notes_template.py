@@ -3,13 +3,13 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from web.shared.markdown import render_markdown
 
 
-def render(notes, editing_note=None):
+def render(notes, editing_note=None, discord_enabled=False):
     env = Environment(loader=FileSystemLoader('web/templates'), autoescape=select_autoescape())
     env.filters['markdown'] = render_markdown
     env.globals.update(url_for=lambda name, path: '/' + name + path,
                        deployment_stamp=lambda: 'test', app_version='17.0.1')
     return env.get_template('admin/patch_notes.html').render(
-        active_page='patch_notes', administrator=None, csrf_token='test-token', notes=notes, editing_note=editing_note)
+        active_page='patch_notes', administrator=None, discord_enabled=discord_enabled, csrf_token='test-token', notes=notes, editing_note=editing_note)
 
 
 def note(**changes):
@@ -54,3 +54,15 @@ def test_editor_prefills_content_without_breaking_textarea_and_keeps_slug():
     assert 'Saving updates the public note immediately.' in html
     assert 'action="/admin/patch-notes/test-note/delete"' in html
     assert 'Existing Discord announcements remain.' in html
+
+
+def test_discord_status_and_retry_are_scoped_to_unconfirmed_published_notes():
+    published = note(published_at="2026-12-22")
+    assert "DISCORD_PATCH_NOTES_WEBHOOK_URL" in render([published])
+    assert "Send to Discord" not in render([published])
+    assert "Send to Discord" not in render([note()], discord_enabled=True)
+    html = render([published], discord_enabled=True)
+    assert "No delivery record" in html
+    assert 'action="/admin/patch-notes/test-note/announce"' in html
+    html = render([published | {"discord_announced_at": "2026-12-22"}], discord_enabled=True)
+    assert "Discord confirmed" in html and "Send to Discord" not in html

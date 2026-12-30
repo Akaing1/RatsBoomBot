@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -1331,6 +1332,45 @@ async def test_flag_bearer_sacrifices_attack_and_receives_bonus_credit(tmp_path,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("buy_after_activation", [False, True])
+async def test_flag_bearer_blocks_second_wind_berserk_combo(tmp_path, buy_after_activation) -> None:
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(max_hp=5000, weapon_cost=100, flag_bearer_cost=100,
+                              second_wind_cost=100, berserk_cost=100)
+        await points.add_points("channel-1", "user-1", "alice", 1000)
+        await service.spawn("channel-1", "melee", config)
+        assert await service.buy("channel-1", "user-1", "alice", "sword", config) == "purchased"
+        await service.equip("channel-1", "user-1", "alice", "sword")
+        if not buy_after_activation:
+            assert await service.buy("channel-1", "user-1", "alice", {"second_wind": 1, "berserk": 1}, config, "stream-1") == "purchased"
+        assert await service.buy("channel-1", "user-1", "alice", "flag", config, "stream-1") == "purchased"
+        activated = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
+        assert activated.flag_bearer_activated and activated.damage == 0
+        if buy_after_activation:
+            assert await service.buy("channel-1", "user-1", "alice", {"second_wind": 1, "berserk": 1}, config, "stream-1") == "purchased"
+
+        result = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
+        assert result.error and "cannot grant another attack" in result.error
+        assert result.damage == 0
+        _, _, durability, consumables = await service.get_inventory("channel-1", "user-1")
+        assert consumables["second_wind"] == 1
+        assert consumables["berserk"] == 1
+        assert durability == config.weapon_durability
+        async with database.acquire() as connection:
+            attacks = await connection.fetchone("SELECT COUNT(*) AS count FROM raid_boss_attacks WHERE user_id = 'user-1'")
+        assert attacks["count"] == 1
+        assert (await service.get_active_event("channel-1")).current_hp == activated.current_hp
+
+        # The restriction is not a permanent ban on the player's saved buffs.
+        next_stream = await service.attack("channel-1", "stream-2", "user-1", "alice", config)
+        assert not next_stream.error and next_stream.damage > 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("weapon_durability", [None, 0, 1])
 async def test_flag_bearer_works_without_usable_weapon(tmp_path, weapon_durability) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
@@ -1507,17 +1547,19 @@ async def test_obsidian_brutalizer_stacks_across_streams_for_one_encounter(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_forgotten_daggers_add_boss_max_hp_damage(tmp_path) -> None:
+@pytest.mark.parametrize(("roll", "expected"), [(1.0, 200), (0.0, 300)])
+async def test_forgotten_daggers_add_boss_max_hp_damage(tmp_path, monkeypatch, roll, expected) -> None:
     async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
         service = RaidBossService(bot=None, db=database)
         await run_migrations(database)
         config = build_config(max_hp=10000)
         await service.spawn("channel-1", "ranged", config)
         await equip_blessed_weapon(service, database, "channel-1", "user-1", "alice", "forgotten_daggers", config)
+        monkeypatch.setattr("bot.services.engagement.raid_boss.random.random", lambda: roll)
 
         result = await service.attack("channel-1", "stream-1", "user-1", "alice", config)
 
-        assert result.damage == 200
+        assert result.damage == expected
         assert result.weapon_passive_damage == 25
 
 
@@ -1641,6 +1683,74 @@ async def test_selling_removes_worn_copy_and_equips_full_spare(tmp_path) -> None
         assert durability == config.weapon_durability
         assert equipped == "basic_sword"
         assert await points.get_points("channel-1", "user-1") == 2500
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("item_id", "alias", "inventory_key"), [
+    ("potion", "power potion", "power"),
+    ("second_wind", "second wind", "second_wind"),
+    ("berserk", "berserk", "berserk"),
+    ("lucky_dice", "dice", "lucky_dice"),
+    ("fools_card", "fool", "fools_card"),
+])
+async def test_sell_personal_consumable_from_chat(tmp_path, item_id, alias, inventory_key):
+    from twitchio.ext.commands.view import StringView
+    from bot.shared.commands.raid_boss import RaidBossCommands
+
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(potion_attacks=2, potion_cost=301, second_wind_cost=301,
+                              berserk_cost=301, lucky_dice_cost=301, fools_card_cost=301, critical_chance=0)
+        await points.add_points("c", "u", "alice", 301)
+        assert await service.buy("c", "u", "alice", item_id, config, "live") == "purchased"
+        assert await points.get_points("c", "u") == 0
+        if item_id == "berserk":
+            await service.spawn("c", "melee", config)
+            blocked = await service.attack("c", "live", "u", "alice", config)
+            assert blocked.error and "durability" in blocked.error
+
+        command = RaidBossCommands(SimpleNamespace(services=SimpleNamespace(raid_bosses=service)))
+        command.get_context = lambda ctx: ("c", config)
+
+        async def sell(text):
+            ctx = SimpleNamespace(chatter=SimpleNamespace(id="u", name="alice"), reply=AsyncMock(),
+                                  _view=StringView(text))
+            _, kwargs = await command.sell._parse_arguments(ctx)
+            await command.sell.callback(command, ctx, **kwargs)
+            ctx.reply.assert_awaited_once()
+            return ctx.reply.call_args.args[0]
+
+        assert "for 150 points" in await sell(alias)
+        assert await points.get_points("c", "u") == 150
+        assert (await service.get_inventory("c", "u"))[3][inventory_key] == 0
+        assert "not have enough unused charges" in await sell(alias)
+        for buff in ("blessing", "pact", "flag"):
+            assert "cannot be sold" in await sell(buff)
+        assert await points.get_points("c", "u") == 150
+
+        if item_id == "berserk":
+            normal = await service.attack("c", "live", "u", "alice", config)
+            assert not normal.error and normal.damage == 100 and normal.buff_used != "berserk"
+
+
+@pytest.mark.asyncio
+async def test_sell_potion_requires_full_purchase_of_unused_charges(tmp_path):
+    async with asqlite.create_pool(str(tmp_path / "raid.db")) as database:
+        points = PointsService(bot=None, db=database)
+        service = RaidBossService(bot=None, db=database)
+        await points.setup()
+        await run_migrations(database)
+        config = build_config(max_hp=5000, potion_attacks=2, potion_cost=300)
+        await points.add_points("c", "u", "alice", 1000)
+        await service.spawn("c", "melee", config)
+        assert await service.buy("c", "u", "alice", "potion", config, "live") == "purchased"
+        assert (await service.attack("c", "live", "u", "alice", config)).potion_used
+        assert await service.sell("c", "u", "alice", "potion", config) == "not_owned"
+        assert await points.get_points("c", "u") == 700
+        assert (await service.get_inventory("c", "u"))[3]["power"] == 1
 
 
 @pytest.mark.asyncio
@@ -1898,3 +2008,229 @@ async def test_offline_event_expires_flag_and_keeps_earned_contributions(tmp_pat
             assert await connection.fetchone("SELECT 1 FROM raid_boss_flag_bearers") is None
         assert ("alice", 30) in await service.get_contributors("channel-1")
         assert await service.get_active_event("channel-1") is not None
+
+
+@pytest.mark.asyncio
+async def test_completed_mimic_history_and_personal_finale(tmp_path):
+    async with asqlite.create_pool(str(tmp_path / "shared.db")) as database:
+        await run_migrations(database)
+        service = RaidBossService(bot=None, db=database)
+        async with database.acquire() as conn:
+            await conn.execute("""
+                INSERT INTO raid_boss_events (
+                    broadcaster_id, boss_name, boss_type, boss_tier, max_hp, current_hp,
+                    reward_pool, final_hit_reward, status, spawned_at, stream_limit
+                ) VALUES ('holiday-2026','Mistletoe Mimic','magic','mimic',500000,0,0,0,'defeated','2026-12-07',0)
+            """)
+            for channel in ("a", "b"):
+                await conn.execute("INSERT INTO mimic_channels SELECT ?, id FROM raid_boss_events", (channel,))
+                await conn.execute("INSERT INTO mistletoe_2026_contributions VALUES (?, 'u', 250000)", (channel,))
+                await conn.execute("""
+                    INSERT INTO raid_boss_attacks (
+                        event_id,broadcaster_id,stream_id,user_id,username,damage,attack_number,
+                        potion_used,critical_hit,blessing_active,weapon_shattered,attacked_at
+                    ) SELECT id, ?, ?, 'u','alice',250000,1,0,0,0,0,'2026-12-08' FROM raid_boss_events
+                """, (channel, channel))
+        assert await service.get_recent_events("other") == []
+        assert await service.get_latest_loot("other", "u") is None
+        for channel in ("a", "b"):
+            event, = await service.get_recent_events(channel)
+            assert event["unique_attackers"] == 1
+            assert event["contributors"] == [("alice", 500000)]
+            loot = await service.get_latest_loot(channel, "u")
+            assert loot["total_points"] == 120000
+            assert loot["global_pet_tickets"] == 3
+            assert loot["guaranteed_mythicals"] == 1
+            assert loot == await service.get_latest_loot(channel, "u", mimic_only=True)
+            assert (await service.get_latest_loot(channel, "visitor"))["total_points"] == 0
+
+
+@pytest.mark.asyncio
+async def test_bulk_buy_chat_and_atomic_balance(tmp_path, monkeypatch):
+    from twitchio.ext.commands.view import StringView
+    from bot.shared.commands.raid_boss import RaidBossCommands
+
+    async with asqlite.create_pool(str(tmp_path / "bulk.db")) as db:
+        await run_migrations(db)
+        points = PointsService(bot=None, db=db)
+        service = RaidBossService(bot=None, db=db)
+        config = build_config(lucky_dice_cost=100, fools_card_cost=50, second_wind_cost=75, berserk_cost=125)
+        await points.add_points("c", "u", "alice", 1400)
+        command = RaidBossCommands(SimpleNamespace(services=SimpleNamespace(raid_bosses=service)))
+        command.get_context = lambda ctx: ("c", config)
+        command.get_stream_id = AsyncMock(return_value="live")
+        profile = SimpleNamespace(points=SimpleNamespace(display_name="Petals"))
+        monkeypatch.setattr("bot.shared.commands.raid_boss.get_active_profile", lambda _: profile)
+
+        async def buy(item):
+            ctx = SimpleNamespace(chatter=SimpleNamespace(id="u", name="alice"), reply=AsyncMock(),
+                                  _view=StringView(item))
+            _, kwargs = await command.buy._parse_arguments(ctx)
+            await command.buy.callback(command, ctx, **kwargs)
+            ctx.reply.assert_awaited_once()
+            return ctx.reply.call_args.args[0]
+
+        for invalid in ("0", "-1", "1.5", "100", "lots", "9" * 200):
+            assert "quantity" in await buy("fool, dice " + invalid)
+        for invalid in ("dice -", "dice nope fool", "fool sword", "fool 2 -1", "dice 3 4", "dice 99 dice", "dice,", ",dice", "dice,,fool", "dice, sword", "dice, blessing",
+                        "dice, unknown", "dice 99, lucky 1", "fool, berserk -"):
+            assert "quantity" in await buy(invalid)
+        assert "cannot afford this order. It costs 1,450 Petals" in await buy("dice 14 fool")
+        command.get_stream_id.return_value = None
+        assert "live" in await buy("fool, dice")
+        command.get_stream_id.return_value = "live"
+        for invalid in (0, -1, True, 1.5, 100):
+            assert await service.buy("c", "u", "alice", {"lucky_dice": invalid}, config, "live") == "invalid_quantity"
+        assert await service.buy("c", "u", "alice", {"berserk": 1, "blessing": 1}, config, "live") is None
+        assert await points.get_points("c", "u") == 1400
+        async with db.acquire() as connection:
+            await connection.execute("""CREATE TRIGGER fail_dice BEFORE UPDATE OF lucky_dice_charges ON raid_boss_players
+                                        BEGIN SELECT RAISE(ABORT, 'inventory unavailable'); END""")
+            await connection.commit()
+        with pytest.raises(sqlite3.IntegrityError, match="inventory unavailable"):
+            await buy("fool, dice 2")
+        assert await points.get_points("c", "u") == 1400
+        async with db.acquire() as connection:
+            assert not await connection.fetchone("SELECT * FROM raid_boss_players WHERE user_id='u'")
+            await connection.execute("DROP TRIGGER fail_dice")
+            await connection.commit()
+
+        message = await buy("Fool's Card berserk second wind lucky dice 2 dice")
+        assert "3 × Lucky Dice" in message and "550 Petals" in message
+        assert "100 Petals" in await buy("fool 2")
+        assert "acquired" in await buy("dice")
+        assert await points.get_points("c", "u") == 650
+        results = await asyncio.gather(buy("dice 6, fool"), buy("dice 6, fool"))
+        assert sum(result.startswith("Bought") and "650 Petals" in result for result in results) == 1
+        assert sum("cannot afford" in result for result in results) == 1
+        assert await points.get_points("c", "u") == 500  # Tier one consumables achievement
+        inventory = (await service.get_inventory("c", "u"))[-1]
+        assert (inventory["lucky_dice"], inventory["fools_card"]) == (10, 4)
+        assert (inventory["berserk"], inventory["second_wind"]) == (1, 1)
+        async with db.acquire() as connection:
+            row = await connection.fetchone("SELECT purchases FROM raid_purchase_totals WHERE category='consumables'")
+            assert row["purchases"] == 16
+
+
+def test_cart_registered_aliases_and_longest_match():
+    from bot.shared.commands.raid_boss import parse_consumables, purchase_names
+    from rpg_minigame.config import RaidItemNames
+    from rpg_minigame.service import ITEM_ALIASES, CONSUMABLE_COLUMNS
+    names = purchase_names(build_config())
+    assert all(len(matches) == 1 for matches in names.values())
+    for alias, key in ITEM_ALIASES.items():
+        if key in CONSUMABLE_COLUMNS:
+            assert parse_consumables(alias.replace("_", " "), names) == {key: 1}
+    assert parse_consumables("power potion second wind, fool’s card lucky dice 3", names) == {
+        "potion": 1, "second_wind": 1, "fools_card": 1, "lucky_dice": 3,
+    }
+    names = purchase_names(build_config(item_names=RaidItemNames(berserk="Lucky Dice Fire")))
+    assert parse_consumables("Lucky Dice Fire dice", names) == {"berserk": 1, "lucky_dice": 1}
+    names = purchase_names(build_config(item_names=RaidItemNames(berserk="Lucky Dice")))
+    with pytest.raises(ValueError):
+        parse_consumables("fool lucky dice", names)
+
+
+@pytest.mark.asyncio
+async def test_raid_group_dispatch(monkeypatch):
+    from twitchio.ext.commands import Context
+    from twitchio.ext.commands.view import StringView
+    from bot.shared.commands.raid_boss import RaidBossCommands
+
+    class Chat(SimpleNamespace):
+        subcommand_trigger = Context.subcommand_trigger
+
+    service = SimpleNamespace(get_active_event=AsyncMock(return_value=None))
+    bot = SimpleNamespace(services=SimpleNamespace(raid_bosses=service),
+                          global_guard=AsyncMock(return_value=True), before_invoke=AsyncMock())
+    component = RaidBossCommands(bot)
+    component.get_context = lambda ctx: ("c", build_config())
+    group = component.raid
+    monkeypatch.setattr(group, "_injected", component)
+
+    async def dispatch(text):
+        ctx = Chat(bot=bot, _view=StringView(text), _invoked_with="raid", send=AsyncMock(), reply=AsyncMock())
+        await group._invoke(ctx)
+        return ctx
+
+    for text in ("", "   "):
+        ctx = await dispatch(text)
+        ctx.send.assert_awaited_once_with("There is no active boss right now.")
+        ctx.reply.assert_not_awaited()
+    for text in ("typo", "   bad command", "attak now"):
+        ctx = await dispatch(text)
+        ctx.reply.assert_awaited_once_with("Invalid raid command. Use !raid help for available commands.")
+        ctx.send.assert_not_awaited()
+    assert service.get_active_event.await_count == 2
+    expected = set("loot attack shop help buy craft equip sell inventory unequip repair leaderboard spawn nextstream end".split())
+    assert expected <= group._commands.keys()
+    for name, subcommand in group._commands.items():
+        invoke = AsyncMock()
+        with monkeypatch.context() as patch:
+            patch.setattr(type(subcommand), "invoke", invoke)
+            ctx = await dispatch(f"{name} second wind")
+            invoke.assert_awaited_once_with(context=ctx)
+            assert ctx._invoked_subcommand is subcommand
+            assert ctx._view.read_rest().strip() == "second wind"
+            ctx.reply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exhausted_flag_buyer_keeps_points_and_stock(tmp_path, monkeypatch):
+    from bot.shared.commands.raid_boss import RaidBossCommands
+    from twitchio.ext.commands.view import StringView
+
+    async with asqlite.create_pool(str(tmp_path / "flag.db")) as db:
+        await run_migrations(db)
+        service = RaidBossService(None, db)
+        config = build_config(max_hp=50000, critical_chance=0)
+        points = PointsService(None, db)
+        for user in ("alice", "bob"):
+            await points.add_points("c", user, user, 50000)
+        await service.spawn("c", "melee", config)
+        assert await service.buy("c", "alice", "alice", "second wind", config, "s") == "purchased"
+        for _ in range(2):
+            assert not (await service.attack("c", "s", "alice", "alice", config)).error
+        before = await points.get_points("c", "alice")
+        command = RaidBossCommands(SimpleNamespace(services=SimpleNamespace(raid_bosses=service)))
+        command.get_context = lambda ctx: ("c", config)
+        command.get_stream_id = AsyncMock(return_value="s")
+        profile = SimpleNamespace(points=SimpleNamespace(display_name="Petals"))
+        monkeypatch.setattr("bot.shared.commands.raid_boss.get_active_profile", lambda _: profile)
+        ctx = SimpleNamespace(chatter=SimpleNamespace(id="alice", name="alice"), reply=AsyncMock(),
+                              _view=StringView("flag"))
+        _, kwargs = await command.buy._parse_arguments(ctx)
+        await command.buy.callback(command, ctx, **kwargs)
+        assert "no attacks left" in ctx.reply.call_args.args[0]
+        assert await points.get_points("c", "alice") == before
+        assert await service.buy("c", "bob", "bob", "flag", config, "s") == "purchased"
+
+
+@pytest.mark.asyncio
+async def test_flag_purchase_waits_for_last_attack(tmp_path, monkeypatch):
+    async with asqlite.create_pool(str(tmp_path / "race.db")) as db:
+        await run_migrations(db)
+        service = RaidBossService(None, db)
+        config = build_config(max_hp=50000, critical_chance=0)
+        points = PointsService(None, db)
+        await points.add_points("c", "u", "alice", 50000)
+        await service.spawn("c", "melee", config)
+        assert await service.buy("c", "u", "alice", "second wind", config, "s") == "purchased"
+        assert not (await service.attack("c", "s", "u", "alice", config)).error
+        attack = service._attack
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def delayed(*args):
+            started.set()
+            await resume.wait()
+            return await attack(*args)
+
+        monkeypatch.setattr(service, "_attack", delayed)
+        final = asyncio.create_task(service.attack("c", "s", "u", "alice", config))
+        await asyncio.wait_for(started.wait(), 5)
+        purchase = asyncio.create_task(service.buy("c", "u", "alice", "flag", config, "s"))
+        await asyncio.sleep(0)
+        resume.set()
+        result, status = await asyncio.wait_for(asyncio.gather(final, purchase), 10)
+        assert not result.error and not result.flag_bearer_activated
+        assert status == "flag_attacks_exhausted"

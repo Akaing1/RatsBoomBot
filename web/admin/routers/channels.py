@@ -7,7 +7,6 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 from bot.profiles import FeatureName, GlobalCommandGroup, GlobalCommandName, ProfileFeatureName, get_active_profile
 from bot.services.channels.broadcaster_settings import SOCIAL_SETTING_PLATFORMS
 from config.settings import settings
-from storage.database import delete_token
 from web.admin.auth import require_admin, require_owner, validate_csrf_token
 from web.shared.common import build_admin_context, render_error, templates
 from web.shared.live_chat import stream_chat_events
@@ -456,10 +455,7 @@ async def disconnect_custom_bot(request: Request, broadcaster_id: str, csrf_toke
     if get_broadcaster(runtime_bot, broadcaster_id) is None:
         return get_channel_error(request)
 
-    previous_user_id = await runtime_bot.services.chat_identity.disconnect(broadcaster_id)
-
-    if previous_user_id and not runtime_bot.services.chat_identity.is_custom_bot(previous_user_id):
-        await delete_token(runtime_db, previous_user_id)
+    await runtime_bot.disconnect_custom_bot(broadcaster_id)
 
     return redirect_to_channel_features(broadcaster_id, identity_result="success", identity_message="Custom bot disconnected. RatsBoomBot is active for this channel again.")
 
@@ -702,12 +698,7 @@ async def delete_broadcaster(request: Request, broadcaster_id: str, csrf_token: 
     await services.raid_bosses.cancel_announcements(broadcaster_id)
     await services.passive_points.stop_for_stream(broadcaster_id)
 
-    custom_bot_user_id = await services.chat_identity.remove_channel(broadcaster_id)
-
-    if custom_bot_user_id and not services.chat_identity.is_custom_bot(custom_bot_user_id):
-        await delete_token(runtime_db, custom_bot_user_id)
-
-    await delete_token(runtime_db, broadcaster_id)
+    await runtime_bot.disconnect_custom_bot(broadcaster_id, remove_channel=True)
 
     services.broadcasters.remove_broadcaster(broadcaster_id)
     await services.viewer_queue.remove_queue(broadcaster_id)

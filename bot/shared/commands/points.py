@@ -6,6 +6,8 @@ from twitchio.ext import commands
 
 from bot.profiles import FeatureName, GlobalCommandGroup, PointsConfig, get_active_profile, render_profile_message
 from config.settings import settings
+from pets.service import GambleBenefits
+from loyalty.service import PendingDuel
 from bot.shared.commands.converters import LocalizedUser
 from bot.shared.commands.helpers import get_context_broadcaster_id, is_feature_enabled, is_global_group_enabled
 
@@ -380,17 +382,17 @@ class PointsCommandHandler:
             return
 
         pets = getattr(services, "pets", None)
-        win_chance = await pets.gamble_win_chance(user_id, config.gamble_win_chance) if pets is not None else config.gamble_win_chance
-        won = random.random() < win_chance
+        benefits = await pets.gamble_benefits(user_id) if pets is not None else GambleBenefits()
+        won = random.random() < benefits.win_chance(config.gamble_win_chance)
 
         try:
-            new_balance = await services.points.settle_wager(
+            settlement = await services.points.settle_wager(
                 broadcaster_id=broadcaster_id,
                 user_id=user_id,
                 username=username,
                 bet=gamble_amount,
                 payout=gamble_amount * 2 if won else 0,
-                game="gamble",
+                game="gamble", with_refund=True, gamble_benefits=benefits,
                 channel_name=str(getattr(ctx.broadcaster, "login", broadcaster_id))
             )
         except Exception:
@@ -402,11 +404,12 @@ class PointsCommandHandler:
             )
             return
 
-        if new_balance is None:
+        if settlement is None:
             current_points = await services.points.get_points(broadcaster_id, user_id)
             await self.send_message(ctx, config.messages.gamble_insufficient, username=username, points=current_points, amount=gamble_amount, command=command_name)
             return
 
+        new_balance, refund = settlement
         if won:
 
             if all_in:
@@ -438,10 +441,8 @@ class PointsCommandHandler:
             command=command_name
         )
 
-        if not won and pets is not None:
-            refund = await pets.gamble_loss_refund(user_id, gamble_amount)
-            if refund:
-                await ctx.send(f"{username}'s pet refunded {refund:,} points from that gamble loss.")
+        if refund:
+            await ctx.send(f"{username}'s pet refunded {refund:,} points from that gamble loss.")
 
     async def show_grouped_gamble_usage(self, ctx: commands.Context) -> None:
         self.log_command(ctx, "!gamble")
@@ -526,7 +527,7 @@ class PointsCommandHandler:
                 user_id=user_id,
                 username=username,
                 bet=bet,
-                payout=payout
+                payout=payout, color=selected_color
             )
         except Exception:
             LOGGER.exception("[Points] Failed to resolve roulette for %s in broadcaster %s.", username, broadcaster_id)
@@ -656,51 +657,35 @@ class PointsCommandHandler:
             command=command_name
         )
 
-    async def accept_duel(self, ctx: commands.Context, command_name: str) -> None:
-        self.log_command(ctx, f"!{command_name} duel accept")
+    async def _claim_offered_duel(
+        self, ctx: commands.Context, command_name: str
+    ) -> tuple[str, PointsConfig, PendingDuel] | None:
+        services = self.bot.services
+        broadcaster_id = get_context_broadcaster_id(ctx)
+        if services is None or broadcaster_id is None:
+            return None
 
+        # Message tracking can yield while another invitation replaces this one.
+        opponent_id = str(ctx.chatter.id)
+        offered = services.points.get_duel_for_user(broadcaster_id, opponent_id)
         context = await self.get_context(ctx, command_name)
-
         if context is None:
-            return
+            return None
 
         broadcaster_id, config = context
-        services = self.bot.services
-        opponent_id = str(ctx.chatter.id)
-        duel = services.points.get_duel_for_user(broadcaster_id, opponent_id)
-
+        duel = services.points.claim_duel(broadcaster_id, opponent_id, expected=offered)
         if duel is None:
             await self.send_message(ctx, config.messages.duel_missing, command=command_name)
+            return None
+        return broadcaster_id, config, duel
+
+    async def accept_duel(self, ctx: commands.Context, command_name: str) -> None:
+        self.log_command(ctx, f"!{command_name} duel accept")
+        claimed = await self._claim_offered_duel(ctx, command_name)
+        if claimed is None:
             return
-
-        try:
-            challenger_points = await services.points.get_points(broadcaster_id, duel.challenger_id)
-            opponent_points = await services.points.get_points(broadcaster_id, duel.opponent_id)
-        except Exception:
-            LOGGER.exception(
-                "[Points] Failed to validate duel balances in broadcaster %s.",
-                broadcaster_id
-            )
-            return
-
-        if challenger_points < duel.amount or opponent_points < duel.amount:
-            services.points.remove_duel_for_user(broadcaster_id, opponent_id)
-
-            LOGGER.info(
-                "[Points] Cancelled duel between %s and %s because a balance changed.",
-                duel.challenger_name,
-                duel.opponent_name
-            )
-
-            await self.send_message(
-                ctx,
-                config.messages.duel_cancelled,
-                challenger=duel.challenger_name,
-                opponent=duel.opponent_name,
-                amount=duel.amount,
-                command=command_name
-            )
-            return
+        broadcaster_id, config, duel = claimed
+        services = self.bot.services
 
         challenger_wins = random.choice([True, False])
 
@@ -716,8 +701,13 @@ class PointsCommandHandler:
             loser_name = duel.challenger_name
 
         try:
-            await services.points.remove_points(broadcaster_id=broadcaster_id, user_id=loser_id, amount=duel.amount)
-            await services.points.add_points(broadcaster_id=broadcaster_id, user_id=winner_id, username=winner_name, amount=duel.amount, earned=False)
+            remaining = await services.points.transfer_points(
+                broadcaster_id, loser_id, winner_id, winner_name, duel.amount, duel=True
+            )
+            if remaining is None:
+                await self.send_message(ctx, config.messages.duel_cancelled, challenger=duel.challenger_name,
+                                        opponent=duel.opponent_name, amount=duel.amount, command=command_name)
+                return
         except Exception:
             LOGGER.exception(
                 "[Points] Failed to resolve duel between %s and %s.",
@@ -726,7 +716,6 @@ class PointsCommandHandler:
             )
             return
 
-        services.points.remove_duel_for_user(broadcaster_id, opponent_id)
 
         LOGGER.info(
             "[Points] User %s defeated %s in a duel for %d points in broadcaster %s.",
@@ -741,21 +730,10 @@ class PointsCommandHandler:
     async def decline_duel(self, ctx: commands.Context, command_name: str) -> None:
         self.log_command(ctx, f"!{command_name} duel decline")
 
-        context = await self.get_context(ctx, command_name)
-
-        if context is None:
+        claimed = await self._claim_offered_duel(ctx, command_name)
+        if claimed is None:
             return
-
-        broadcaster_id, config = context
-        services = self.bot.services
-        opponent_id = str(ctx.chatter.id)
-        duel = services.points.get_duel_for_user(broadcaster_id, opponent_id)
-
-        if duel is None:
-            await self.send_message(ctx, config.messages.duel_missing, command=command_name)
-            return
-
-        services.points.remove_duel_for_user(broadcaster_id, opponent_id)
+        broadcaster_id, config, duel = claimed
 
         LOGGER.info(
             "[Points] User %s declined a duel from %s in broadcaster %s.",

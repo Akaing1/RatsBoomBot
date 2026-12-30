@@ -126,6 +126,7 @@ async def test_passive_points_awards_once_per_stream_interval(monkeypatch, tmp_p
 @pytest.mark.asyncio
 async def test_watch_xp_levels_only_equipped_pet_once_globally(monkeypatch, tmp_path):
     from loyalty.service import PointsService
+    from bot.services.channels.broadcaster import BroadcasterService
     from pets import PetService
     from storage.migration_runner import run_migrations
 
@@ -134,6 +135,9 @@ async def test_watch_xp_levels_only_equipped_pet_once_globally(monkeypatch, tmp_
     monkeypatch.setattr(passive_module, "get_active_profile", lambda _: object())
     async with asqlite.create_pool(str(tmp_path / "xp.db")) as database:
         await run_migrations(database)
+        channels = BroadcasterService(bot, ["one", "two"], db=database)
+        bot.services = SimpleNamespace(broadcasters=channels)
+        await channels._observe_stream_category("one", SimpleNamespace(id="live", game_id="10", game_name="Music"))
         pets = PetService(database)
         points = PointsService(bot, database, pets=pets)
         service = PassivePointsService(bot, database, points, FakeChatIdentity(), FakeFeatures())
@@ -160,3 +164,7 @@ async def test_watch_xp_levels_only_equipped_pet_once_globally(monkeypatch, tmp_
         assert capped.progress_label == "Level 50 · Max level"
         assert capped.xp == 0
         assert capped.passive_percent == 7.5
+        async with database.acquire() as connection:
+            assert (await connection.fetchone("SELECT pet_xp FROM recap_daily WHERE broadcaster_id=''"))[0] == 115
+            assert (await connection.fetchone("SELECT SUM(amount) FROM recap_counts WHERE kind='pet_minutes'"))[0] == 26
+            assert (await connection.fetchone("SELECT COUNT(*) FROM recap_categories WHERE category='Music'"))[0] == 12

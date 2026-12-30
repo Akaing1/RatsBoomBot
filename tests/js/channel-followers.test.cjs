@@ -129,6 +129,12 @@ test('automatic shoutouts share the whitelist, remain pinned and confirm removal
         await toggle.click();
         await confirmation.click();
         await page.waitForFunction(() => document.querySelector('.follower-shoutout').getAttribute('aria-checked') === 'false');
+        // Confirmation can scroll the panel, which temporarily locks sorting during column snap.
+        await page.waitForFunction(() => {
+            const panel = document.querySelector('.followers-table-wrap');
+            const settled = panel.scrollLeft === 0 || Math.abs(Math.max(1080, panel.clientWidth) * .56 - panel.scrollLeft) <= 1;
+            return settled && !document.querySelector('[data-followers-columns]').disabled;
+        });
         await page.click('[data-followers-sort=automatic_shoutout]');
         assert.equal(await page.locator('[data-followers-column=automatic_shoutout]').getAttribute('aria-sort'), 'descending');
         await page.locator('[data-followers-columns]').click();
@@ -183,8 +189,10 @@ test('opening follower stats expands and fades with reduced-motion support', {sk
         assert.equal(animation.frames[0].height, '0px');
         assert.equal(animation.frames[0].opacity, '0');
         await page.waitForFunction(() => document.querySelector('.follower-detail-content').getAnimations().length === 0);
-        await page.locator('.follower-expand').first().click();
-        const closing = await page.locator('.follower-detail-content').first().evaluate(node => node.getAnimations()[0].effect.getKeyframes().at(-1));
+        const closing = await page.evaluate(() => {
+            document.querySelector('.follower-expand').click();
+            return document.querySelector('.follower-detail-content').getAnimations()[0].effect.getKeyframes().at(-1);
+        });
         assert.equal(closing.height, '0px');
         assert.equal(closing.opacity, '0');
         await page.waitForFunction(() => document.querySelector('.follower-details').hidden);
@@ -230,14 +238,18 @@ test('partner checkmarks sit to the right of names and remain pinned across colu
         const badge = page.locator('.follower-name .follower-partner').first();
         await badge.waitFor();
         assert.equal(await badge.getAttribute('aria-label'), 'Twitch Partner');
-        const placement = await badge.evaluate(node => {
-            const range = document.createRange();
-            range.selectNodeContents(node.previousSibling);
-            const lines = [...range.getClientRects()];
-            const icon = node.getBoundingClientRect(), text = lines.at(-1);
-            return {wrapped: lines.length > 1, adjacent: icon.left >= text.right && icon.left - text.right < 8, sameLine: icon.top < text.bottom && icon.bottom > text.top};
-        });
-        assert.deepEqual(placement, {wrapped: true, adjacent: true, sameLine: true});
+        for (const width of [180, 145, 160, 175, 190, 205]) {
+            const placement = await badge.evaluate((node, width) => {
+                node.closest('.follower-name').style.maxWidth = width + 'px';
+                const range = document.createRange();
+                range.selectNodeContents(node.closest('.follower-person-text'));
+                range.setEndBefore(node);
+                const lines = [...range.getClientRects()];
+                const icon = node.getBoundingClientRect(), text = lines.at(-1);
+                return {wrapped: lines.some(line => line.bottom <= text.top), adjacent: icon.left >= text.right && icon.left - text.right < 8, sameLine: icon.top < text.bottom && icon.bottom > text.top};
+            }, width);
+            assert.deepEqual(placement, {wrapped: true, adjacent: true, sameLine: true}, 'Width ' + width);
+        }
         await page.locator('[data-followers-columns]').click();
         assert.equal(await badge.count(), 1);
         await page.evaluate(() => { window.rowUpdates = {'1': {is_partner: false}}; });
@@ -606,7 +618,11 @@ test('followers virtualize rows, lazy-load avatars, and preserve expanded rows a
         const requested = await page.evaluate(() => profileCalls.flatMap(url => new URL(url, location.href).searchParams.get('ids').split(',')));
         assert.ok(new Set(requested).size < 35, 'Pictures are not fetched for the entire page');
         await page.locator('.follower-expand').first().click();
-        await page.waitForTimeout(100);
+        // Expansion changes the measured offsets, then queues a virtual-window render.
+        await page.waitForFunction(() => {
+            const content = document.querySelector('#follower-1 .follower-detail-content');
+            return content?.offsetHeight > 0 && !content.getAnimations().length;
+        });
         await page.locator('[name=page_size]').focus();
         const panel = page.locator('.followers-table-wrap');
         const callsBefore = await page.evaluate(() => calls.length);
@@ -619,9 +635,15 @@ test('followers virtualize rows, lazy-load avatars, and preserve expanded rows a
         await page.waitForFunction(() => document.querySelector('.follower-name')?.textContent.startsWith('User001'));
         assert.equal(await page.locator('.follower-expand').first().getAttribute('aria-expanded'), 'true');
         assert.equal(await page.locator('#follower-1').isVisible(), true);
-        const last = page.locator('.follower-name').last();
-        const lastIndex = await last.evaluate(node => Number(node.closest('[data-follower-index]').dataset.followerIndex));
-        await last.focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab');
+        // ResizeObserver can change which row is last between two locator calls.
+        // Capture and focus the same boundary row without scrolling it into view.
+        const lastIndex = await page.locator('.follower-name').last().evaluate(node => {
+            node.focus({preventScroll: true});
+            return Number(node.closest('[data-follower-index]').dataset.followerIndex);
+        });
+        await page.keyboard.press('Tab');
+        assert.equal(await page.locator('.follower-favorite:focus').getAttribute('aria-label'), `Raid favorite: user${lastIndex + 1}`);
+        await page.keyboard.press('Tab');
         assert.equal(await page.evaluate(() => Number(document.activeElement.closest('[data-follower-index]').dataset.followerIndex)), lastIndex + 1, 'Keyboard navigation reaches unmounted rows');
     } finally { await browser.close(); }
 });
@@ -687,10 +709,16 @@ test('details build on demand and horizontal slides do not rebuild rows', {skip}
         await page.locator('[data-followers-columns]').evaluate(button => button.click());
         await page.waitForFunction(() => !document.querySelector('[data-followers-columns]').disabled);
         assert.equal(await page.evaluate(() => rowMutations), 0);
-        await page.evaluate(() => { rowMutationObserver.disconnect(); document.querySelector('.followers-table-wrap').scrollLeft = 200; });
-        await page.locator('.follower-expand').first().click();
-        await page.waitForTimeout(100);
+        // Stay at the completed column snap point. A synthetic intermediate offset
+        // would start another snap independently of expanding the row.
+        const offset = await page.evaluate(() => {
+            rowMutationObserver.disconnect();
+            return document.querySelector('.followers-table-wrap').scrollLeft;
+        });
+        assert.ok(offset > 0);
+        await page.locator('.follower-expand').first().evaluate(button => button.click());
+        await page.waitForFunction(() => document.querySelector('.follower-detail-content')?.getAnimations().length === 0);
         assert.equal(await page.locator('.follower-detail-content').count(), 1);
-        assert.equal(await page.locator('.followers-table-wrap').evaluate(node => node.scrollLeft), 200, 'Expanding a row does not reset horizontal scrolling');
+        assert.equal(await page.locator('.followers-table-wrap').evaluate(node => node.scrollLeft), offset, 'Expanding a row does not reset horizontal scrolling');
     } finally { await browser.close(); }
 });

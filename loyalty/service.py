@@ -1,9 +1,13 @@
+from storage import recap_events
 import asyncio
+from contextlib import nullcontext
 import logging
 import time
+from weakref import WeakValueDictionary
 from dataclasses import dataclass
 
 from config.settings import settings
+from pets.service import GambleBenefits
 from storage.transactions import immediate_transaction
 
 from bot.profiles import FeatureName, get_active_profile
@@ -33,7 +37,9 @@ class PointsService:
         self.chatter_stats = chatter_stats
         self.pets = pets
         self.cooldowns: dict[str, float] = {}
-        self.message_locks: dict[str, asyncio.Lock] = {}
+        self.message_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._max_cooldown = 60
+        self._next_prune = 0
         self.pending_duels: dict[str, PendingDuel] = {}
 
     async def setup(self) -> None:
@@ -174,6 +180,15 @@ class PointsService:
 
         LOGGER.info("[Points] Legacy viewer balances migrated successfully.")
 
+    def prune_expired(self, now=None):
+        now = time.time() if now is None else now
+        self._next_prune = now + 60
+        cutoff = now - self._max_cooldown
+        self.cooldowns = {key: stamp for key, stamp in self.cooldowns.items() if stamp > cutoff}
+        for key, pending in list(self.pending_duels.items()):
+            if now - pending.created_at > pending.expiration_seconds:
+                del self.pending_duels[key]
+
     async def track_message(self, payload) -> None:
         broadcaster_id = str(payload.broadcaster.id)
         user_id = str(payload.chatter.id)
@@ -205,6 +220,9 @@ class PointsService:
 
         async with message_lock:
             now = time.time()
+            self._max_cooldown = max(self._max_cooldown, points_config.message_cooldown_seconds)
+            if now >= self._next_prune:
+                self.prune_expired(now)
             last_message = self.cooldowns.get(cooldown_key, 0)
 
             if now - last_message < points_config.message_cooldown_seconds:
@@ -296,7 +314,7 @@ class PointsService:
 
         return int(row["points_lost"]) if row else 0
 
-    async def add_points(self, broadcaster_id: str, user_id: str, username: str, amount: int, earned: bool = True) -> None:
+    async def add_points(self, broadcaster_id: str, user_id: str, username: str, amount: int, earned: bool = True, *, connection=None) -> None:
         broadcaster_id = str(broadcaster_id)
         user_id = str(user_id)
 
@@ -315,7 +333,12 @@ class PointsService:
         """
 
         try:
-            async with self.db.acquire() as connection, immediate_transaction(connection):
+            # A caller supplying a connection owns its transaction (e.g. a redemption).
+            own = connection is None
+            async with (
+                (self.db.acquire() if own else nullcontext(connection)) as connection,
+                (immediate_transaction(connection) if own else nullcontext()),
+            ):
                 awarded_amount = await self.apply_earned_bonus(broadcaster_id, user_id, amount, connection) if earned else amount
                 values = (broadcaster_id, user_id, username, awarded_amount)
                 await connection.execute(query, values)
@@ -347,48 +370,40 @@ class PointsService:
             return False
 
         try:
-            async with self.db.acquire() as connection:
-                await connection.execute("BEGIN IMMEDIATE")
-
-                try:
-                    awarded_amount = await self.apply_earned_bonus(broadcaster_id, user_id, amount, connection) if earned else amount
-                    await connection.execute(
-                        """
-                        INSERT OR IGNORE INTO point_reward_events (
-                            broadcaster_id,
-                            source,
-                            event_id,
-                            user_id,
-                            points
-                        )
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (broadcaster_id, source, event_id, user_id, awarded_amount)
+            async with self.db.acquire() as connection, immediate_transaction(connection):
+                # Claim under the writer lock before advancing fractional pet bonuses.
+                if await connection.fetchone(
+                    "SELECT 1 FROM point_reward_events WHERE broadcaster_id=? AND source=? AND event_id=?",
+                    (broadcaster_id, source, event_id),
+                ):
+                    return False
+                awarded_amount = await self.apply_earned_bonus(broadcaster_id, user_id, amount, connection) if earned else amount
+                await connection.execute(
+                    """
+                    INSERT INTO point_reward_events (
+                        broadcaster_id,
+                        source,
+                        event_id,
+                        user_id,
+                        points
                     )
-                    changed = await connection.fetchone("SELECT changes() AS count")
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (broadcaster_id, source, event_id, user_id, awarded_amount)
+                )
+                await connection.execute(
+                    """
+                    INSERT INTO viewers (broadcaster_id, user_id, username, points, messages)
+                    VALUES (?, ?, ?, ?, 0)
+                    ON CONFLICT(broadcaster_id, user_id) DO UPDATE SET
+                        username = excluded.username,
+                        points = points + excluded.points
+                    """,
+                    (broadcaster_id, user_id, username, awarded_amount)
+                )
 
-                    if int(changed["count"]) == 0:
-                        await connection.rollback()
-                        return False
-
-                    await connection.execute(
-                        """
-                        INSERT INTO viewers (broadcaster_id, user_id, username, points, messages)
-                        VALUES (?, ?, ?, ?, 0)
-                        ON CONFLICT(broadcaster_id, user_id) DO UPDATE SET
-                            username = excluded.username,
-                            points = points + excluded.points
-                        """,
-                        (broadcaster_id, user_id, username, awarded_amount)
-                    )
-
-                    if earned and self.chatter_stats is not None:
-                        await self.chatter_stats.record_points_earned(broadcaster_id, user_id, awarded_amount, connection)
-
-                    await connection.commit()
-                except Exception:
-                    await connection.rollback()
-                    raise
+                if earned and self.chatter_stats is not None:
+                    await self.chatter_stats.record_points_earned(broadcaster_id, user_id, awarded_amount, connection)
         except Exception:
             LOGGER.exception(
                 "[Points] Failed to add a one-time %s reward of %d points to %s for broadcaster %s.",
@@ -408,7 +423,7 @@ class PointsService:
         )
         return True
 
-    async def transfer_points(self, broadcaster_id: str, sender_id: str, recipient_id: str, recipient_name: str, amount: int) -> int | None:
+    async def transfer_points(self, broadcaster_id: str, sender_id: str, recipient_id: str, recipient_name: str, amount: int, *, duel: bool = False) -> int | None:
         broadcaster_id = str(broadcaster_id)
         sender_id = str(sender_id)
         recipient_id = str(recipient_id)
@@ -428,23 +443,34 @@ class PointsService:
         """
 
         try:
-            async with self.db.acquire() as connection:
-                await connection.execute("BEGIN")
+            async with self.db.acquire() as connection, immediate_transaction(connection):
+                if duel and not await connection.fetchone(
+                    "SELECT 1 FROM viewers WHERE broadcaster_id = ? AND user_id = ? AND points >= ?",
+                    (broadcaster_id, recipient_id, amount),
+                ):
+                    return None
+                await connection.execute(debit_query, (amount, broadcaster_id, sender_id, amount))
+                changed = await connection.fetchone("SELECT changes() AS count")
 
-                try:
-                    await connection.execute(debit_query, (amount, broadcaster_id, sender_id, amount))
-                    changed = await connection.fetchone("SELECT changes() AS count")
+                if int(changed["count"]) == 0:
+                    return None
 
-                    if int(changed["count"]) == 0:
-                        await connection.rollback()
-                        return None
-
-                    await connection.execute(credit_query, (broadcaster_id, recipient_id, recipient_name, amount))
-                    balance = await connection.fetchone("SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?", (broadcaster_id, sender_id))
-                    await connection.commit()
-                except Exception:
-                    await connection.rollback()
-                    raise
+                await connection.execute(credit_query, (broadcaster_id, recipient_id, recipient_name, amount))
+                # Standalone points stores may not have the application migrations.
+                if await recap_events.enabled(connection):
+                    if duel:
+                        await recap_events.count(connection, sender_id, broadcaster_id, "duel_loss", recipient_id)
+                        await recap_events.count(connection, recipient_id, broadcaster_id, "duel_win", sender_id)
+                    else:
+                        await recap_events.count(connection, sender_id, broadcaster_id, "gift", recipient_id, amount)
+                        await connection.execute("""
+                            INSERT INTO recap_daily (user_id, day, broadcaster_id, points_given, points_received)
+                            VALUES (?, date('now'), ?, ?, 0), (?, date('now'), ?, 0, ?)
+                            ON CONFLICT(user_id, day, broadcaster_id) DO UPDATE SET
+                                points_given = points_given + excluded.points_given,
+                                points_received = points_received + excluded.points_received
+                        """, (sender_id, broadcaster_id, amount, recipient_id, broadcaster_id, amount))
+                balance = await connection.fetchone("SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?", (broadcaster_id, sender_id))
         except Exception:
             LOGGER.exception(
                 "[Points] Failed to transfer %d points from user %s to %s for broadcaster %s.",
@@ -468,7 +494,11 @@ class PointsService:
 
         return remaining_points
 
-    async def settle_wager(self, broadcaster_id: str, user_id: str, username: str, bet: int, payout: int, game: str | None = None, channel_name: str | None = None) -> int | None:
+    async def settle_wager(
+        self, broadcaster_id: str, user_id: str, username: str, bet: int, payout: int,
+        game: str | None = None, channel_name: str | None = None, *, color: str | None = None,
+        with_refund: bool = False, gamble_benefits: GambleBenefits | None = None,
+    ) -> int | tuple[int, int] | None:
         broadcaster_id = str(broadcaster_id)
         user_id = str(user_id)
 
@@ -476,111 +506,93 @@ class PointsService:
             raise ValueError("Bet must be positive and payout cannot be negative.")
 
         try:
-            async with self.db.acquire() as connection:
-                await connection.execute("BEGIN")
+            async with self.db.acquire() as connection, immediate_transaction(connection):
+                before = await connection.fetchone(
+                    "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
+                    (broadcaster_id, user_id)
+                )
+                if before is None or before["points"] < bet:
+                    return None
 
-                try:
+                refund = 0
+                if game == "gamble" and payout == 0:
+                    if gamble_benefits is not None:
+                        refund = gamble_benefits.loss_refund(bet)
+                    elif self.pets is not None:
+                        # Direct settlement callers may not have rolled through chat or the dashboard.
+                        refund = await self.pets.gamble_loss_refund(user_id, bet, connection)
+                # A single balance transition prevents transient zeroes on all-in wins and refunds.
+                ending = before["points"] - bet + payout + refund
+                await connection.execute("""
+                    UPDATE viewers SET points = ?, username = CASE WHEN ? THEN ? ELSE username END
+                    WHERE broadcaster_id = ? AND user_id = ?
+                """, (ending, payout, username, broadcaster_id, user_id))
+                if await recap_events.enabled(connection):
+                    await recap_events.wager(connection, user_id, broadcaster_id, bet, before["points"], ending, color)
+
+                loss = max(bet - payout - refund, 0)
+
+                if loss:
                     await connection.execute(
                         """
-                        UPDATE viewers
-                        SET points = points - ?
-                        WHERE broadcaster_id = ?
-                          AND user_id = ?
-                          AND points >= ?
+                        INSERT INTO gambling_loss_totals (broadcaster_id, points_lost)
+                        VALUES (?, ?)
+                        ON CONFLICT(broadcaster_id) DO UPDATE SET
+                            points_lost = points_lost + excluded.points_lost,
+                            updated_at = CURRENT_TIMESTAMP
                         """,
-                        (bet, broadcaster_id, user_id, bet)
+                        (broadcaster_id, loss)
                     )
-                    changed = await connection.fetchone("SELECT changes() AS count")
 
-                    if int(changed["count"]) == 0:
-                        await connection.rollback()
-                        return None
-
-                    if payout:
+                    if settings.BOT_ID:
                         await connection.execute(
                             """
-                            UPDATE viewers
-                            SET username = ?, points = points + ?
-                            WHERE broadcaster_id = ?
-                              AND user_id = ?
+                            INSERT INTO viewers (broadcaster_id, user_id, username, points, messages)
+                            VALUES (?, ?, ?, ?, 0)
+                            ON CONFLICT(broadcaster_id, user_id) DO UPDATE SET
+                                username = excluded.username,
+                                points = points + excluded.points
                             """,
-                            (username, payout, broadcaster_id, user_id)
+                            (broadcaster_id, str(settings.BOT_ID), self.BOT_USERNAME, loss)
                         )
 
-                    refund = await self.pets.gamble_loss_refund(user_id, bet, connection) if game == "gamble" and payout == 0 and self.pets is not None else 0
-                    if refund:
-                        await connection.execute(
-                            "UPDATE viewers SET points = points + ? WHERE broadcaster_id = ? AND user_id = ?",
-                            (refund, broadcaster_id, user_id)
-                        )
+                profit = max(payout - bet, 0)
+                await connection.execute("""
+                    INSERT INTO viewer_gambling_totals (broadcaster_id, user_id, winnings, losses)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(broadcaster_id, user_id) DO UPDATE SET
+                        winnings = winnings + excluded.winnings,
+                        losses = losses + excluded.losses
+                """, (broadcaster_id, user_id, profit, loss))
 
-                    loss = max(bet - payout - refund, 0)
+                if profit and self.chatter_stats is not None:
+                    await self.chatter_stats.record_points_earned(broadcaster_id, user_id, profit, connection)
 
-                    if loss:
-                        await connection.execute(
-                            """
-                            INSERT INTO gambling_loss_totals (broadcaster_id, points_lost)
-                            VALUES (?, ?)
-                            ON CONFLICT(broadcaster_id) DO UPDATE SET
-                                points_lost = points_lost + excluded.points_lost,
-                                updated_at = CURRENT_TIMESTAMP
-                            """,
-                            (broadcaster_id, loss)
-                        )
-
-                        if settings.BOT_ID:
-                            await connection.execute(
-                                """
-                                INSERT INTO viewers (broadcaster_id, user_id, username, points, messages)
-                                VALUES (?, ?, ?, ?, 0)
-                                ON CONFLICT(broadcaster_id, user_id) DO UPDATE SET
-                                    username = excluded.username,
-                                    points = points + excluded.points
-                                """,
-                                (broadcaster_id, str(settings.BOT_ID), self.BOT_USERNAME, loss)
-                            )
-
-                    profit = max(payout - bet, 0)
-                    await connection.execute("""
-                        INSERT INTO viewer_gambling_totals (broadcaster_id, user_id, winnings, losses)
+                if game == "gamble":
+                    outcome = "win" if payout > bet else "loss"
+                    await connection.execute(
+                        """
+                        INSERT INTO viewer_gamble_outcomes (broadcaster_id, user_id, wins, losses)
                         VALUES (?, ?, ?, ?)
                         ON CONFLICT(broadcaster_id, user_id) DO UPDATE SET
-                            winnings = winnings + excluded.winnings,
+                            wins = wins + excluded.wins,
                             losses = losses + excluded.losses
-                    """, (broadcaster_id, user_id, profit, loss))
-
-                    if profit and self.chatter_stats is not None:
-                        await self.chatter_stats.record_points_earned(broadcaster_id, user_id, profit, connection)
-
-                    if game == "gamble":
-                        outcome = "win" if payout > bet else "loss"
-                        await connection.execute(
-                            """
-                            INSERT INTO viewer_gamble_outcomes (broadcaster_id, user_id, wins, losses)
-                            VALUES (?, ?, ?, ?)
-                            ON CONFLICT(broadcaster_id, user_id) DO UPDATE SET
-                                wins = wins + excluded.wins,
-                                losses = losses + excluded.losses
-                            """,
-                            (broadcaster_id, user_id, int(outcome == "win"), int(outcome == "loss"))
-                        )
-                        await connection.execute("""
-                            INSERT INTO gamble_streaks (broadcaster_id,user_id,outcome,length,channel_name)
-                            VALUES (?,?,?,1,?)
-                            ON CONFLICT(broadcaster_id,user_id) DO UPDATE SET
-                                length=CASE WHEN outcome=excluded.outcome THEN MIN(length+1,10) ELSE 1 END,
-                                outcome=excluded.outcome,
-                                channel_name=excluded.channel_name
-                        """, (broadcaster_id,user_id,outcome,channel_name or broadcaster_id))
-
-                    balance = await connection.fetchone(
-                        "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
-                        (broadcaster_id, user_id)
+                        """,
+                        (broadcaster_id, user_id, int(outcome == "win"), int(outcome == "loss"))
                     )
-                    await connection.commit()
-                except Exception:
-                    await connection.rollback()
-                    raise
+                    await connection.execute("""
+                        INSERT INTO gamble_streaks (broadcaster_id,user_id,outcome,length,channel_name)
+                        VALUES (?,?,?,1,?)
+                        ON CONFLICT(broadcaster_id,user_id) DO UPDATE SET
+                            length=CASE WHEN outcome=excluded.outcome THEN MIN(length+1,10) ELSE 1 END,
+                            outcome=excluded.outcome,
+                            channel_name=excluded.channel_name
+                    """, (broadcaster_id,user_id,outcome,channel_name or broadcaster_id))
+
+                balance = await connection.fetchone(
+                    "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
+                    (broadcaster_id, user_id)
+                )
         except Exception:
             LOGGER.exception(
                 "[Points] Failed to settle a wager of %d points for user %s in broadcaster %s.",
@@ -602,7 +614,7 @@ class PointsService:
             extra={"broadcaster_id": broadcaster_id, "category": "POINTS"}
         )
 
-        return new_balance
+        return (new_balance, refund) if with_refund else new_balance
 
     async def remove_points(self, broadcaster_id: str, user_id: str, amount: int) -> None:
         broadcaster_id = str(broadcaster_id)
@@ -727,6 +739,10 @@ class PointsService:
         opponent_id = str(opponent_id)
         duel_key = self._user_key(broadcaster_id, opponent_id)
 
+        now = time.time()
+        if now >= self._next_prune:
+            self.prune_expired(now)
+
         self.pending_duels[duel_key] = PendingDuel(
             broadcaster_id=broadcaster_id,
             challenger_id=challenger_id,
@@ -735,7 +751,7 @@ class PointsService:
             opponent_name=opponent_name,
             amount=amount,
             expiration_seconds=expiration_seconds,
-            created_at=time.time()
+            created_at=now
         )
 
         LOGGER.info(
@@ -766,6 +782,14 @@ class PointsService:
 
             return None
 
+        return duel
+
+    def claim_duel(self, broadcaster_id: str, user_id: str, *, expected: PendingDuel | None) -> PendingDuel | None:
+        # No await between checking expiry and consuming this specific invitation.
+        duel = self.get_duel_for_user(broadcaster_id, user_id)
+        if duel is None or duel is not expected:
+            return None
+        self.pending_duels.pop(self._user_key(broadcaster_id, user_id))
         return duel
 
     def remove_duel_for_user(self, broadcaster_id: str, user_id: str) -> None:

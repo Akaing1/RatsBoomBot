@@ -6,6 +6,9 @@
     <div><p class="eyebrow">Community updates</p><h2>Patch Notes</h2><p class="page-description">Prepare drafts and review the updates shared with your community.</p></div>
     <div class="header-actions"><a class="button secondary" href="/patch-notes" target="_blank" rel="noopener noreferrer">View public archive</a><a class="button primary" href="/admin/patch-notes#new-patch-note">New draft</a></div>
 </header>
+{% if not discord_enabled %}
+<p role="alert" class="status-card">Discord announcements are off. Set <code>DISCORD_PATCH_NOTES_WEBHOOK_URL</code> in the running app and restart it. Notes can still be published here.</p>
+{% endif %}
 <section class="channel-summary" aria-label="Patch note totals">
     <article class="status-card"><p class="card-label">Drafts</p><div class="metric">{{ notes | rejectattr('published_at') | list | length }}</div><p class="card-detail">Waiting to be published.</p></article>
     <article class="status-card"><p class="card-label">Published</p><div class="metric">{{ notes | selectattr('published_at') | list | length }}</div><p class="card-detail">Available in the public archive.</p></article>
@@ -30,6 +33,13 @@
         <div class="admin-patch-meta"><span class="channel-state {{ 'live' if note.published_at else '' }}">{{ 'Published' if note.published_at else 'Draft' }}</span>{% if note.version %}<span>v{{ note.version }}</span>{% endif %}</div>
         <h4>{{ note.title }}</h4>
         {% if note.published_at %}<p class="card-detail">Published {{ note.published_at }}</p>{% endif %}
+        {% if note.published_at %}
+        <p class="card-detail" role="status">
+            {% if note.discord_announced_at %}Discord confirmed {{ note.discord_announced_at }} UTC
+            {% elif note.discord_status == 'Sending' %}Discord delivery started {{ note.discord_attempt_at }} UTC. If interrupted, check Discord and retry after two minutes.
+            {% else %}Discord · {{ note.discord_status or 'No delivery record. Check the channel before sending.' }}{% endif %}
+        </p>
+        {% endif %}
         <p class="admin-patch-synopsis">{{ note.synopsis }}</p>
         <details><summary>Preview full notes</summary><div class="admin-patch-preview">{{ note.body | markdown }}</div></details>
         <div class="admin-patch-actions">
@@ -38,6 +48,11 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button danger" type="submit">Delete</button>
             </form>
         {% if note.published_at %}
+            {% if discord_enabled and not note.discord_announced_at %}
+            <form method="post" action="/admin/patch-notes/{{ note.slug }}/announce" onsubmit="return confirm('Check Discord first. Older announcements may already exist. Send this published note to Discord?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button secondary" type="submit">Send to Discord</button>
+            </form>
+            {% endif %}
             <a class="button secondary" href="/patch-notes/{{ note.slug }}" target="_blank" rel="noopener noreferrer">View published note</a>
         {% else %}
             <form method="post" action="/admin/patch-notes/{{ note.slug }}/publish" onsubmit="return confirm('Publish this note to the public archive and send its Discord announcement if configured?');">

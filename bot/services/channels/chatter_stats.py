@@ -2,6 +2,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from storage import recap_events
 from bot.profiles import get_active_profile
 from bot.services.channels.achievements import AchievementService
 from bot.services.channels.chatter_levels import ChatterLevelService
@@ -57,6 +58,12 @@ class ChatterStatsService:
                     """,
                     (broadcaster_id, user_id)
                 )
+
+            await recap_events.chat(connection, broadcaster_id, user_id, payload, getattr(services, "live_chat", None))
+
+    async def record_command(self, ctx, name):
+        async with self.db.acquire() as connection:
+            await recap_events.count(connection, str(ctx.chatter.id), str(ctx.broadcaster.id), "command", name)
 
     async def record_points_earned(self, broadcaster_id: str, user_id: str, amount: int, connection=None) -> None:
         if amount <= 0:
@@ -354,7 +361,7 @@ class ChatterStatsService:
             )
             inventory = await connection.fetchall(
                 """
-                SELECT inventory.item_id, inventory.quantity, inventory.durability,
+                SELECT inventory.broadcaster_id, inventory.item_id, inventory.quantity, inventory.durability,
                        CASE WHEN players.equipped_weapon = inventory.item_id THEN 1 ELSE 0 END AS equipped
                 FROM raid_boss_inventory AS inventory
                 LEFT JOIN raid_boss_players AS players

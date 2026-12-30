@@ -150,23 +150,22 @@ async def setup_database(db: asqlite.Pool) -> tuple[list[tuple[str, Any, Any]], 
     return tokens, subscriptions, broadcasters
 
 
+async def store_token(connection, user_id: str, token: str, refresh: str) -> None:
+    await connection.execute(
+        """
+        INSERT INTO tokens (user_id, token, refresh) VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET token = excluded.token, refresh = excluded.refresh
+        """,
+        (str(user_id), token, refresh),
+    )
+
+
 async def save_token(db: asqlite.Pool, user_id: str, token: str, refresh: str) -> None:
-    user_id = str(user_id)
-
-    query = """
-    INSERT INTO tokens (user_id, token, refresh)
-    VALUES (?, ?, ?)
-    ON CONFLICT(user_id)
-    DO UPDATE SET
-        token = excluded.token,
-        refresh = excluded.refresh
-    """
-
     LOGGER.debug("[OAuth] Saving token for user %s.", user_id)
 
     try:
         async with db.acquire() as connection:
-            await connection.execute(query, (user_id, token, refresh))
+            await store_token(connection, user_id, token, refresh)
     except Exception:
         LOGGER.exception(
             "[OAuth] Failed to save token for user %s.",
@@ -175,6 +174,16 @@ async def save_token(db: asqlite.Pool, user_id: str, token: str, refresh: str) -
         raise
 
     LOGGER.info("[OAuth] Saved token for user %s.", user_id)
+
+
+async def update_registered_token(db: asqlite.Pool, user_id: str, token: str, refresh: str) -> bool:
+    # Only explicit authorization may create a token row.
+    async with db.acquire() as connection:
+        row = await connection.fetchone(
+            "UPDATE tokens SET token = ?, refresh = ? WHERE user_id = ? RETURNING user_id",
+            (token, refresh, str(user_id)),
+        )
+        return row is not None
 
 
 async def delete_token(db: asqlite.Pool, user_id: str) -> None:

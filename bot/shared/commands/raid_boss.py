@@ -1,11 +1,15 @@
 import logging
 import random
+import re
 from urllib.parse import quote
 
 from twitchio.ext import commands
 
 from bot.profiles import FeatureName, RaidBossConfig, get_active_profile
 from rpg_minigame import raid_conclusion_message
+from rpg_minigame.service import (
+    BUFF_ITEMS, CONSUMABLE_COLUMNS, ITEM_ALIASES, MAX_BUY_QUANTITY, WEAPON_TYPES, RaidBossService,
+)
 from bot.shared.commands.helpers import get_context_broadcaster_id, is_feature_enabled
 from config.settings import settings
 
@@ -16,6 +20,58 @@ def can_manage_raid(ctx: commands.Context) -> bool:
     chatter = ctx.chatter
     broadcaster = getattr(ctx, "broadcaster", None) or getattr(ctx, "channel", None)
     return bool(getattr(chatter, "moderator", False) or str(chatter.id) == str(getattr(broadcaster, "id", "")))
+
+
+def purchase_names(config: RaidBossConfig) -> dict[str, set[str]]:
+    names = {}
+
+    def register(text, key):
+        normalized = RaidBossService.normalize_item_key(text)
+        if normalized:
+            names.setdefault(normalized, set()).add(key)
+
+    for key in (*WEAPON_TYPES, *BUFF_ITEMS):
+        register(key, key)
+        labels = config.weapon_names if key in WEAPON_TYPES else config.item_names
+        register(labels.display(key), key)
+    for alias, key in ITEM_ALIASES.items():
+        register(alias, key)
+    for alias in ("Fool's Card", "The Fool's Card"):
+        register(alias, "fools_card")
+    return names
+
+
+def parse_consumables(text: str, names: dict[str, set[str]]) -> dict[str, int]:
+    cart = {}
+    max_words = max(name.count("_") + 1 for name in names)
+    for line in text.split(","):
+        words = line.split()
+        tokens = [RaidBossService.normalize_item_key(word) for word in words]
+        if not tokens or not all(tokens):
+            raise ValueError
+        start = 0
+        while start < len(tokens):
+            # Commit to the longest registered name, including ineligible items.
+            for end in range(min(len(tokens), start + max_words), start, -1):
+                matches = names.get("_".join(tokens[start:end]))
+                if matches:
+                    break
+            else:
+                raise ValueError
+            if len(matches) != 1:
+                raise ValueError
+            key = next(iter(matches))
+            if key not in CONSUMABLE_COLUMNS:
+                raise ValueError
+            start = end
+            quantity = 1
+            if start < len(words) and re.fullmatch(r"[1-9][0-9]?", words[start]):
+                quantity = int(words[start])
+                start += 1
+            cart[key] = cart.get(key, 0) + quantity
+            if cart[key] > MAX_BUY_QUANTITY:
+                raise ValueError
+    return cart
 
 
 class RaidBossCommands(commands.Component):
@@ -47,6 +103,10 @@ class RaidBossCommands(commands.Component):
         if context is None:
             return
 
+        if getattr(ctx, "subcommand_trigger", None):
+            await ctx.reply("Invalid raid command. Use !raid help for available commands.")
+            return
+
         event = await self.bot.services.raid_bosses.get_active_event(context[0])
 
         if event is None:
@@ -60,19 +120,37 @@ class RaidBossCommands(commands.Component):
         await ctx.send(f"{event.boss_name} [{event.boss_tier.title()} Boss / {event.boss_type.title()}] — {event.current_hp:,}/{event.max_hp:,} HP ({percent:.1f}%). {duration} Use !raid attack once this stream!")
 
     @raid.command(name="loot")
-    async def loot(self, ctx: commands.Context) -> None:
+    async def loot(self, ctx: commands.Context, *, encounter: str | None = None) -> None:
         context = self.get_context(ctx)
 
         if context is None:
             return
 
-        loot = await self.bot.services.raid_bosses.get_latest_loot(context[0], str(ctx.chatter.id))
+        service = self.bot.services.raid_bosses
+        if encounter and encounter.strip().lower() == "mimic":
+            loot = await service.get_latest_loot(context[0], str(ctx.chatter.id), mimic_only=True)
+            if loot is None:
+                await ctx.reply("No completed Mistletoe Mimic encounter in this channel.")
+                return
+        else:
+            loot = await service.get_latest_loot(context[0], str(ctx.chatter.id))
 
         if loot is None:
             await ctx.reply("No completed raid rewards are available yet.")
             return
 
         total_points = int(loot["total_points"])
+        if "global_pet_tickets" in loot:
+            message = (
+                f"{loot['boss_name']} finale | Global rank #{loot['rank']} | "
+                f"{total_points:,} finale points here (milestones separate) | "
+                f"{loot['global_pet_tickets']} global pet tickets"
+            )
+            if loot["guaranteed_mythicals"]:
+                message += " | 1 guaranteed global Mythic. Check !raid inventory for your weapons."
+            await ctx.reply(message)
+            return
+
         items = tuple(loot["items"])
 
         if total_points == 0 and not items:
@@ -233,19 +311,53 @@ class RaidBossCommands(commands.Component):
             return
 
         if not item:
-            await ctx.reply("Use !raid shop to see items, then !raid buy <item>.")
+            await ctx.reply("Use !raid shop to see items, then !raid buy <item>. Try !raid buy fool berserk second wind dice 3.")
             return
 
         chatter = ctx.chatter
         broadcaster_id, config = context
-        item_id = self.bot.services.raid_bosses.normalize_item(item, config)
-        stream_id = await self.get_stream_id(broadcaster_id, config) if self.bot.services.raid_bosses.is_buff(item_id) else None
-        result = await self.bot.services.raid_bosses.buy(broadcaster_id, str(chatter.id), chatter.name, item, config, stream_id)
+        shop = self.bot.services.raid_bosses
+        registry = purchase_names(config)
+        matches = registry.get(shop.normalize_item_key(item), set())
+        if len(matches) > 1:
+            await ctx.reply("Ambiguous item name. Use a unique item name from !raid help.")
+            return
+        item_id = next(iter(matches), None)
+        labels = config.item_names if item_id in BUFF_ITEMS else config.weapon_names
+        exact_name = item_id and item.strip().casefold() == labels.display(item_id).casefold()
+        has_separator = "," in item or any(not shop.normalize_item_key(word) for word in item.split())
+        profile = get_active_profile(broadcaster_id)
+        currency = (profile.points.display_name if profile else None) or "loyalty points"
+        if not item_id or (has_separator and not exact_name):
+            try:
+                cart = parse_consumables(item, registry)
+            except ValueError:
+                await ctx.reply(f"Use personal consumables with quantity 1–{MAX_BUY_QUANTITY} per item, e.g. !raid buy fool, dice 3.")
+                return
+            stream_id = await self.get_stream_id(broadcaster_id, config)
+            result = await shop.buy(broadcaster_id, str(chatter.id), chatter.name, cart, config, stream_id)
+            total = sum(getattr(config, f"{key}_cost") * q for key, q in cart.items())
+            if result == "insufficient":
+                await ctx.reply(f"You cannot afford this order. It costs {total:,} {currency}.")
+                return
+            if result == "purchased":
+                names = [f"{q} × {config.item_names.display(key)}" for key, q in cart.items()]
+                if len(", ".join(names)) > 340:
+                    names = [f"{q} × {key.replace('_', ' ')}" for key, q in cart.items()]
+                await ctx.reply(f"Bought {', '.join(names)} for {total:,} {currency}.")
+                return
+        else:
+            stream_id = await self.get_stream_id(broadcaster_id, config) if shop.is_buff(item_id) else None
+            result = await shop.buy(broadcaster_id, str(chatter.id), chatter.name, item_id, config, stream_id)
 
         if result is None:
             await ctx.reply("That item is not in the Boss Hunt shop. Use !raid shop to see the available items.")
         elif result == "insufficient":
-            await ctx.reply("You do not have enough loyalty points for that item.")
+            if item_id in BUFF_ITEMS:
+                price = getattr(config, f"{item_id}_cost")
+                await ctx.reply(f"You cannot afford this order. It costs {price:,} {currency}.")
+            else:
+                await ctx.reply(f"You cannot afford this item with your current {currency} balance.")
         elif result == "stream_required":
             await ctx.reply("Raid buffs can only be purchased while the stream is live.")
         elif result.startswith("out_of_stock:"):
@@ -254,13 +366,13 @@ class RaidBossCommands(commands.Component):
             await ctx.reply(f"{config.item_names.ancient_pact} is out of stock for this stream—it was purchased by {result.split(':', 1)[1]}!")
         elif result.startswith("flag_out_of_stock:"):
             await ctx.reply(f"{config.item_names.flag_bearer} is already claimed for this stream by {result.split(':', 1)[1]}!")
+        elif result == "flag_attacks_exhausted":
+            await ctx.reply(f"You have no attacks left to sacrifice for {config.item_names.flag_bearer} against this boss this stream.")
         elif result == "active_raid_required":
             await ctx.reply(f"{config.item_names.flag_bearer} can only be purchased while a Boss Hunt encounter is active.")
         elif result == "global_buff_limit":
             await ctx.reply("You already control an active global raid buff. Another chatter must claim this one.")
         else:
-            item_id = self.bot.services.raid_bosses.normalize_item(item, config)
-
             if item_id in {"basic_sword", "basic_bow", "apprentice_tome", "overclocked_sword", "overclocked_bow", "overclocked_tome"}:
                 purchased_item = config.weapon_names.display(item_id)
                 await ctx.reply(f"You purchased {purchased_item}! It was added to your raid inventory. Use !raid equip {item_id.replace('_', ' ')} before attacking.")
@@ -279,7 +391,7 @@ class RaidBossCommands(commands.Component):
             elif item_id == "ancient_pact":
                 await self.bot.services.raid_bosses.send_announcement(broadcaster_id, f"@{chatter.name} activated {config.item_names.ancient_pact}! Everyone's base attack ceiling increases by {config.ancient_pact_ceiling_bonus:,} for the rest of this stream.", "purple")
             elif item_id == "flag_bearer":
-                await ctx.reply(f"{config.item_names.flag_bearer} acquired! Your next raid attack will be sacrificed to empower the next {config.flag_bearer_charges} eligible attacks from other players. Unused charges expire when this stream ends.")
+                await ctx.reply(f"{config.item_names.flag_bearer} acquired! Your next raid attack will be sacrificed to empower the next {config.flag_bearer_charges} eligible attacks from other players. You cannot use {config.item_names.second_wind} to attack this boss again after raising the flag this stream. Unused charges expire when this stream ends.")
 
     @raid.command(name="craft")
     async def craft(self, ctx: commands.Context, *, item: str | None = None) -> None:
@@ -335,23 +447,28 @@ class RaidBossCommands(commands.Component):
             return
 
         if not weapon:
-            await ctx.reply("Use !raid sell <weapon> to sell one unequipped copy for half its value.")
+            await ctx.reply("Use !raid sell <weapon or consumable> to sell one item for half its value.")
             return
 
         chatter = ctx.chatter
         result = await self.bot.services.raid_bosses.sell(context[0], str(chatter.id), chatter.name, weapon, context[1])
 
         if result == "invalid":
-            await ctx.reply("That is not a recognized raid weapon.")
+            await ctx.reply("That is not a recognized raid weapon or consumable.")
         elif result == "unsellable":
-            await ctx.reply("Mythical and Blessed Unique weapons cannot be sold.")
+            await ctx.reply("Stream-wide buffs, Mythical and Blessed Unique weapons cannot be sold.")
         elif result == "not_owned":
-            await ctx.reply("You do not own that weapon.")
+            item_id = self.bot.services.raid_bosses.normalize_item(weapon, context[1])
+            if item_id in CONSUMABLE_COLUMNS:
+                await ctx.reply("You do not have enough unused charges to sell one of that consumable.")
+            else:
+                await ctx.reply("You do not own that weapon.")
         elif result == "equipped":
             await ctx.reply("That is your last copy and it is equipped. Unequip it before selling.")
         else:
             _, weapon_id, sale_value, balance = result.split(":", 3)
-            sold_item = context[1].weapon_names.display(weapon_id)
+            labels = context[1].item_names if weapon_id in CONSUMABLE_COLUMNS else context[1].weapon_names
+            sold_item = labels.display(weapon_id)
             await ctx.reply(f"You sold {sold_item} for {int(sale_value):,} points. New balance: {int(balance):,} points.")
 
     @raid.command(name="inventory")
