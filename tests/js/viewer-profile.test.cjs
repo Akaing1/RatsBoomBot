@@ -37,14 +37,14 @@ print(json.dumps(pages))
 `], {encoding:'utf8'}));
 }
 
-for (const width of [1440, 390, 320]) {
+for (const width of [1440, 768, 720, 390, 320]) {
     test('Viewer overlay, inline stats and activity at ' + width, {
         skip: !chromium || !fs.existsSync(executablePath || ''),
     }, async t => {
         const pages = profiles();
         const browser = await chromium.launch({executablePath});
         t.after(() => browser.close());
-        const page = await browser.newPage({viewport:{width,height:800}, hasTouch:width<600, reducedMotion:'reduce'});
+        const page = await browser.newPage({viewport:{width,height:800}, hasTouch:width<=900, reducedMotion:'reduce'});
         page.setDefaultTimeout(5000);
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
@@ -58,7 +58,17 @@ for (const width of [1440, 390, 320]) {
             return route.fulfill({contentType:'text/html',body:pages[path]});
         });
         await page.goto('https://viewer.test/me');
-        assert.equal(await page.locator('.viewer-controls details').count(),0);
+        const header = page.locator('.site-header-actions');
+        assert.equal(await header.locator('a[href="/patch-notes"] + .viewer-controls').count(), 1);
+        assert.equal(await header.locator('form[action="/chatters"] input[name="q"]').count(), 1);
+        assert.equal(await header.locator('form[action="/me/logout"]').count(), 1);
+        assert.equal(await header.locator('#rail-toggle').count(), 1);
+        assert.equal(await page.locator('.viewer-layout .viewer-controls, .viewer-controls details').count(),0);
+        if (width >= 700) {
+            const patch = await header.locator('a[href="/patch-notes"]').boundingBox();
+            const toggleBox = await header.locator('#rail-toggle').boundingBox();
+            assert.ok(Math.abs(patch.y - toggleBox.y) < 3);
+        }
         for(const control of await page.locator('.viewer-controls input:visible,.viewer-controls button:visible').all()){
             const box=await control.boundingBox();
             assert.ok(box.height>=44 && box.x>=0 && box.x+box.width<=width);
@@ -76,7 +86,7 @@ for (const width of [1440, 390, 320]) {
         assert.ok(await toggle.evaluate(el => el === document.activeElement));
         const rail = page.locator('#viewer-rail');
         assert.equal(await rail.locator('#rail-close').count(), 0);
-        if (width < 600) {
+        if (width <= 900) {
             await toggle.tap();
             const logout = await page.getByRole('button',{name:'Sign out'}).boundingBox();
             await page.touchscreen.tap(logout.x + 10, logout.y + 10);
@@ -121,6 +131,8 @@ for (const width of [1440, 390, 320]) {
         await page.goto('https://viewer.test/chatters/alice/channels/second');
         const login=page.locator('.viewer-controls').getByRole('link',{name:'Sign in with Twitch'});
         await login.waitFor();
+        assert.equal(await header.locator('#rail-toggle').count(), 1);
+        assert.equal(await page.locator('.viewer-controls').count(), 1);
         const next=async()=>new URL(await login.evaluate(a=>a.href)).searchParams.get('next');
         assert.equal(await next(),'/chatters/alice/channels/second');
         await page.selectOption('#viewer-community','');
