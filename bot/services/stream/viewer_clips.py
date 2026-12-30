@@ -19,6 +19,7 @@ class ViewerClipTick:
         self.get_clips, self.now, self.monotonic = get_clips, now, monotonic
         self._broadcaster = None
         self._since = {}
+        self._continuation = None
         self._next = 0
         self._lock = asyncio.Lock()
 
@@ -36,12 +37,14 @@ class ViewerClipTick:
         if (not settings.DISCORD_MEDIA_ENABLED or not settings.DISCORD_WEBHOOK_KEY
                 or not callable(self.get_clips) or not self.sender
                 or not all(isinstance(v, str) and ID.fullmatch(v) for v in (owner, bot))):
+            self._continuation = None
             self._since.clear()
             self._broadcaster = None
             return
         roster = self.services.broadcasters
         broadcaster = roster.get_broadcaster(owner)
         if self._broadcaster is not broadcaster:
+            self._continuation = None
             self._since.clear()
             self._broadcaster = broadcaster
         if broadcaster is None:
@@ -59,20 +62,34 @@ class ViewerClipTick:
                 WHERE broadcaster_id=? AND revoking=0 AND json_type(events,'$.viewer_clip.enabled')='true'
                 ORDER BY id LIMIT 32
             """, (owner,))
-        end = self.now()
+        now = end = self.now()
+        previous = self._since
         self._since = {tuple(row): self._since.get(tuple(row), end) for row in rows}
+        continuation, self._continuation = self._continuation, None
         if not self._since or not current():
             return
         start = max(min(self._since.values()), end - timedelta(minutes=5))
         if start >= end:
             return
+        # Spend the next normal tick on at most one extra page. Never reuse a
+        # cursor for different consent, or keep chasing a busy window forever.
+        query = {"broadcaster_id": owner, "first": 50}
+        if continuation and previous == self._since and now - timedelta(minutes=2) <= continuation[1] < end:
+            start, end, query["after"] = continuation
+        query.update(started_at=start.isoformat(), ended_at=end.isoformat())
         self._next = self.monotonic() + 60
         async with asyncio.timeout(10):
-            page = await self.get_clips({"broadcaster_id": owner, "first": 50,
-                                         "started_at": start.isoformat(), "ended_at": end.isoformat()})
+            page = await self.get_clips(query)
         clips = page.get("data") if isinstance(page, dict) else None
         if not isinstance(clips, list) or len(clips) > 50:
             return
+        pagination = page.get("pagination")
+        cursor = pagination.get("cursor") if isinstance(pagination, dict) else None
+        if cursor:
+            if "after" not in query and isinstance(cursor, str) and len(cursor) <= 2048:
+                self._continuation = (start, end, cursor)
+            else:
+                logging.getLogger("RatBoomBot").warning("[Discord] Viewer clip window truncated.")
         for clip in clips:
             if not current():
                 return
@@ -86,7 +103,7 @@ class ViewerClipTick:
                 continue
             try:
                 created = datetime.fromisoformat(clip["created_at"])
-                if not start < created <= end:
+                if not max(start, now - timedelta(minutes=5)) < created <= end:
                     continue
             except (ValueError, TypeError):
                 continue

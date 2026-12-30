@@ -437,3 +437,21 @@ async def test_service_lifecycle_injects_only_shared_budget_and_stops_before_cha
     assert task.done() and worker._worker is None
     u.transport.assert_not_awaited()
     u.app.session.post.assert_not_called()
+
+
+async def test_restart_bounds_due_uploads_across_fresh_workers(upload):
+    u = upload
+    u.transport.return_value = {"items": []}
+    for first in (0, 100):
+        ids = tuple(f"{n:011}" for n in range(first, first + 100))
+        assert (await u.post(atom(*ids))).status_code == 202
+    u.transport.reset_mock()
+    for expected in (2, 4, 4):
+        worker = UploadTrigger(u.app.bot.services, DiscordStreams(), u.budget, u.links.get,
+                               u.transport, now=lambda: NOW + timedelta(minutes=1))
+        await worker.retry_pending()
+        assert u.transport.await_count == expected
+    batches = [call.args[1]["id"].split(",") for call in u.transport.await_args_list]
+    assert [len(batch) for batch in batches] == [50] * 4
+    assert len(set().union(*batches)) == 200
+    u.app.session.post.assert_not_called()
