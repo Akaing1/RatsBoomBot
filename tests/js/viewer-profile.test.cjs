@@ -59,11 +59,13 @@ for (const width of [1440, 768, 720, 390, 320]) {
         });
         await page.goto('https://viewer.test/me');
         const header = page.locator('.site-header-actions');
-        assert.equal(await header.locator('a[href="/patch-notes"] + .viewer-controls').count(), 1);
+        assert.equal(await header.locator('.viewer-controls a[href="/patch-notes"] + .viewer-auth #rail-toggle + a[href="/me"] + form').count(), 1);
         assert.equal(await header.locator('form[action="/chatters"] input[name="q"]').count(), 1);
         assert.equal(await header.locator('form[action="/me/logout"]').count(), 1);
         assert.equal(await header.locator('#rail-toggle').count(), 1);
         assert.equal(await page.locator('.viewer-layout .viewer-controls, .viewer-controls details').count(),0);
+        const search = await header.locator('.chatter-search').boundingBox();
+        assert.ok(search.y >= (await header.locator('.viewer-nav').boundingBox()).y + 44);
         if (width >= 700) {
             const patch = await header.locator('a[href="/patch-notes"]').boundingBox();
             const toggleBox = await header.locator('#rail-toggle').boundingBox();

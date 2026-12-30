@@ -33,7 +33,7 @@
         let pending;
         function mark(path) {
             select.value = path;
-            const signIn = document.querySelector('.viewer-controls > a[href^="/me/connect?"]');
+            const signIn = document.querySelector('.viewer-controls .viewer-auth a[href^="/me/connect?"]');
             if (signIn) signIn.href = '/me/connect?next=' + encodeURIComponent(path || globalPath);
             for (const link of links) {
                 if (link.pathname === path) link.setAttribute('aria-current', 'page');
@@ -116,7 +116,8 @@
         const login = actions.querySelector('.chatter-channel-auth');
         if (login) controls.querySelector('a[href^="/me/connect?"]')?.replaceWith(login);
         actions.querySelector('form[action="/me/logout"]')?.remove();
-        actions.querySelector('a[href="/patch-notes"]').after(controls);
+        actions.querySelector('a[href="/patch-notes"]').remove();
+        actions.append(controls);
         initial.replaceWith(layout);
         bind();
         document.dispatchEvent(new Event('viewer-shell'));

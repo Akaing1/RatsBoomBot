@@ -1,9 +1,9 @@
-{% macro public_header(subtitle) -%}
+{% macro public_header(subtitle, show_patch_notes=true) -%}
 <header class="site-header">
     <a class="site-header-brand" href="/" aria-label="RatsBoomBot home">
         <img src="{{ url_for('assets', path='/NinjaDoro.ico') }}" alt="" width="42" height="42">
         <span><strong>RatsBoomBot</strong><small>{{ subtitle }}</small></span>
     </a>
-    <div class="site-header-actions"><a class="button secondary" href="/patch-notes"{% if subtitle == "Patch notes" %} aria-current="page"{% endif %}>Patch notes</a>{{ caller() }}</div>
+    <div class="site-header-actions">{% if show_patch_notes %}<a class="button secondary" href="/patch-notes"{% if subtitle == "Patch notes" %} aria-current="page"{% endif %}>Patch notes</a>{% endif %}{{ caller() }}</div>
 </header>
 {%- endmacro %}

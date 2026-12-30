@@ -12,35 +12,43 @@
     font:600 14px/1.35 system-ui,sans-serif;
 }
 .viewer-controls form {margin:0}
-.site-header .viewer-controls .chatter-search {order:0;flex:1 1 290px;max-width:410px;min-width:0}
-.viewer-controls .chatter-search input {min-width:0;flex:1;min-height:44px;font-size:16px}
-.viewer-controls .button:hover {background:#302b41}
-.site-header .viewer-controls {margin:0; min-width:0; justify-content:flex-end}
-.chatter-profile-page .site-header {flex-wrap:wrap}
-.chatter-profile-page .site-header-actions {flex-wrap:wrap}
-.site-header .viewer-controls .chatter-search input {width:0}
-@media (min-width:700px) {
-    .site-header .viewer-controls {flex-wrap:nowrap}
-    .site-header .viewer-controls .chatter-search {flex:0 0 auto;width:auto}
-    .site-header .viewer-controls .chatter-search input {width:clamp(150px, 18vw, 260px)}
+.chatter-profile-page .site-header, .chatter-profile-page .site-header-actions {flex-wrap:wrap}
+.site-header .viewer-controls {margin:0; min-width:0; flex-direction:column; align-items:flex-end; gap:8px}
+.viewer-nav, .viewer-auth {display:flex; align-items:center; gap:8px}
+.viewer-auth::before {content:""; height:24px; width:1px; background:#424c5e; margin:0 4px}
+.site-header .viewer-controls .button, .site-header .viewer-controls #rail-toggle {
+    box-sizing:border-box; height:44px; padding:0 14px; border-radius:10px; font:600 14px/1.3 system-ui,sans-serif;
 }
-.chatter-profile-page .site-header .button {min-height:44px}
-@media (min-width:700px) and (max-width:1000px) {
-    .chatter-profile-page .site-header {gap:10px; padding-left:14px}
-    .chatter-profile-page .site-header-brand {gap:6px}
-    .chatter-profile-page .site-header-brand strong {font-size:14px}
-    .chatter-profile-page .site-header-actions, .site-header .viewer-controls {gap:6px}
-    .chatter-profile-page .site-header .button, .site-header .viewer-controls #rail-toggle {font-size:13px; padding:8px}
-    .chatter-profile-page .site-header-actions {display:contents}
-    .chatter-profile-page .site-header-actions > a:first-child {margin-left:auto}
-    .site-header .viewer-controls {flex:1 1 0; max-width:405px}
-    .site-header .viewer-controls .chatter-search {flex:1 1 0; max-width:225px}
-    .site-header .viewer-controls .chatter-search input {width:0; padding-inline:8px}
-    .site-header .viewer-controls > :not(.chatter-search) {flex:none}
-    .site-header .chatter-channel-back {order:3;flex-basis:100%}
+.site-header .viewer-nav a[href="/patch-notes"] {background:transparent; border-color:transparent; color:#d4deed}
+.site-header .viewer-nav a[href="/patch-notes"]:hover {background:#252e3c}
+.viewer-auth form .button {background:#291d26; color:#ffadb5; border-color:#87434f}
+.viewer-auth form .button:is(:hover,:focus-visible) {background:#642938; border-color:#ff8999; color:#fff}
+.site-header .viewer-controls .chatter-search {display:flex; gap:0; width:100%; max-width:350px; flex:none}
+.site-header .viewer-controls .chatter-search input {
+    flex:1; width:0; min-width:0; height:44px; font-size:16px; border-radius:10px 0 0 10px; border-right:0;
 }
-@media (max-width:699px) {
-    .site-header .viewer-controls {flex:1 0 100%}
+.site-header .viewer-controls .chatter-search button {border-radius:0 10px 10px 0; color:#d6eaff; background:#243750; border-color:#415878}
+.site-header .viewer-controls .chatter-search button:hover {background:#314b70}
+.viewer-controls :focus-visible {outline:2px solid #94ceff; outline-offset:2px; z-index:1}
+@media(max-width:760px) {
+    .site-header .viewer-controls {margin-left:auto}
+    .site-header .viewer-controls .button, .site-header .viewer-controls #rail-toggle {font-size:13px; padding-inline:10px}
+}
+@media(max-width:590px) {
+    .site-header .viewer-controls {flex:1 0 100%; align-items:stretch}
+    .site-header .viewer-controls .chatter-search {max-width:none}
+    .viewer-nav {justify-content:flex-end; gap:2px}
+    .viewer-auth {gap:4px}
+    .viewer-auth::before {margin:0}
+    .site-header .viewer-nav .button, .site-header .viewer-nav #rail-toggle {font-size:12px; padding-inline:6px}
+}
+@media(max-width:390px) {
+    .site-header .viewer-nav .button, .site-header .viewer-nav #rail-toggle {padding-inline:3px}
+    .viewer-auth {gap:2px}
+    .viewer-nav {flex-wrap:wrap}
+    .viewer-auth {flex-wrap:wrap; justify-content:flex-end}
+    .viewer-auth::before {margin-inline:2px}
+    .site-header .viewer-auth a[href^="/me/connect"] {max-width:98px; white-space:normal; text-align:center}
 }
 .viewer-help {line-height:1.5;margin:0 0 16px;color:#ced4df;font-size:14px}
 .viewer-layout :focus-visible {outline:3px solid #94ceff;outline-offset:3px}
@@ -95,9 +103,6 @@
     .viewer-controls .button,.viewer-controls #rail-toggle {padding:9px 10px;font-size:13px}
     .viewer-picker select {flex:1;min-width:130px}
     .viewer-layout .chatter-tabs button {font-size:13px}
-}
-@media(max-width:630px){
-    .site-header .viewer-controls .chatter-search {flex-basis:100%;max-width:none}
 }
 @media(max-width:480px){
     .viewer-controls {gap:5px}
