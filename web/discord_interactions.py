@@ -181,10 +181,6 @@ async def loyalty(conn, event):
                 or not isinstance(option.get("value"), str) or not LOGIN.fullmatch(option["value"])):
             return private_reply(usage)
         login = option["value"].lower()
-    bot = get_bot()
-    if bot is None or bot.services is None:
-        return private_reply("Channel balances are temporarily unavailable.")
-    connected = bot.services.broadcasters.get_broadcasters()
     # One snapshot of guild opt-in, current Twitch binding, and scoped balances.
     rows = await conn.fetchall(
         """SELECT d.broadcaster_id,d.channel_id,d.webhook_id,d.credential,d.guild_id, l.user_id, o.user_id AS observed, i.login,
@@ -196,11 +192,15 @@ async def loyalty(conn, event):
            LEFT JOIN viewers v ON v.user_id=l.user_id AND v.broadcaster_id=d.broadcaster_id
            WHERE d.guild_id=? AND d.revoking=0""", (discord_id, event["guild_id"]),
     )
+    # A community can disconnect while the guild lookup is in flight.
+    bot = get_bot()
+    if bot is None or bot.services is None:
+        return private_reply("Channel balances are temporarily unavailable.")
     matches = []
     for row in rows:
         if not bound(row):
             continue
-        channel = connected.get(row["broadcaster_id"])
+        channel = bot.services.broadcasters.get_broadcaster(row["broadcaster_id"])
         name = (channel.login or "").lower() if channel else ""
         if LOGIN.fullmatch(name) and (login is None or name == login):
             matches.append((row, name))
