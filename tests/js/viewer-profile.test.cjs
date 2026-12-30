@@ -48,7 +48,8 @@ for (const width of [1440, 768, 720, 390, 320]) {
         const pages = profiles();
         const browser = await chromium.launch({executablePath});
         t.after(() => browser.close());
-        const page = await browser.newPage({viewport:{width,height:800}, hasTouch:width<=900, reducedMotion:'reduce'});
+        const page = await browser.newPage({viewport:{width,height:800}, locale:'en-US',
+            timezoneId:width <= 720 ? 'Asia/Hong_Kong' : 'America/Los_Angeles', hasTouch:width<=900, reducedMotion:'reduce'});
         page.setDefaultTimeout(5000);
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
@@ -64,8 +65,10 @@ for (const width of [1440, 768, 720, 390, 320]) {
         await page.goto('https://viewer.test/me');
         const tile = page.locator('.days-grid button').last();
         assert.equal(await page.locator('.days-grid button').count(),108);
+        assert.equal(await tile.getAttribute('aria-label'), 'Dec 30, 2026 · 2 messages');
         await tile.focus();
         await page.keyboard.press('ArrowLeft');
+        assert.match(await page.innerText('.chat-days output'), /^Dec 23, 2026 · /);
         assert.equal(await page.locator('.days-grid button:focus').getAttribute('aria-label'), await page.innerText('.chat-days output'));
         if (width <= 900) await tile.tap();
         else await tile.hover();
@@ -139,6 +142,8 @@ for (const width of [1440, 768, 720, 390, 320]) {
         await page.selectOption('#viewer-community', {label:'Second'});
         await page.getByText('Current stars').waitFor();
         assert.match(await page.innerText('.days-summary'), /^7 messages/);
+        await tile.click();
+        assert.equal(await page.innerText('.chat-days output'), 'Dec 30, 2026 · 7 messages');
         await page.waitForTimeout(450);
         assert.equal(await page.innerText('.viewer-totals'), totals);
         assert.equal(await page.getByText('Current cheese').count(), 0);

@@ -1,10 +1,10 @@
 (() => {
     const day = 86400000;
-    const date = options => new Intl.DateTimeFormat(undefined, options);
+    // Keep the stored reporting date intact even west of the date boundary.
+    const date = options => new Intl.DateTimeFormat(undefined, {...options, timeZone:'UTC'});
     const month = date({month:'short'});
     const label = date({month:'short', day:'numeric', year:'numeric'});
     const weekday = date({weekday:'short'});
-    const clock = date({hour:'numeric', minute:'2-digit'});
 
     function draw(root) {
         const {start, today, counts} = JSON.parse(root.dataset.chatDays);
@@ -41,7 +41,7 @@
             const d = new Date(time), index = buttons.length;
             const row = index % 7 + 2, column = Math.floor(index / 7) + 2;
             if (column === 2) caption(row, 1, row % 2 === 0 ? weekday.format(d) : '');
-            if (row === 2 && column < 17 && (index === 0 || (d.getDate() <= 7 && column > 3)))
+            if (row === 2 && column < 17 && (index === 0 || (d.getUTCDate() <= 7 && column > 3)))
                 caption(1, column, month.format(d));
             const count = counts[d.toISOString().slice(0, 10)] || 0;
             const tile = document.createElement('button');
@@ -50,7 +50,7 @@
             tile.style.gridArea = row + ' / ' + column;
             tile.dataset.level = [1, 5, 15, 40].filter(n => count >= n).length;
             const detail = count ? count.toLocaleString() + (count === 1 ? ' message' : ' messages') : 'None recorded';
-            tile.setAttribute('aria-label', label.format(d) + ' · ' + clock.format(d) + ' · ' + detail);
+            tile.setAttribute('aria-label', label.format(d) + ' · ' + detail);
             tile.onmouseenter = () => describe(tile);
             tile.onmouseleave = () => describe(selected);
             tile.onfocus = tile.onclick = () => choose(tile);
@@ -66,7 +66,7 @@
         choose(buttons.at(-1));
         const scroller = grid.parentElement;
         scroller.scrollLeft = scroller.scrollWidth;
-        root.querySelector('.days-note').textContent = 'Times show when each reporting day starts. Blank days may predate tracking.';
+        root.querySelector('.days-note').textContent = 'Reporting days may differ from local dates. Blank days may predate tracking.';
     }
     function render() { document.querySelectorAll('[data-chat-days]').forEach(draw); }
     render();
