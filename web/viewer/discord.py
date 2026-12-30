@@ -67,13 +67,20 @@ async def viewer(request, *, body=None, callback=False):
     write = callback or body is not None
     async with db.acquire() as conn, immediate_transaction(conn) if write else nullcontext():
         # Check inside the same write transaction, including after provider I/O.
-        active = await conn.fetchone(
-            "SELECT 1 FROM viewer_sessions WHERE token_hash=? AND user_id=? AND expires_at>unixepoch()",
-            (session, user),
-        )
-        if not active:
-            raise HTTPException(401, "Sign in with Twitch again to continue.")
+        await require_active_session(conn, session, user)
         yield conn, user, session
+        if not write:
+            # Reads do not hold a writer lock. Logout can commit during awaited queries.
+            await require_active_session(conn, session, user)
+
+
+async def require_active_session(conn, session, user):
+    active = await conn.fetchone(
+        "SELECT 1 FROM viewer_sessions WHERE token_hash=? AND user_id=? AND expires_at>unixepoch()",
+        (session, user),
+    )
+    if not active:
+        raise HTTPException(401, "Sign in with Twitch again to continue.")
 
 
 @router.get(BASE)
@@ -244,10 +251,9 @@ async def profile(request: Request):
     bot = get_bot()
     if bot is None or bot.services is None:
         raise HTTPException(503, "Viewer profiles are temporarily unavailable.")
-    connected = bot.services.broadcasters.get_broadcasters()
     channels = []
     for row in rows:
-        channel = connected.get(row["broadcaster_id"])
+        channel = bot.services.broadcasters.get_broadcaster(row["broadcaster_id"])
         if channel is None:
             continue
         active = get_active_profile(row["broadcaster_id"])

@@ -56,7 +56,7 @@ async def site(tmp_path, monkeypatch):
     monkeypatch.setattr(routers, "exchange_code_for_token", exchange)
     monkeypatch.setattr(routers, "fetch_twitch_user", twitch)
     channels = {channel: SimpleNamespace(login=name) for channel, name in [("10", "min"), ("11", "max")]}
-    services = SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: channels),
+    services = SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=channels.copy, get_broadcaster=channels.get),
                                chatter_stats=SimpleNamespace(get_global_profile=AsyncMock(return_value=None)))
     bot = SimpleNamespace(services=services)
     monkeypatch.setattr(discord, "get_active_profile", lambda channel: SimpleNamespace(
@@ -322,3 +322,26 @@ async def test_relink_needs_fresh_identify_and_confirmation(site):
     assert (await alice.post(BASE + "/unlink", json={**alice.csrf, "id": linked["id"]})).status_code == 409
     current = (await alice.get(BASE)).json()["linked"]
     assert current["id"] == linked["id"] and current["generation"] != linked["generation"]
+
+
+@pytest.mark.parametrize("path", [BASE, BASE + "/profile"])
+async def test_revocation_during_private_read_fails_closed(site, monkeypatch, path):
+    alice = await site.login()
+    assert (await alice.post(BASE + "/confirm", json=await pending(alice))).status_code == 200
+    original = asqlite.Connection.fetchone
+    revoked = False
+
+    async def fetch(conn, query, *args):
+        nonlocal revoked
+        row = await original(conn, query, *args)
+        if not revoked and "FROM viewer_sessions WHERE token_hash" in query and row:
+            async with site.db.acquire() as other:
+                await other.execute("DELETE FROM viewer_sessions WHERE token_hash=?", (args[0][0],))
+            revoked = True
+        return row
+
+    monkeypatch.setattr(asqlite.Connection, "fetchone", fetch)
+    response = await alice.get(path)
+    assert revoked
+    assert response.status_code == 401
+    assert IDENTITY["id"] not in response.text
