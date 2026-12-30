@@ -56,7 +56,7 @@ async def site(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DISCORD_INTERACTIONS_ENABLED", True)
     monkeypatch.setattr(settings, "DISCORD_WEBHOOK_KEY", Fernet.generate_key())
     channels = {"10": SimpleNamespace(login="rat"), "11": SimpleNamespace(login="other")}
-    bot = SimpleNamespace(services=SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: channels)))
+    bot = SimpleNamespace(services=SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=channels.copy, get_broadcaster=channels.get)))
     monkeypatch.setattr(interactions, "get_bot", lambda: bot)
     monkeypatch.setattr(interactions, "get_active_profile", lambda key: SimpleNamespace(
         points=SimpleNamespace(display_name="Cheese")) if key == "10" else None)
@@ -128,6 +128,23 @@ async def test_guild_member_dm_channel_scope_and_immediate_unlink(site):
         assert [r["points"] for r in rows] == [98, 777, 1234]
         await conn.execute("DELETE FROM discord_viewer_links WHERE discord_id='101'")
     assert "confirm your Discord link" in reply(await site.client.post(PATH, **signed(site, event(6))))
+
+
+@pytest.mark.parametrize("command", ["points", "profile"])
+async def test_disconnect_during_guild_lookup_rejects_stale_community(site, monkeypatch, command):
+    fetch = asqlite.Connection.fetchall
+
+    async def disconnect(conn, sql, *args):
+        rows = await fetch(conn, sql, *args)
+        if "FROM discord_interaction_destinations" in sql:
+            site.channels.pop("10")
+        return rows
+
+    monkeypatch.setattr(asqlite.Connection, "fetchall", disconnect)
+    payload = event(data=dict(COMMAND, name=command))
+    result = reply(await site.client.post(PATH, **signed(site, payload)))
+    assert "10" not in site.channels
+    assert "No matching community" in result
 
 
 async def test_no_target_lookup_or_unscoped_balance_disclosure(site):
