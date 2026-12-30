@@ -18,7 +18,7 @@ The 19.0.6 candidate adds migration 107 for inert Google identity binding
 migrations 108–109 over existing data. Google permissions are unchanged; no
 grants are revoked, and no new collection, directory, Favorites, viewer counts,
 viewing duration, public data, or sharing path is enabled. The owner-only view
-is available from the `/me` drawer at `/me/analytics`. Activation beyond this
+remains protected at `/me/analytics`, with its navigation hidden for v19. Restore the link after review of the Analytics Hub views, local reporting windows and concise notes. Discover and Favorites still require opt-in, privacy and retention approval. Activation beyond this
 candidate requires owner approval, OAuth and privacy/security review,
 migration-order verification, and the normal CI/UAT gates.
 
