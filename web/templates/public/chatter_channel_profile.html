@@ -43,6 +43,7 @@
         </nav>
 
         <section data-chatter-panel="overview">
+            {% if owner_mode %}{% include "viewer/activity.html" %}{% endif %}
             <div class="chatter-stat-grid account-stat-grid" aria-label="Channel chatter statistics">
                 <article><span>Messages sent</span><strong>{{ "{:,}".format(profile.messages_sent) }}</strong></article>
                 <article><span>Current {{ profile.currency_name }}</span><strong>{{ "{:,}".format(profile.current_points) }}</strong></article>

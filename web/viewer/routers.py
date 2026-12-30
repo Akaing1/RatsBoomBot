@@ -15,6 +15,7 @@ from web.shared.common import templates
 from web.shared.oauth import build_viewer_oauth_url, exchange_code_for_token, fetch_twitch_user
 from web.state import get_bot, get_db
 from web.viewer.moderation import mod_bar_channels
+from web.viewer.activity import viewer_activity
 from web.viewer.auth import (
     GAMBLE_RESULT_KEY,
     VIEWER_USER_DISPLAY_NAME_KEY,
@@ -142,6 +143,14 @@ async def profile_pets(services, profile: dict, *, owner: bool) -> dict:
     }
 
 
+async def verified_activity(request, services, profile, owner):
+    activity = await viewer_activity(getattr(services, "db", None), profile, owner)
+    # A logout or expiry during the profile reads must invalidate the response.
+    if await profile_viewer_id(request, private=True) != owner:
+        raise HTTPException(401, "Please sign in again.", headers=PRIVATE_HEADERS)
+    return activity
+
+
 @router.get("/me", response_class=HTMLResponse)
 async def my_account(request: Request):
     user_id = await profile_viewer_id(request, private=True)
@@ -162,6 +171,7 @@ async def my_account(request: Request):
             name="public/chatter_profile.html",
             context={
                 "profile": profile,
+                "viewer_activity": await verified_activity(request, runtime_bot.services, profile, user_id),
                 "public_base_url": settings.PUBLIC_BASE_URL.rstrip("/"),
                 "account_mode": True,
                 "mod_channels": mod_channels,

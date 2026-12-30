@@ -131,17 +131,18 @@
         </section>
 
         <section data-chatter-panel="overview" class="viewer-overview">
-            <div class="viewer-breakdown">
-            <h2>Messages by community</h2>
-            {% for channel in profile.channels %}
-            <a href="/chatters/{{ profile.identity.login|urlencode }}/channels/{{ channel.login|urlencode }}" data-viewer-channel>
-                <span>{{ channel.display_name }}</span><strong>{{ "{:,}".format(channel.messages_sent) }}</strong>
-                <meter min="0" max="{{ [profile.messages_sent, 1]|max }}" value="{{ channel.messages_sent }}" aria-label="{{ channel.display_name }} messages"></meter>
-            </a>
-            {% else %}<p>No community activity yet.</p>{% endfor %}
-            </div>
+            {% if account_mode %}
+            {% include "viewer/activity.html" %}
+            <div class="viewer-record-stack">
+            {% else %}
+            {% include "viewer/message_breakdown.html" %}
+            {% endif %}
                 {% set gamble_losses = profile.gamble_total - profile.gamble_wins %}
                 <article class="viewer-record"><h2>Gamble win rate</h2><strong>{{ "%.1f%%" | format(profile.gamble_win_rate) if profile.gamble_win_rate is not none else "—" }}</strong><small>{{ profile.gamble_wins }} {{ "win" if profile.gamble_wins == 1 else "wins" }} / {{ gamble_losses }} {{ "loss" if gamble_losses == 1 else "losses" }}</small></article>
+            {% if account_mode %}
+            {% include "viewer/message_breakdown.html" %}
+            </div>
+            {% endif %}
 
         </section>
         <section data-chatter-panel="raids" hidden>

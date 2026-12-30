@@ -15,7 +15,7 @@ from web.state import get_bot, get_db
 from web.viewer.auth import GAMBLE_RESULT_KEY, viewer_user_id
 from web.viewer.moderation import mod_bar_channels
 from web.viewer.routers import (
-    SHOP_RESULTS, SHOP_WEAPONS, profile_pets, profile_viewer_id, streamer_dashboard_url,
+    SHOP_RESULTS, SHOP_WEAPONS, profile_pets, profile_viewer_id, streamer_dashboard_url, verified_activity,
 )
 
 router = APIRouter()
@@ -166,6 +166,7 @@ async def public_chatter_profile(request: Request, chatter_name: str):
             "streamer_dashboard_url": await streamer_dashboard_url(request, runtime_bot.services, signed_in_user_id) if is_owner else None,
             "mod_channels": await mod_bar_channels(request) if is_owner else [],
             "csrf_token": get_csrf_token(request) if is_owner else None,
+            "viewer_activity": await verified_activity(request, runtime_bot.services, profile, signed_in_user_id) if is_owner else None,
         },
         headers={"Cache-Control": "no-store"} if is_owner else None,
     )
@@ -249,6 +250,7 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
             "shop_sellable": [(item, RaidBossService.weapon_sale_value(item_id, raid_config)) for item_id, item in shop_inventory.items()],
             "shop_message": SHOP_RESULTS.get(request.query_params.get("result")) if shop_signed_in else None,
             "csrf_token": get_csrf_token(request) if is_owner else None,
+            "viewer_activity": await verified_activity(request, runtime_bot.services, profile, signed_in_user_id) if is_owner else None,
         },
         headers={"Cache-Control": "no-store"} if is_owner else None,
     )

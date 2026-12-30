@@ -17,7 +17,11 @@ env.globals.update(url_for=lambda name,path: '/'+name+path, deployment_stamp=lam
 profile = asyncio.run(stats.get_global_profile('alice'))
 profile['channels'].append(dict(profile['channels'][0], login='second', display_name='Second'))
 profile['identity']['profile_image_url'] = None
-pages = {'/me': env.get_template('public/chatter_profile.html').render(profile=profile, account_mode=True)}
+from datetime import date, timedelta
+start = date(2026, 9, 14)
+days = dict(start=start.isoformat(), today='2026-12-30',
+            counts={(start + timedelta(days=i)).isoformat(): i*i % 53 + 1 for i in range(108) if i % 3})
+pages = {'/me': env.get_template('public/chatter_profile.html').render(profile=profile, account_mode=True, viewer_activity=days)}
 pages['/me?owner'] = env.get_template('public/chatter_profile.html').render(
     profile=profile, account_mode=True, streamer_dashboard_url='/channel')
 pages['/me/analytics'] = env.get_template('channel/analytics.html').render(
@@ -28,7 +32,7 @@ for channel in ['testchannel', 'second']:
     data['achievements'] = dict(cards=[], unlocked=0, available=0)
     data['currency_name'] = 'stars' if channel=='second' else 'cheese'
     pages['/chatters/alice/channels/'+channel] = env.get_template('public/chatter_channel_profile.html').render(
-        profile=data, owner_mode=True, gamble_signed_in=True, gamble_available=True,
+        profile=data, owner_mode=True, viewer_activity=dict(days, counts={"2026-12-30":7}), gamble_signed_in=True, gamble_available=True,
         gamble_chance=0.5, community_login=channel, csrf_token='fixture')
 pages['/chatters/alice'] = env.get_template('public/chatter_profile.html').render(profile=profile,account_mode=False)
 pages['/chatters/alice/channels/public'] = env.get_template('public/chatter_channel_profile.html').render(
@@ -58,6 +62,15 @@ for (const width of [1440, 768, 720, 390, 320]) {
             return route.fulfill({contentType:'text/html',body:pages[path]});
         });
         await page.goto('https://viewer.test/me');
+        const tile = page.locator('.days-grid button').last();
+        assert.equal(await page.locator('.days-grid button').count(),108);
+        await tile.focus();
+        await page.keyboard.press('ArrowLeft');
+        assert.equal(await page.locator('.days-grid button:focus').getAttribute('aria-label'), await page.innerText('.chat-days output'));
+        if (width <= 900) await tile.tap();
+        else await tile.hover();
+        assert.equal(await tile.getAttribute('aria-label'), await page.innerText('.chat-days output'));
+        await page.evaluate(() => window.scrollTo(0, 0));
         const header = page.locator('.site-header-actions');
         assert.equal(await header.locator('.viewer-controls a[href="/patch-notes"] + .viewer-auth #rail-toggle + a[href="/me"] + form').count(), 1);
         assert.equal(await header.locator('form[action="/chatters"] input[name="q"]').count(), 1);
@@ -125,6 +138,7 @@ for (const width of [1440, 768, 720, 390, 320]) {
         await page.locator('#viewer-rail .community-bar a').first().click();
         await page.selectOption('#viewer-community', {label:'Second'});
         await page.getByText('Current stars').waitFor();
+        assert.match(await page.innerText('.days-summary'), /^7 messages/);
         await page.waitForTimeout(450);
         assert.equal(await page.innerText('.viewer-totals'), totals);
         assert.equal(await page.getByText('Current cheese').count(), 0);

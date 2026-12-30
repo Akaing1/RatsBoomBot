@@ -123,3 +123,34 @@
     .viewer-layout .chatter-pet-sprite {grid-row:1/5}
     .viewer-layout .chatter-pet > :not(.chatter-pet-sprite) {grid-column:2}
 }
+
+.viewer-record-stack {display:grid;gap:16px;min-width:0}
+.chat-days {
+    min-width:0;padding:clamp(14px,2vw,22px);border-radius:18px;
+    background:linear-gradient(140deg,#252337,#191c24 65%);border:1px solid #423b58;
+    box-shadow:0 12px 25px #0003;color:#f4f1ff
+}
+.chat-days h2 {font-size:18px;margin:0}
+.chat-days p {margin:6px 0 0;font-size:14px;color:#d4c9ef}
+.channel-chatter-page .chat-days,.viewer-channel .chat-days {margin-bottom:16px}
+.days-scroll {overflow-x:auto;scrollbar-width:thin;scrollbar-color:#74619a transparent}
+.days-grid {
+    display:grid;grid-template-columns:max-content repeat(16,minmax(21px,1fr));
+    gap:4px;padding:18px 4px 10px;align-items:center;font-size:12px;color:#c6bed7
+}
+.days-grid span {white-space:nowrap;justify-self:start}
+.days-grid button,.days-legend i {background:#373846;border:1px solid #ffffff12;border-radius:4px}
+.days-grid button {width:100%;aspect-ratio:1;max-height:32px;min-width:0;min-height:0;padding:0;cursor:pointer}
+.chat-days [data-level="1"] {background:#573b88}
+.chat-days [data-level="2"] {background:#8451cf}
+.chat-days [data-level="3"] {background:#ab79ff}
+.chat-days [data-level="4"] {background:#dfbaff}
+.days-grid button:hover,.days-grid button:focus-visible,.days-grid button[tabindex="0"] {outline:2px solid #f7edff;outline-offset:0}
+.days-grid button:focus-visible {outline-offset:2px}
+.days-caption,.days-legend {display:flex;align-items:center;gap:5px}
+.days-caption {flex-wrap:wrap;justify-content:space-between;gap:10px;margin:12px 0;font-size:14px}
+.days-legend {font-size:12px;color:#d9d2ea}
+.days-legend i {width:13px;height:13px;border-radius:3px}
+.chat-days .days-note {font-size:12px;line-height:1.5;color:#bdb9cc}
+.days-grid .days-weekday {position:sticky;left:0;z-index:1;place-self:stretch;display:flex;align-items:center;background:#212131;box-shadow:0 0 0 3px #212131}
+.days-scroll {scroll-padding-inline-start:42px}
