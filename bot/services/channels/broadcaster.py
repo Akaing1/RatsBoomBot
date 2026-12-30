@@ -294,6 +294,9 @@ class BroadcasterService:
             broadcaster.viewer_count = 0
             broadcaster.stream_started_at = None
 
+    def get_broadcaster(self, broadcaster_id: str) -> Broadcaster | None:
+        return self.broadcasters.get(str(broadcaster_id))
+
     def get_broadcasters(self) -> dict[str, Broadcaster]:
         return self.broadcasters.copy()
 

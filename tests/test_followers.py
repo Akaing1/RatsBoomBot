@@ -33,7 +33,7 @@ async def directory(tmp_path, monkeypatch):
             return {'data': entries[route.path], 'pagination': {}}
         history = [dict(platform='twitch', user_id='1', badges=[{'name': 'lead_moderator'}])]
         bot = SimpleNamespace(_http=SimpleNamespace(request_json=AsyncMock(side_effect=twitch)),
-            services=SimpleNamespace(db=db, broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': SimpleNamespace(name='Alice'), 'other': SimpleNamespace(name='Other')}),
+            services=SimpleNamespace(db=db, broadcasters=SimpleNamespace(get_broadcaster={'1': SimpleNamespace(name='Alice'), 'other': SimpleNamespace(name='Other')}.get),
                 live_chat=SimpleNamespace(history=lambda channel: history if channel == '1' else [])))
         monkeypatch.setattr(followers, 'get_bot', lambda: bot)
         monkeypatch.setattr(user_lists, 'get_bot', lambda: bot)

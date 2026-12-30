@@ -145,7 +145,7 @@ async def test_guest_assign_waits_for_ready_and_write_failures_are_not_retried()
 def control_context(monkeypatch, delegated=False, csrf='csrf'):
     controls = SimpleNamespace(state=AsyncMock(return_value={'state': 'idle', 'session': None, 'slot_count': 6, 'invites': []}), action=AsyncMock())
     runtime = SimpleNamespace(services=SimpleNamespace(live_chat=SimpleNamespace(stream_together=controls),
-        broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': SimpleNamespace(id='1')})))
+        broadcasters=SimpleNamespace(get_broadcaster={'1': SimpleNamespace(id='1')}.get)))
     monkeypatch.setattr(dashboard, 'get_bot', lambda: runtime)
     request = Request({'type': 'http', 'session': {CHANNEL_USER_ID_KEY: '1', CSRF_SESSION_KEY: csrf}})
     request._form = FormData({'session_id': 'call', 'guest_id': '2'})
@@ -244,7 +244,7 @@ async def test_named_host_can_show_guest_call_without_shared_chat(monkeypatch):
 async def test_shared_chat_shows_call_when_guest_star_is_unavailable(monkeypatch, solo):
     request, controls = control_context(monkeypatch)
     runtime = dashboard.get_bot()
-    runtime.services.broadcasters.get_broadcasters = lambda: {'1': SimpleNamespace(id='1', login='owner')}
+    runtime.services.broadcasters.get_broadcaster = {'1': SimpleNamespace(id='1', login='owner')}.get
     live = runtime.services.live_chat
     live.shared_chat_participants = AsyncMock(return_value=[] if solo else [{'id': '2', 'name': 'Host'}])
     live.shared_chat_hosts = {'1': '1' if solo else '2'}
@@ -267,7 +267,7 @@ async def test_shared_chat_shows_call_when_guest_star_is_unavailable(monkeypatch
 async def test_preview_participants_merge_rosters_and_use_cached_profiles(monkeypatch, source):
     request, controls = control_context(monkeypatch)
     runtime = dashboard.get_bot()
-    runtime.services.broadcasters.get_broadcasters = lambda: {'1': SimpleNamespace(id='1', login='owner')}
+    runtime.services.broadcasters.get_broadcaster = {'1': SimpleNamespace(id='1', login='owner')}.get
     runtime.services.live_chat.shared_chat_participants = AsyncMock(return_value=[{'id': '2', 'name': 'Friend'}] if source == 'shared' else [])
     if source == 'shared':
         controls.state.side_effect = HTTPException(status=403, extra='forbidden', route=None)

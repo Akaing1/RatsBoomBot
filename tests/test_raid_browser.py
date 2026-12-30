@@ -780,6 +780,52 @@ async def test_channel_size_lookup_is_cached_and_never_exposes_follower_identiti
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [True, False])
+@pytest.mark.parametrize("failure", [True, False])
+async def test_follower_cache_bounded_after_concurrent_misses(expired, failure):
+    async def respond(route):
+        await asyncio.sleep(0)  # All 16 requests start before any writes.
+        if failure:
+            raise RuntimeError("unavailable")
+        return {"total": 123}
+
+    expires = 0 if expired else time.monotonic() + 3600
+    cache = {("other", str(i)): (expires, 1) for i in range(999)}
+    bot = SimpleNamespace(_http=SimpleNamespace(request_json=respond), _raid_browser_size_cache=cache)
+    results = await asyncio.gather(*(
+        dashboard.raid_browser_follower_total(bot, "reader", str(i)) for i in range(16)
+    ), return_exceptions=True)
+    if failure:
+        assert all(isinstance(result, RuntimeError) for result in results)
+    else:
+        assert results == [123] * 16
+    assert len(cache) == (16 if expired else 1000)
+    assert all(("reader", str(i)) in cache for i in range(16))
+
+
+@pytest.mark.asyncio
+async def test_follower_cache_repairs_oversize_and_preserves_ttl_and_reader_scope(monkeypatch):
+    clock = SimpleNamespace(monotonic=lambda: 100)
+    monkeypatch.setattr(dashboard, "time", clock)
+    cache = {("other", str(i)): (1000, 1) for i in range(1015)}
+    api = AsyncMock(side_effect=[RuntimeError("unavailable"), {"total": 0}, {"total": 10}])
+    bot = SimpleNamespace(_http=SimpleNamespace(request_json=api), _raid_browser_size_cache=cache)
+    lookup = dashboard.raid_browser_follower_total
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await lookup(bot, "a", "42")
+    assert len(cache) == 1000
+    assert cache["a", "42"] == (100 + dashboard.RAID_BROWSER_LIVE_CACHE_SECONDS, None)
+    assert await lookup(bot, "a", "42") is None
+    assert await lookup(bot, "b", "42") == 0
+    assert cache["b", "42"] == (100 + dashboard.RAID_BROWSER_FOLLOW_CACHE_SECONDS, 0)
+    clock.monotonic = lambda: 100 + dashboard.RAID_BROWSER_LIVE_CACHE_SECONDS
+    assert await lookup(bot, "a", "42") == 10
+    assert await lookup(bot, "b", "42") == 0
+    assert len(cache) == 1000
+    assert api.await_count == 3
+
+
+@pytest.mark.asyncio
 async def test_raid_preview_reuses_the_ranking_follower_count(monkeypatch):
     api = runtime(monkeypatch, [{"total": 100}, {"total": 200}])
     bot = dashboard.get_bot()
