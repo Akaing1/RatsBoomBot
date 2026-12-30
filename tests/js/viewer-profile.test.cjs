@@ -65,8 +65,9 @@ for (const width of [1440, 768, 720, 390, 320]) {
         assert.equal(await header.locator('#rail-toggle').count(), 1);
         assert.equal(await page.locator('.viewer-layout .viewer-controls, .viewer-controls details').count(),0);
         const search = await header.locator('.chatter-search').boundingBox();
-        const auth = await header.locator('.viewer-auth').boundingBox();
-        assert.ok(search.y >= auth.y + auth.height);
+        const boundary = await page.locator('.site-header').boundingBox();
+        assert.ok(search.y > boundary.y + boundary.height);
+        assert.ok(search.y + search.height <= (await page.locator('.viewer-layout').boundingBox()).y);
         if (width >= 591) {
             const input = await header.locator('.chatter-search input').boundingBox();
             const submit = await header.locator('.chatter-search button').boundingBox();

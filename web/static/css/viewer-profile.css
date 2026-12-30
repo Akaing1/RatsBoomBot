@@ -30,14 +30,18 @@
 .site-header .viewer-controls .chatter-search button {border-radius:0 10px 10px 0; color:#d6eaff; background:#243750; border-color:#415878}
 .site-header .viewer-controls .chatter-search button:hover {background:#314b70}
 .viewer-controls :focus-visible {outline:2px solid #94ceff; outline-offset:2px; z-index:1}
+/* Keep search anchored to the account column, outside the header border. */
+.site-header:has(.viewer-controls) {margin-bottom:60px}
+.site-header .viewer-controls .chatter-search {position:absolute; top:calc(100% + 32px); right:0}
 @media(min-width:591px) {
     .site-header .viewer-controls {display:grid; grid-template-columns:max-content max-content}
     .viewer-nav {display:contents}
     .viewer-auth::before {margin-left:0}
-    .site-header .viewer-controls .chatter-search {grid-column:2; max-width:none}
+    .site-header .viewer-controls .chatter-search {grid-column:2 / 3; max-width:none}
 }
 @media(max-width:760px) {
-    .site-header .viewer-controls {margin-left:auto}
+    .site-header .viewer-controls {margin-left:auto; order:4}
+    .site-header .viewer-controls .chatter-search {top:calc(100% + 28px)}
     .site-header .viewer-controls .button, .site-header .viewer-controls #rail-toggle {font-size:13px; padding-inline:10px}
 }
 @media(max-width:590px) {
