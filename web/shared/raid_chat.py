@@ -95,9 +95,12 @@ async def preview_emotes(bot, target):
 
 def chat_event(kind, event, timestamp="", badge_catalog=None, emotes=None):
     notice = {}
+    source_id = str(event.get("source_broadcaster_user_id") or "")
+    shared = bool(source_id and source_id != str(event.get("broadcaster_user_id") or ""))
     if kind == "channel.chat.notification":
         notice_type = event.get("notice_type", "")
-        notice = notification_details(notice_type, event.get("system_message", ""), event.get(notice_type))
+        notice = notification_details(notice_type, event.get("system_message", ""), event.get(notice_type),
+                                      shared=shared)
         if notice is None:
             return None
     elif kind != "channel.chat.message":
@@ -126,8 +129,6 @@ def chat_event(kind, event, timestamp="", badge_catalog=None, emotes=None):
         source = tuple(ChatSegment(**segment) for segment in segments) or (ChatSegment("text", message_text),)
         segments = [asdict(segment) for segment in LiveChatService.apply_emote_catalog(source, emotes)]
     catalog = badge_catalog or {}
-    source_id = str(event.get("source_broadcaster_user_id") or "")
-    shared = bool(source_id and source_id != str(event.get("broadcaster_user_id") or ""))
     if shared:
         catalog = {}  # Never label a source-channel badge with the target's artwork.
     badges = []

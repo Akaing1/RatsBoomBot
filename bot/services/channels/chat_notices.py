@@ -8,8 +8,19 @@ NOTICE_LABELS = {
 }
 
 
-def notification_details(notice_type, system_message, data=None):
-    kind = str(notice_type or "").removeprefix("shared_chat_")
+SUBSCRIPTION_NOTICES = frozenset({
+    "sub", "resub", "sub_gift", "community_sub_gift", "gift_paid_upgrade",
+    "prime_paid_upgrade", "pay_it_forward",
+})
+
+
+def notification_details(notice_type, system_message, data=None, *, shared=False):
+    notice_type = str(notice_type or "")
+    kind = notice_type.removeprefix("shared_chat_")
+    # The notice type also identifies relayed subscriptions when the SDK
+    # does not expose source broadcaster metadata.
+    if kind in SUBSCRIPTION_NOTICES and (shared or notice_type.startswith("shared_chat_")):
+        return None
     if kind not in NOTICE_LABELS:
         return None
 

@@ -9,11 +9,17 @@
         const order = window.createDashboardParticipantOrder(grid, '.stream-call-card', element => element.dataset.userId,
             layout, element => element.dataset.userId !== ownId && (!focused || element.dataset.userId !== selected));
         function syncPlayers() {
-            const active = focused && !transitioning ? cards.get(selected) : null;
-            const rect = active && !active.videoHidden && !active.element.hidden && !active.guest.test_mode
-                && active.guest.is_streaming === true && active.guest.user_login && active.media.getBoundingClientRect();
-            const playing = rect && rect.width >= 400 && rect.height >= 300 ? active : null;
-            cards.forEach(card => syncPlayer(card, card === playing));
+            cards.forEach(card => {
+                const eligible = !card.videoHidden && !card.element.hidden && !card.guest.test_mode
+                    && card.guest.is_streaming === true && card.guest.user_login;
+                const size = eligible && (transitioning
+                    ? {width: card.media.clientWidth, height: card.media.clientHeight}
+                    : card.media.getBoundingClientRect());
+                const allowed = size && size.width >= 400 && size.height >= 300;
+                // Keep eligible players mounted during transitions. Defer new
+                // embeds until the cards are fully visible and untransformed.
+                if (!transitioning || !allowed || card.player) syncPlayer(card, allowed);
+            });
         }
         function syncPlayer(card, allowed) {
             if (!allowed && card.player) { card.player.destroy(); card.player = null; }
@@ -97,12 +103,15 @@
             for (const [index, guest] of visible.entries()) {
                 const card = cards.get(guest.user_id);
                 if (grid.children[index] === card.element) continue;
-                if (card.player) {
-                    // Move the preceding cards around the playing iframe to keep it mounted.
-                    while (grid.children[index] !== card.element) {
-                        grid.insertBefore(grid.children[index], card.element.nextElementSibling);
-                    }
-                } else grid.insertBefore(card.element, grid.children[index] || null);
+                if (grid.moveBefore) {
+                    // State-preserving DOM moves keep every playing iframe alive.
+                    grid.moveBefore(card.element, grid.children[index] || null);
+                } else {
+                    // Older browsers reset iframes on DOM moves. Restart only
+                    // the moved card, rather than displacing other players.
+                    if (card.player) syncPlayer(card, false);
+                    grid.insertBefore(card.element, grid.children[index] || null);
+                }
             }
             if (grid.contains(focusedControl) && document.activeElement !== focusedControl) focusedControl.focus({preventScroll: true});
             const visibleIds = new Set(visible.map(guest => guest.user_id));
@@ -146,7 +155,6 @@
                 .map(guest => ({...guest, user_id: String(guest.user_id)}));
             const layoutChanged = entries.length !== incoming.length || incoming.some((guest, index) =>
                 guest.user_id !== entries[index].user_id || guest.is_streaming !== entries[index].is_streaming);
-            const previousPreview = cards.get(selected)?.guest;
             if (layoutChanged) stopTransition();
             entries = incoming;
             const ids = new Set(entries.map(guest => guest.user_id));
@@ -214,10 +222,8 @@
                 if (!layoutChanged) labelPreview(card);
             }
             if (layoutChanged) layout();
-            const preview = cards.get(selected)?.guest;
-            if (!layoutChanged && (preview?.user_login !== previousPreview?.user_login
-                || preview?.test_mode !== previousPreview?.test_mode)) syncPlayers();
-            return preview;
+            else syncPlayers();
+            return cards.get(selected)?.guest;
         }
         function showGrid() { changeView(() => { focused = false; }); }
         function animateRemoval(id) {
