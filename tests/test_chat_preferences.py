@@ -82,7 +82,7 @@ async def test_owner_api_enforces_auth_csrf_validation_and_channel_scope(monkeyp
     live = SimpleNamespace(set_chat_preferences=AsyncMock(return_value=PREFERENCES),
                            get_chat_preferences=lambda channel: None)
     bot = SimpleNamespace(services=SimpleNamespace(live_chat=live,
-        broadcasters=SimpleNamespace(get_broadcasters=lambda: {'owner': SimpleNamespace(id='owner')})))
+        broadcasters=SimpleNamespace(get_broadcaster={'owner': SimpleNamespace(id='owner')}.get)))
     monkeypatch.setattr(dashboard, 'get_bot', lambda: bot)
     assert (await dashboard.channel_chat_preferences(request(None))).status_code == 401
     with pytest.raises(HTTPException) as error:

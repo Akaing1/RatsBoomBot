@@ -34,7 +34,7 @@ async def env(tmp_path, monkeypatch):
             get_profile_features=Mock(return_value={}), get_channel_features=Mock(return_value={__import__("bot.profiles", fromlist=["FeatureName"]).FeatureName.POINTS: SimpleNamespace(effective_enabled=True, override_enabled=True, blocked_by_profile=False, blocked_by_globals=False)}),
             get_global_groups=Mock(return_value={}), get_global_commands=Mock(return_value={}),
             set_enabled=AsyncMock(return_value=SimpleNamespace(effective_enabled=True)))
-        services = SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': broadcaster}, refresh_live_statuses=AsyncMock()),
+        services = SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': broadcaster}, get_broadcaster=lambda uid: broadcaster if str(uid) == '1' else None, refresh_live_statuses=AsyncMock()),
             live_chat=live, broadcaster_settings=SimpleNamespace(get_settings=AsyncMock(return_value=SimpleNamespace(follow_raid=True))),
             points=SimpleNamespace(get_gambling_loss_total=AsyncMock(return_value=0)), features=features,
             viewer_queue=SimpleNamespace(list_blacklist=lambda channel: [], is_queue_open=lambda channel: False, list_queue=lambda channel: [], size=lambda channel: 0),

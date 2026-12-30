@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 from starlette.requests import Request
 
+from bot.services.channels.broadcaster import BroadcasterService
 from web.channel.auth import CHANNEL_USER_ID_KEY, CHANNEL_USER_LOGIN_KEY, YOUTUBE_OAUTH_STATE_KEY
 from web.channel.routers import dashboard
 from web.channel.api_context import resolve_channel_api_context
@@ -29,7 +30,7 @@ def request(session):
 ])
 async def test_read_endpoints_preserve_guard_responses(endpoint, case, status, detail, monkeypatch):
     session = {} if case == 'anonymous' else {CHANNEL_USER_ID_KEY:'1', CHANNEL_USER_LOGIN_KEY:'streamer', YOUTUBE_OAUTH_STATE_KEY:'pending'}
-    runtime = None if case in {'anonymous','offline'} else NS(services=None) if case == 'no_services' else NS(services=NS(broadcasters=NS(get_broadcasters=lambda: {})))
+    runtime = None if case in {'anonymous','offline'} else NS(services=None) if case == 'no_services' else NS(services=NS(broadcasters=BroadcasterService(None, [])))
     provider = Mock(return_value=runtime)
     monkeypatch.setattr(dashboard, 'get_bot', provider)
     response = await endpoint(request(session))
@@ -43,8 +44,12 @@ async def test_read_endpoints_preserve_guard_responses(endpoint, case, status, d
 
 
 def test_context_returns_existing_runtime_and_broadcaster():
-    broadcaster = NS(id='1')
-    runtime = NS(services=NS(broadcasters=NS(get_broadcasters=lambda: {'1':broadcaster})))
+    service = BroadcasterService(None, ['1', '2'])
+    snapshot = service.get_broadcasters()
+    broadcaster = snapshot.pop('1')
+    assert service.get_broadcaster('1') is broadcaster
+    service.get_broadcasters = Mock(side_effect=AssertionError('unexpected roster copy'))
+    runtime = NS(services=NS(broadcasters=service))
     context = resolve_channel_api_context(request({CHANNEL_USER_ID_KEY:'1'}), lambda: runtime)
     assert context.broadcaster is broadcaster
     assert context.runtime_bot is runtime
@@ -54,7 +59,7 @@ def test_context_returns_existing_runtime_and_broadcaster():
 @pytest.mark.asyncio
 async def test_dashboard_activity_revalidation_sends_a_body_only_when_changed(monkeypatch):
     broadcaster = NS(id='1')
-    runtime = NS(services=NS(broadcasters=NS(get_broadcasters=lambda: {'1': broadcaster})))
+    runtime = NS(services=NS(broadcasters=NS(get_broadcaster={'1': broadcaster}.get)))
     monkeypatch.setattr(dashboard, 'get_bot', lambda: runtime)
     activity = {'all_events': [], 'mod_actions': [], 'automod': []}
 

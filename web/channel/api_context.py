@@ -26,7 +26,7 @@ def resolve_channel_api_context(request: Request, runtime_provider: Callable[[],
     runtime_bot = runtime_provider()
     if runtime_bot is None or runtime_bot.services is None:
         return JSONResponse({"detail": "Bot runtime unavailable."}, status_code=503)
-    broadcaster = runtime_bot.services.broadcasters.get_broadcasters().get(str(broadcaster_id))
+    broadcaster = runtime_bot.services.broadcasters.get_broadcaster(broadcaster_id)
     if broadcaster is None:
         logout_channel_user(request)
         return JSONResponse({"detail": "Connected channel not found."}, status_code=404)
