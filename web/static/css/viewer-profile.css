@@ -31,7 +31,13 @@
     .chatter-profile-page .site-header-brand strong {font-size:14px}
     .chatter-profile-page .site-header-actions, .site-header .viewer-controls {gap:6px}
     .chatter-profile-page .site-header .button, .site-header .viewer-controls #rail-toggle {font-size:13px; padding:8px}
-    .site-header .viewer-controls .chatter-search input {width:148px}
+    .chatter-profile-page .site-header-actions {display:contents}
+    .chatter-profile-page .site-header-actions > a:first-child {margin-left:auto}
+    .site-header .viewer-controls {flex:1 1 0; max-width:405px}
+    .site-header .viewer-controls .chatter-search {flex:1 1 0; max-width:225px}
+    .site-header .viewer-controls .chatter-search input {width:0; padding-inline:8px}
+    .site-header .viewer-controls > :not(.chatter-search) {flex:none}
+    .site-header .chatter-channel-back {order:3;flex-basis:100%}
 }
 @media (max-width:699px) {
     .site-header .viewer-controls {flex:1 0 100%}
