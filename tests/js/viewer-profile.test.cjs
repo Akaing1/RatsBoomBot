@@ -65,8 +65,16 @@ for (const width of [1440, 768, 720, 390, 320]) {
         assert.equal(await header.locator('#rail-toggle').count(), 1);
         assert.equal(await page.locator('.viewer-layout .viewer-controls, .viewer-controls details').count(),0);
         const search = await header.locator('.chatter-search').boundingBox();
-        assert.ok(search.y >= (await header.locator('.viewer-nav').boundingBox()).y + 44);
-        if (width >= 700) {
+        const auth = await header.locator('.viewer-auth').boundingBox();
+        assert.ok(search.y >= auth.y + auth.height);
+        if (width >= 591) {
+            const input = await header.locator('.chatter-search input').boundingBox();
+            const submit = await header.locator('.chatter-search button').boundingBox();
+            const signOut = await header.locator('form[action="/me/logout"] button').boundingBox();
+            const divider = await header.locator('.viewer-auth').evaluate(el =>
+                el.getBoundingClientRect().left + parseFloat(getComputedStyle(el, '::before').marginLeft));
+            assert.ok(Math.abs(input.x - divider) < 1);
+            assert.ok(Math.abs(submit.x + submit.width - signOut.x - signOut.width) < 1);
             const patch = await header.locator('a[href="/patch-notes"]').boundingBox();
             const toggleBox = await header.locator('#rail-toggle').boundingBox();
             assert.ok(Math.abs(patch.y - toggleBox.y) < 3);
