@@ -50,6 +50,7 @@ async def test_owner_chat_ranges_and_isolation(tmp_path, monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://test") as client:
             path = "/channel/analytics"
             assert (await client.get(path)).status_code == 401
+            assert (await client.get("/me/analytics")).status_code == 401
             await client.get("/test-login?channel=removed")
             assert (await client.get(path)).status_code == 403
             await client.get("/test-login?channel=a")
@@ -92,7 +93,7 @@ async def test_owner_chat_ranges_and_isolation(tmp_path, monkeypatch):
             assert 'data-streams="1" data-claims="1"' in page.text
             assert (await client.get("/me/analytics")).status_code == 200
             owner_page = await client.get("/chatters/alice")
-            assert 'href="/me/analytics"' in owner_page.text and 'Streamer Dashboard' in owner_page.text
+            assert 'href="/me/analytics"' not in owner_page.text and 'Streamer Dashboard' in owner_page.text
             active.pop("a")
             assert (await client.get("/me/analytics")).status_code == 403
             active["a"] = SimpleNamespace(id="a")
