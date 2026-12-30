@@ -1,0 +1,9 @@
+            <div class="viewer-breakdown">
+            <h2>Messages by community</h2>
+            {% for channel in profile.channels %}
+            <a href="/chatters/{{ profile.identity.login|urlencode }}/channels/{{ channel.login|urlencode }}" data-viewer-channel>
+                <span>{{ channel.display_name }}</span><strong>{{ "{:,}".format(channel.messages_sent) }}</strong>
+                <meter min="0" max="{{ [profile.messages_sent, 1]|max }}" value="{{ channel.messages_sent }}" aria-label="{{ channel.display_name }} messages"></meter>
+            </a>
+            {% else %}<p>No community activity yet.</p>{% endfor %}
+            </div>
