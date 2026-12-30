@@ -387,7 +387,7 @@ async def test_user_autocomplete_is_authenticated_and_scoped_to_channel(env, tmp
             await connection.execute("INSERT INTO chatter_identities(user_id,login,display_name) VALUES ('2','alice','Alice'),('3','alicia','Alicia')")
             await connection.execute("INSERT INTO chatter_channel_observations(broadcaster_id,user_id) VALUES ('1','2'),('other','3')")
         bot.services.db = db
-        bot.services.broadcasters = SimpleNamespace(get_broadcasters=lambda: {"1": object()})
+        bot.services.broadcasters = SimpleNamespace(get_broadcaster={"1": object()}.get)
         bot._http.request_json.return_value = {"data": []}
         monkeypatch.setattr(dashboard, "get_bot", lambda: bot)
         request = Request({"type": "http", "session": {"channel_user_id": "1"}})

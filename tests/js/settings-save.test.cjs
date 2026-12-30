@@ -186,13 +186,21 @@ test('settings actions animate in both directions and Cancel restores entry list
         const inputs = page.locator('.settings-entry-list input');
         const actions = page.locator('.settings-save-reveal');
         assert.equal(await page.locator('[data-settings-cancel]').isVisible(), false);
-        await inputs.first().fill('Changed');
-        assert.ok(await actions.evaluate(node => { void getComputedStyle(node).opacity; return node.getAnimations().length > 0; }));
+        const opening = await inputs.first().evaluate(input => {
+            input.value = 'Changed';
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            return document.querySelector('.settings-save-reveal').getAnimations().length > 0;
+        });
+        assert.ok(opening, 'Editing starts an opening transition');
         await page.locator('[data-settings-add-entry]').click();
         await inputs.nth(2).fill('Third');
-        await page.locator('[data-settings-cancel]').click();
+        await actions.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
+        const closing = await actions.evaluate(node => {
+            document.querySelector('[data-settings-cancel]').click();
+            return node.getAnimations().length > 0;
+        });
+        assert.ok(closing, 'Cancel starts a closing transition');
         assert.deepEqual(await inputs.evaluateAll(nodes => nodes.map(node => node.value)), ['First', 'Second']);
-        assert.ok(await actions.evaluate(node => { void getComputedStyle(node).opacity; return node.getAnimations().length > 0; }));
         await page.waitForFunction(() => getComputedStyle(document.querySelector('.settings-save-reveal')).visibility === 'hidden');
         assert.equal(await page.locator('[data-settings-save]').isVisible(), false);
         await inputs.first().fill('Changed again');

@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -47,6 +47,7 @@ async def test_empty_reload_removes_definition_cache_but_preserves_active_limits
 async def test_periodic_cleanup_runs_while_idle_and_stops_cleanly(monkeypatch):
     container = ServiceContainer.__new__(ServiceContainer)
     container._command_cleanup_task = None
+    container.live_chat = SimpleNamespace(prune_automod=Mock())
     container.custom_commands = CustomCommandService(None)
     container.command_slowmode = CommandSlowmodeService(None)
     clock = SimpleNamespace(monotonic=lambda: 100)
@@ -78,6 +79,7 @@ async def test_periodic_cleanup_runs_while_idle_and_stops_cleanly(monkeypatch):
         assert container.custom_commands.next_send == {}
         assert container.command_slowmode.deadlines == {}
         assert waits == [60, 60]
+        assert container.live_chat.prune_automod.call_count == 2
     finally:
         await container._stop_command_cleanup()
     assert task.done()

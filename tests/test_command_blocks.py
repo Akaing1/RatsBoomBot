@@ -56,14 +56,16 @@ async def test_api_auth_csrf_preview_isolation_and_stale_writes(workspace_client
     preview = await post(c, action='test', args='Guest')
     assert preview.json()['messages'] == ['Welcome Guest, from TestViewer!']
     assert (await client.get(url)).json()['items'] == []
-    assert (await post(c)).json()['revision'] == 1
+    first = (await post(c)).json()['revision']
+    assert first == 1 << 32
     assert (await post(c)).status_code == 409
-    assert (await post(c, revision=1)).json()['revision'] == 2
+    current = (await post(c, revision=first)).json()['revision']
+    assert current > first
     session['channel_user_id'] = 'bob'
     assert (await client.get(url)).json()['items'] == []
-    assert (await post(c, action='delete', revision=2)).status_code == 409
+    assert (await post(c, action='delete', revision=current)).status_code == 409
     session['channel_user_id'] = 'alice'
-    assert (await post(c, action='delete', revision=2)).status_code == 200
+    assert (await post(c, action='delete', revision=current)).status_code == 200
     assert (await client.get(url)).json()['items'] == []
     for definition in ['{"name":[]}', '[]', 'not json']:
         assert (await client.post(url, data={'csrf_token':'secret','action':'test','definition':definition})).status_code == 400
@@ -116,7 +118,7 @@ async def test_storage_reloads_after_startup_and_custom_bot_messages_are_ignored
     _, _, db = workspace_client
     from storage.custom_commands import change_command
     c = command(); c['enabled'] = True
-    await change_command(db, '1', c, 0)
+    revision = await change_command(db, '1', c, 0)
     service = CustomCommandService(db)
     await service.setup()
     assert service.commands['1']['welcome'] == c
@@ -124,7 +126,7 @@ async def test_storage_reloads_after_startup_and_custom_bot_messages_are_ignored
                           chatter=SimpleNamespace(id='bot'), message=SimpleNamespace(text='!welcome'),
                           bot=SimpleNamespace(services=SimpleNamespace(chat_identity=SimpleNamespace(is_custom_bot=lambda _:True))), send=AsyncMock())
     await service.handle(ctx); ctx.send.assert_not_awaited()
-    await change_command(db, '1', c, 1, delete=True)
+    await change_command(db, '1', c, revision, delete=True)
     await service.reload('1')
     assert '1' not in service.commands
 
@@ -179,23 +181,23 @@ async def test_rename_is_atomic_scoped_and_revision_checked(workspace_client):
         return await client.post(url, data={'csrf_token': 'secret', 'action': 'save',
             'definition': json.dumps(c), 'revision': revision, 'original_name': original_name})
     c = command(); c['cooldown'] = 0
-    assert (await save(c)).status_code == 200
+    first = (await save(c)).json()['revision']
     other = copy.deepcopy(c); other['name'] = 'taken'
-    assert (await save(other)).status_code == 200
-    assert (await save(other, 1, 'welcome')).status_code == 409
+    second = (await save(other)).json()['revision']
+    assert (await save(other, first, 'welcome')).status_code == 409
     renamed = copy.deepcopy(c); renamed['name'] = 'greetings'
     renamed['blocks'][0]['position'] = {'x': 500, 'y': 150.5}
     assert (await save(renamed, 0, 'welcome')).status_code == 409
     session['channel_user_id'] = 'bob'
-    assert (await save(renamed, 1, 'welcome')).status_code == 409
+    assert (await save(renamed, first, 'welcome')).status_code == 409
     session['channel_user_id'] = 'alice'
-    response = await save(renamed, 1, 'welcome')
+    response = await save(renamed, first, 'welcome')
     assert response.status_code == 200
-    assert response.json()['revision'] == 2
+    assert response.json()['revision'] > second
     entries = (await client.get(url)).json()['items']
     assert {entry['command']['name'] for entry in entries} == {'greetings', 'taken'}
     assert next(entry['command'] for entry in entries if entry['command']['name'] == 'greetings') == renamed
-    assert (await save(c, 1)).status_code == 409
+    assert (await save(c, first)).status_code == 409
     service = CustomCommandService(db)
     await service.reload('alice')
     assert 'welcome' not in service.commands['alice']
@@ -464,9 +466,9 @@ async def test_counter_panel_endpoint_is_private_current_and_preserves_orphaned_
     from storage.custom_commands import run_command,change_command
     client,session,db=workspace_client
     c=counter_command()
-    await change_command(db,'alice',c,0)
+    revision = await change_command(db,'alice',c,0)
     await run_command(db,'alice',c,user='Rat',channel_name='Mei')
-    await change_command(db,'alice',c,1,delete=True)
+    await change_command(db,'alice',c,revision,delete=True)
     url='/channel/api/for-you/commands/counters'
     response=await client.get(url)
     assert response.json()=={'counters':{'deaths':1}}
@@ -477,3 +479,61 @@ async def test_counter_panel_endpoint_is_private_current_and_preserves_orphaned_
     assert (await client.get(url)).json()=={'counters':{}}
     session.clear()
     assert (await client.get(url)).status_code==401
+
+
+@pytest.mark.asyncio
+async def test_stale_save_and_delete_cannot_change_recreated_command(workspace_client):
+    client, _, _ = workspace_client
+    url = '/channel/api/for-you/commands'
+
+    async def post(definition, revision=0, action='save'):
+        return await client.post(url, data={'csrf_token': 'secret', 'action': action,
+                                            'definition': json.dumps(definition), 'revision': revision})
+
+    original = command()
+    stale_revision = (await post(original)).json()['revision']
+    assert (await post(original, stale_revision, 'delete')).status_code == 200
+    replacement = dict(command(), cooldown=90)
+    current = (await post(replacement)).json()['revision']
+    assert current > stale_revision
+    for action in ('save', 'delete'):
+        assert (await post(original, stale_revision, action)).status_code == 409
+    assert (await client.get(url)).json()['items'] == [{'command': replacement, 'revision': current}]
+    assert (await post(original, current)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_command_revision_upgrade_preserves_existing_commands(tmp_path, monkeypatch):
+    import asqlite
+    from storage import migration_runner
+    from storage.custom_commands import change_command, list_commands
+
+    async with asqlite.create_pool(str(tmp_path / 'upgrade.db')) as db:
+        with monkeypatch.context() as patch:
+            patch.setattr(migration_runner, 'MIGRATIONS', migration_runner.MIGRATIONS[:100])
+            await migration_runner.run_migrations(db)
+        async with db.acquire() as connection:
+            for name, revision in [('welcome', 17), ('other', 4)]:
+                await connection.execute('INSERT INTO custom_commands VALUES (?, ?, ?, ?)',
+                                         ('alice', name, json.dumps(dict(command(), name=name)), revision))
+            # One channel retained a smaller revision, the other was emptied.
+            for channel, stale in [('alice', 18), ('bob', 1)]:
+                await connection.execute('INSERT INTO custom_commands VALUES (?, ?, ?, ?)',
+                                         (channel, 'gone', json.dumps(dict(command(), name='gone')), stale))
+            await connection.execute("DELETE FROM custom_commands WHERE name='gone'")
+            await connection.commit()
+        before = await list_commands(db, 'alice')
+        await migration_runner.run_migrations(db)
+        assert await list_commands(db, 'alice') == before
+        replacement = dict(command(), name='gone')
+        for channel, stale in [('alice', 18), ('bob', 1)]:
+            assert await change_command(db, channel, replacement, 0) == 1 << 32
+            for delete in (False, True):
+                with pytest.raises(ValueError, match='another tab'):
+                    await change_command(db, channel, replacement, stale, delete=delete)
+        await change_command(db, 'alice', command(), 17, delete=True)
+        await migration_runner.run_migrations(db)
+        revision = await change_command(db, 'alice', command(), 0)
+        assert revision > 17
+        with pytest.raises(ValueError, match='another tab'):
+            await change_command(db, 'alice', command(), 17)

@@ -6,7 +6,7 @@ from dataclasses import dataclass, fields, replace
 from string import Formatter
 
 from bot.profiles import DEFAULT_OUTGOING_RAID_MESSAGE, ChannelProfile, LeagueConfig, PointsMessages
-from bot.timer_messages import format_timers, parse_timers
+from bot.timer_messages import format_timers, parse_timers, render_timer
 
 LOGGER = logging.getLogger("RatBoomBot")
 
@@ -591,6 +591,7 @@ class ProfileSettingsService:
                     raise ValueError("Each timer message must be 500 characters or fewer.")
                 if "\n" in entry.message or "\r" in entry.message:
                     raise ValueError("Each timer must contain a single message.")
+                render_timer(entry.message)
             value = format_timers(tuple(replace(entry, message=entry.message.strip()) for entry in entries if entry.message.strip()))
             if len(value) > definition.maximum_length:
                 raise ValueError("Timer messages are too long.")

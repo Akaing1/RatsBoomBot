@@ -143,6 +143,7 @@ async def test_all_in_duels_and_gift_recipients(tmp_path):
         await points.add_points("a", "u", "viewer", 50, earned=False)
         for _ in range(12):
             await points.settle_wager("a", "u", "viewer", 1, 0, game="roulette")
+        await points.add_points("a", "v", "friend", 5, earned=False)
         await points.transfer_points("a", "u", "v", "friend", 5, duel=True)
         await points.transfer_points("a", "u", "v", "friend", 7)
         async with db.acquire() as c:

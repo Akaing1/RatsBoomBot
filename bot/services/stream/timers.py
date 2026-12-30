@@ -4,7 +4,7 @@ import time
 from dataclasses import replace
 
 from bot.profiles import FeatureName, get_active_profile
-from bot.timer_messages import TimerMessage, normalize_timer
+from bot.timer_messages import TimerMessage, normalize_timer, render_timer
 
 LOGGER = logging.getLogger("RatBoomBot")
 
@@ -144,8 +144,12 @@ class TimerService:
             occurrences: dict[TimerMessage, int] = {}
             active = set()
             due = []
-            for entry in profile.timer_messages:
-                timer = normalize_timer(entry)
+            for entry in profile.timer_messages or ():
+                try:
+                    timer = normalize_timer(entry)
+                except ValueError as error:
+                    LOGGER.warning("[Timers] Skipping invalid entry for %s: %s", broadcaster_id, error)
+                    continue
                 messages = self.get_messages((timer,), settings)
                 if not messages:
                     continue
@@ -212,24 +216,13 @@ class TimerService:
         values = {"discord_url": settings.discord_url or "", "youtube_url": settings.youtube_url or ""}
 
         for entry in templates:
-            timer = normalize_timer(entry)
-            if not timer.enabled:
-                continue
-            template = timer.message
-            if "{discord_url}" in template and not settings.discord_url:
-                continue
-
-            if "{youtube_url}" in template and not settings.youtube_url:
-                continue
-
             try:
-                message = template.format_map(values).strip()
-            except KeyError as error:
-                LOGGER.warning(
-                    "[Timers] Unknown placeholder %s in timer message: %s",
-                    error,
-                    template
-                )
+                timer = normalize_timer(entry)
+                if not timer.enabled:
+                    continue
+                message = render_timer(timer.message, **values)
+            except ValueError as error:
+                LOGGER.warning("[Timers] Skipping invalid timer: %s", error)
                 continue
 
             if message:

@@ -18,7 +18,7 @@ def make_bot(database):
 
 
 @pytest.mark.asyncio
-async def test_refresh_on_add_persists_new_pair_and_reloads_after_restart(tmp_path):
+async def test_refresh_on_add_persists_new_pair_and_reloads_after_restart(tmp_path, monkeypatch):
     database_path = str(tmp_path / "tokens.db")
     async with asqlite.create_pool(database_path) as database:
         async with database.acquire() as connection:
@@ -37,6 +37,7 @@ async def test_refresh_on_add_persists_new_pair_and_reloads_after_restart(tmp_pa
             row = await connection.fetchone("SELECT user_id, token, refresh FROM tokens")
         assert tuple(row) == ("viewer", "new-access", "new-refresh")
         restarted = make_bot(database)
+        monkeypatch.setattr("app.runtime._needs_rotation", AsyncMock(return_value=False))
 
         async def accept_current(token, refresh):
             restarted._http._tokens["viewer"] = {"token": token, "refresh": refresh}

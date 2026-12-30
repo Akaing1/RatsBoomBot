@@ -4,7 +4,23 @@ RatsBoomBot is a multi-channel Twitch chatbot and streamer dashboard built with 
 
 The project is privately operated for Ninjakaing and a growing group of stream communities. Core broadcaster onboarding is self-service on the hosted website; specialized integrations and premium features may require maintainer assistance.
 
-Current application version: **18.0.3** (see [`config/version.py`](config/version.py)). Active development targets `release/18.0.0`; the branch name denotes the next release milestone.
+The [working version](config/version.py) is **19.0.6** on `release/19.0.0`. The latest published release is **v19.0.3**.
+
+### Discord and social integrations
+
+The 19.0.6 release retains the original patch-note and social-link behavior.
+The newer Discord stream-notification, settings, media, and viewer-linking work
+is preserved for selective synchronization into the v20 staging line and is not
+activated in this v19 release.
+
+The 19.0.6 candidate adds migration 107 for inert Google identity binding
+(`YOUTUBE_OPENID_ENABLED=false`) and private owner-scoped analytics indexes in
+migrations 108–109 over existing data. Google permissions are unchanged; no
+grants are revoked, and no new collection, directory, Favorites, viewer counts,
+viewing duration, public data, or sharing path is enabled. The owner-only view
+remains protected at `/me/analytics`, with its navigation hidden for v19. Restore the link after review of the Analytics Hub views, local reporting windows and concise notes. Discover and Favorites still require opt-in, privacy and retention approval. Activation beyond this
+candidate requires owner approval, OAuth and privacy/security review,
+migration-order verification, and the normal CI/UAT gates.
 
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 
@@ -111,6 +127,10 @@ The repository includes a disabled `template_profile`. Dashboard overrides are s
 ### Loyalty Points
 
 Each channel can name its currency and choose its command. The shared system supports passive chat rewards, balance checks, leaderboards, moderator grants, broadcaster resets, gambling, and viewer duels.
+
+Passive loyalty worker transitions are serialized across stream start, offline,
+and shutdown transitions, so a stale worker cannot continue paying after a
+newer lifecycle event. Existing payout and permission rules are unchanged.
 
 Points can remain disabled without disabling unrelated redeem tracking. Meinya silently awards 500 petals for a new subscription and 200 petals for a cheer of at least 100 Bits. These rewards use existing subscription and chat-message events and do not require additional OAuth scopes.
 
@@ -234,6 +254,8 @@ The root URL is the public landing page with chatter sign-in. Connected broadcas
 
 Channel sessions are isolated by Twitch user ID and persist for the configured session lifetime. The Overview also provides polls and predictions with live summaries and history, subject to Twitch eligibility and authorization. The Followers page adds sortable statistics and raid favorites.
 
+Independent YouTube live discovery is opt-in and off by default. A linked broadcaster can enable it in YouTube connection settings and use **Check YouTube now**. Set `YOUTUBE_DISCOVERY_BUDGET_PATH` to one persistent SQLite file shared by workers using the same Google API project. Leave it empty for existing Twitch-bound behavior. Discovery uses quota-aware backoff and manual-check cooldowns. WebSub upload hints do not determine whether a broadcast is live. See [`docs/youtube-discovery.md`](docs/youtube-discovery.md) for the operating contract.
+
 #### Combined chat and the OBS dock
 
 Combined Chat and its OBS dock label messages relayed from other Twitch channels with their source channel. The Shared Chat filter section has an Enable shared chat toggle for all shared messages and individual toggles for each participating streamer’s chat, plus Clear and right-click-to-solo controls. Twitch’s session roster refreshes about every 30 seconds while the dashboard is open, including quiet channels; departed participants disappear from the list. Per-channel selections sync to an open OBS dock and existing per-streamer choices are preserved. Your own Twitch and YouTube messages are always included by the Shared Chat section; user and message-type filters still apply.
@@ -265,7 +287,7 @@ Access is checked per channel and revoked users receive an Unauthorized page. De
 
 `!8ball <question>` gives a random conversational answer using local JSON response categories and bounded per-channel SQLite history. See [8ball configuration](docs/eight-ball.md).
 
-`!me` opens the chatter's global account, while `!stats` links to their profile in the current community. Updated Overview, Achievements, Pets, and Boss Hunt tabs are shared with public and per-channel profiles. Channel profiles combine Shop, Craft, and Gamble in **Activity**.
+`!me` opens the chatter's global account, while `!stats` links to their profile in the current community. Updated Overview, Achievements, Pets, and Boss Hunt tabs are shared with public and per-channel profiles. Channel profiles combine Shop, Craft, and Gamble in **Activity**. The web Activity shop provides direct Craft upgrades and Sell weapons shortcuts, shows owned materials and sale proceeds, and disables unavailable recipes and sales of the final equipped copy. On narrow screens the shortcuts remain in reading order before Gamble.
 
 The right sidebar contains the Mod Bar and Communities, with the five most recently interacted-with communities visible and the rest expandable. Shared headers connect community profiles, Command Help, Boss Hunt guides, and Patch notes.
 
@@ -296,6 +318,8 @@ Correction covers raid, socials, help, stats, choice, 8ball, dailies, lucky, sma
 #### Custom commands and counters
 
 In **For You → Custom Commands**, choose **Add command**, name it, and build a response on the block canvas. Commands start disabled with a zero-second cooldown. Use **Run test** to preview a flow before enabling it. Blocks can send messages, branch on arguments or roles, pick a random reply, roll a named random number, and update a channel counter. For example, increment `deaths` and send `Deaths: {counter.deaths}`. Open **Counters** in the editor to see which commands use each saved value, edit it, or reset it between streams. See the [editor guide](docs/custom_commands.md).
+
+Custom-command replay protection is process-local: a Twitch message ID is remembered for up to ten minutes (with a bounded 10,000-entry cache) and is shared by the chat and command routes in that process. It is not a distributed deduplication guarantee across workers or a restart; persistent command state and normal cooldown/permission checks remain authoritative.
 
 ### Patch Notes
 
@@ -349,7 +373,7 @@ League statistics are stored separately in `.data/league.db`. This database cont
 
 Migrations run automatically during startup. The authoritative ordered registry is [`storage/migrations/__init__.py`](storage/migrations/__init__.py). It includes the original engagement schema, Boss Hunt progression, achievements, YouTube chat, viewer sessions, quotes, global pets, and raid-browser settings.
 
-Migrations 81–85 add custom commands and counters, moderation observations, guided setup, and recent Stream Together partners. Migrations 86–90 add pet XP tracking, Loyalty Gain progression, the Gamble Luck cap, Mimic participation, and daily recap counters. Migrations 97–98 extend daily and yearly recap tracking. Applied migration versions and names are recorded in `schema_migrations`.
+Migrations 81–85 add custom commands and counters, moderation observations, guided setup, and recent Stream Together partners. Migrations 86–90 add pet XP tracking, Loyalty Gain progression, the Gamble Luck cap, Mimic participation, and daily recap counters. Migrations 97–98 extend daily and yearly recap tracking. Migration 101 adds a per-channel custom command revision counter so deleting and recreating a command cannot reuse the previous revision. Migrations 102–106 are retained with their original numbers and schemas for selective v20 synchronization; they are not an activation claim for this v19 release and must not be replayed. Reconcile future migration numbers against the current registry before review. Applied migration versions and names are recorded in `schema_migrations`.
 
 Migrations are grouped into core, loyalty, achievements, Boss Hunts, and pets while retaining one global version sequence. See the [migration contributor guide](docs/migrations.md) for numbering, registration, upgrade tests, and recovery. Use a new migration for schema changes instead of rebuilding the production database.
 
@@ -388,6 +412,8 @@ The default prefix is `!`. Availability depends on the profile and dashboard ove
 
 `!dailies [username]` (alias `!rollall`) rolls all enabled achievement measurements (`stinky`, `lucky`, `smart`, and `height`) in one reply. It shares each measurement's existing limit: only the first attempt per measured user per live stream counts for achievements, whether invoked individually or together. Offline rolls still respond without achievement credit.
 
+The Boss Hunt shop accepts mixed personal-consumable carts in one atomic purchase: `!raid buy fool berserk second wind dice 3` or `!raid buy fool, dice 2`. Each item defaults to one. Repeated items count toward the limit of 99 per item. Full per-item prices apply. Unaffordable or invalid carts make no changes. Unused personal consumables can be resold for half their current shop price (for example, `!raid sell berserk`). Potions require a full bundle of charges. Stream-wide buffs cannot be sold.
+
 While a channel is live, connected logged-in chatters earn 15 passive points every two minutes. Twitch's connected-chatter list is used as an approximation of watch activity; configured bot identities and ignored users are excluded. The bot identity used by the channel must authorize `moderator:read:chatters` and be a moderator in that channel. Payout intervals are persisted so a bot restart cannot award the same interval twice.
 
 Bits spent through native Cheers earn the configured channel reward directly. Sound Alerts Bits purchases use the same reward ratio when the official `soundalerts` chatbot posts its purchase confirmation; anonymous or unresolvable purchasers are skipped, and processed chat-message IDs are persisted to prevent duplicate payouts.
@@ -395,6 +421,8 @@ Bits spent through native Cheers earn the configured channel reward directly. So
 Roulette uses a standard single-zero wheel: 18 red, 18 black, and one green. Red and black return 2× the wager, green returns 5×, and the default cap is 1,000 units of the channel's loyalty currency. Green is intentionally a high-risk novelty bet rather than an equal-odds choice. Wagers and payouts settle atomically to prevent concurrent commands from overspending a balance.
 
 The gamble subcommand accepts a percentage of the current balance, for example `!points gamble 20%` in a channel using the default currency command.
+
+In the web Activity tab, **Bet all** shows the exact current stake and the risk of wagering the entire balance before placing anything. Cancel leaves the balance unchanged, and the action is guarded against duplicate submissions or silently increasing the stake when the balance changes.
 
 Point commands use the profile's currency command and provide `leaderboard`, `reset`, `add`, `give`, `gamble`, `roulette` / `spin`, and `duel` subcommands. Permission-sensitive actions are restricted to moderators or the broadcaster where appropriate.
 
@@ -431,20 +459,25 @@ The UAT instance runs independently beside production and can deploy validated c
 
 UAT uses `https://uat.ratsboombot.com`, an independent Twitch application, and the test bot/broadcaster accounts configured in its own `.env`. Never copy the production `.env` or SQLite databases into UAT.
 
+For UAT-only rollback testing of draft migrations 107–109, use the compatibility path so an older application can open a database carrying newer additive IDs; this must never be enabled for production or used to weaken production migration validation.
+
 Pull requests targeting `uat` or `release/**`, and pushes to those branches, run Python compilation and pytest. When `UAT_DEPLOY_ENABLED` is `true`, eligible pushes and same-repository, non-draft PRs targeting `release/**` deploy UAT after validation. The workflow also supports manual dispatch. UAT deployments do not publish GitHub releases or restart the production service.
 
-Complete the one-time Raspberry Pi, Twitch, Cloudflare, and GitHub setup in [`deploy/linux/UAT.md`](deploy/linux/UAT.md). Open feature and fix PRs against the active release branch (`release/18.0.0`), verify them in UAT, and merge the release branch into `master` when ready to ship.
+Complete the one-time Raspberry Pi, Twitch, Cloudflare, and GitHub setup in [`deploy/linux/UAT.md`](deploy/linux/UAT.md). Open feature and fix PRs against the active release branch (`release/19.0.0`), verify them in UAT, and merge the release branch into `master` when ready to ship.
 
 ## Testing
 
-Run the suite from the repository root:
+Run from the repository root with the [local development environment](docs/development.md) and Node 24.
 
 ```bash
 python -m pytest
-node --test tests/js/*.test.cjs
+npm install --no-save --ignore-scripts playwright@1.62.1 pngjs@7.0.0
+npx --no-install playwright install --with-deps chromium
+export CHAT_TEST_BROWSER_PATH="$(node -p 'require("playwright").chromium.executablePath()')"
+node --test --test-concurrency=2 tests/js/*.test.cjs
 ```
 
-The current UAT workflow runs Python tests; run the JavaScript suite explicitly for frontend changes.
+Check for zero skipped tests. Release PRs run the browser suite separately from Python validation and isolated UAT deployment. Verify both workflows before handoff.
 
 New behavior should include tests for the affected service and, when relevant, authentication, authorization, CSRF, persistence, and channel isolation.
 
@@ -458,7 +491,7 @@ RatsBoomBot uses a practical three-part version number:
 - Minor (`X.Y.0`) — additive, non-breaking work such as a profile or contained enhancement.
 - Major (`X.0.0`) — a new system, major capability, architectural checkpoint, or release milestone.
 
-The active release branch is `release/18.0.0`. Branch names denote planned milestones; only published GitHub releases belong in the dated changelog. The homepage’s **What’s New** panel highlights major updates; the public Patch notes archive holds curated published articles. Keep it distinct from the GitHub release/changelog history and unpublished admin drafts.
+The active release branch is `release/19.0.0`. Branch names denote planned milestones; only published GitHub releases belong in the dated changelog. The homepage’s **What’s New** panel highlights major updates; the public Patch notes archive holds curated published articles. Keep it distinct from the GitHub release/changelog history and unpublished admin drafts.
 
 ## Current Limitations
 
@@ -471,6 +504,8 @@ The active release branch is `release/18.0.0`. Branch names denote planned miles
 ## Development Guidelines
 
 Follow `docs/styling_guide.md`. Keep commands thin, put shared behavior in services, keep broadcaster customization in profiles, and use migrations for persistent schema changes.
+
+Release work is prioritized over new features. If a merge is blocked, the release manager freezes feature expansion and coordinates a focused backend/frontend/independent-QA swarm with disjoint ownership to clear the blocker. Required checks and UAT evidence remain unchanged: deploy candidates serially, verify each candidate and integrated release revision independently, and do not run competing UAT deployments. Resume feature work only after the release gate is clear. See [`docs/development.md`](docs/development.md#release-ownership) for the full release workflow.
 
 ## Licensing Status
 

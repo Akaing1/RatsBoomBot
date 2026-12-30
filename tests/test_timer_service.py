@@ -138,3 +138,26 @@ async def test_channel_buffer_does_not_block_other_channels(monkeypatch):
     monkeypatch.setattr('bot.services.stream.timers.time.time', lambda: 1800)
     await service.check_announcements()
     assert identity.send_message.await_args_list == [call('1', 'Hello'), call('2', 'Hello')]
+
+
+@pytest.mark.parametrize("message", ["See {discord_url", "}", "{bad}", "{youtube_url.upper}", "{0}", "{discord_url!r}", "{discord_url:1000}"])
+def test_reject_unsupported_timer_fields(message):
+    definition = ProfileSettingsService.get_definition("timer_messages")
+    with pytest.raises(ValueError):
+        ProfileSettingsService.validate_value(definition, message)
+
+
+async def test_bad_legacy_timer_does_not_block_healthy_entries_or_channels(monkeypatch):
+    definition = ProfileSettingsService.get_definition("timer_messages")
+    literal = ProfileSettingsService.validate_value(definition, "{{discord_url}}")
+    service, identity, _ = await make_service(monkeypatch, ())
+    service.broadcasters.get_live_broadcasters.return_value = {'1': 'Mei', '2': 'Other'}
+    profiles = {
+        '1': SimpleNamespace(timer_messages=(None, ('bad', 'unknown'), TimerMessage('See {discord_url'), TimerMessage(literal, require_active_chat=False))),
+        '2': SimpleNamespace(timer_messages=(TimerMessage('Hello', require_active_chat=False),)),
+    }
+    monkeypatch.setattr('bot.services.stream.timers.get_active_profile', profiles.get)
+    await service.check_announcements()
+    monkeypatch.setattr('bot.services.stream.timers.time.time', lambda: 1800)
+    await service.check_announcements()
+    assert identity.send_message.await_args_list == [call('1', '{discord_url}'), call('2', 'Hello')]

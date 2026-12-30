@@ -195,3 +195,34 @@ async def test_flag_stream_migration_preserves_activation_stream(tmp_path, monke
             flag = await connection.fetchone('SELECT stream_id,charges_remaining FROM raid_boss_flag_bearers WHERE event_id=1')
             assert flag['stream_id'] == 'stream-1'
             assert flag['charges_remaining'] == 9
+
+
+@pytest.mark.asyncio
+async def test_inbox_failure_then_restart_preserves_claim(tmp_path, monkeypatch):
+    registry = MIGRATIONS[:104]
+    inbox = registry[-1]
+    assert inbox.name == "youtube_upload_inbox"
+
+    async def interrupted(conn):
+        await inbox.run(conn)
+        raise RuntimeError("interrupted after DDL")
+
+    async with asqlite.create_pool(str(tmp_path / "inbox.db")) as db:
+        monkeypatch.setattr(migration_runner, "MIGRATIONS", registry[:-1] + (
+            Migration(104, inbox.name, interrupted),))
+        with pytest.raises(RuntimeError, match="interrupted after DDL"):
+            await migration_runner.run_migrations(db)
+        async with db.acquire() as conn:
+            assert await migration_runner.get_applied_versions(conn) == set(range(1, 104))
+            assert not await conn.fetchone("SELECT 1 FROM sqlite_master WHERE name IN ('youtube_upload_inbox','youtube_upload_due')")
+        monkeypatch.setattr(migration_runner, "MIGRATIONS", registry)
+        await migration_runner.run_migrations(db)
+        async with db.acquire() as conn:
+            await conn.execute("""INSERT INTO youtube_upload_inbox
+                (broadcaster_id,channel_id,video_id,completed) VALUES ('1','a','v',1)""")
+            await conn.commit()
+        await migration_runner.run_migrations(db)
+        async with db.acquire() as conn:
+            await conn.execute("""INSERT OR IGNORE INTO youtube_upload_inbox
+                (broadcaster_id,channel_id,video_id) VALUES ('1','a','v')""")
+            assert (await conn.fetchone("SELECT completed FROM youtube_upload_inbox"))[0] == 1

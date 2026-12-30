@@ -34,7 +34,7 @@ async def env(tmp_path, monkeypatch):
             get_profile_features=Mock(return_value={}), get_channel_features=Mock(return_value={__import__("bot.profiles", fromlist=["FeatureName"]).FeatureName.POINTS: SimpleNamespace(effective_enabled=True, override_enabled=True, blocked_by_profile=False, blocked_by_globals=False)}),
             get_global_groups=Mock(return_value={}), get_global_commands=Mock(return_value={}),
             set_enabled=AsyncMock(return_value=SimpleNamespace(effective_enabled=True)))
-        services = SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': broadcaster}, refresh_live_statuses=AsyncMock()),
+        services = SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': broadcaster}, get_broadcaster=lambda uid: broadcaster if str(uid) == '1' else None, refresh_live_statuses=AsyncMock()),
             live_chat=live, broadcaster_settings=SimpleNamespace(get_settings=AsyncMock(return_value=SimpleNamespace(follow_raid=True))),
             points=SimpleNamespace(get_gambling_loss_total=AsyncMock(return_value=0)), features=features,
             viewer_queue=SimpleNamespace(list_blacklist=lambda channel: [], is_queue_open=lambda channel: False, list_queue=lambda channel: [], size=lambda channel: 0),
@@ -524,3 +524,88 @@ async def test_blacklist_is_managed_inside_settings(env, monkeypatch):
         getattr(bot.services.viewer_queue, f'{action}_' + ('to' if action == 'add' else 'from') + '_blacklist').assert_awaited_once_with('1', 'blockedviewer')
     invalid = await client.post('/me/mod/1/viewer-queue/blacklist', data={'action': 'add', 'username': 'blockedviewer', 'csrf_token': 'bad'})
     assert invalid.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["pin", "pin-duration"])
+async def test_moderator_pin_cannot_restore_deleted_text(env, monkeypatch, action):
+    from bot.services.channels.live_chat import LiveChatService
+
+    client, session, db, bot = env
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    live = bot.services.live_chat = LiveChatService(db)
+    message = live.publish_twitch(SimpleNamespace(
+        id='abc', text='deleted text', broadcaster=SimpleNamespace(id='1'),
+        chatter=SimpleNamespace(id='3', name='tester'))).as_dict()
+    if action == 'pin-duration':
+        assert await live.pin_message('1', message)
+
+    async def delayed(*args, **kwargs):
+        await live.remove_message('1', message['id'])
+
+    monkeypatch.setattr(dashboard, 'user_request', delayed)
+    response = await client.post('/me/mod/1/api/chat/moderate', data={
+        'csrf_token': 'secret', 'action': action, 'duration_minutes': '5', 'message_id': message['id']})
+    assert response.status_code == 409
+    assert 'deleted text' not in response.text
+    assert live.get_pinned_message('1') is None
+
+
+@pytest.mark.asyncio
+async def test_streamer_navigation_requires_finished_active_owner(env, monkeypatch):
+    client, session, db, bot = env
+    monkeypatch.setattr(viewer, 'get_bot', lambda: bot)
+    monkeypatch.setattr(viewer, 'get_db', lambda: db)
+    bot.services.chatter_stats = SimpleNamespace(get_global_profile=AsyncMock(return_value=None))
+    session.pop('channel_user_id')
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    page = await client.get('/me')
+    assert '/me/mod/1' in page.text and 'Streamer Dashboard' not in page.text
+    active = {'2': SimpleNamespace(id='2')}
+    bot.services.broadcasters.get_broadcasters = lambda: active
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("INSERT INTO streamer_setup (broadcaster_id) VALUES ('2')")
+        await conn.execute("INSERT INTO tokens (user_id, token, refresh) VALUES ('2', 'fake', 'fake')")
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("UPDATE streamer_setup SET status='finished' WHERE broadcaster_id='2'")
+    page = await client.get('/me')
+    assert 'href="/me/analytics"' not in page.text
+    assert 'Streamer Dashboard' in page.text and '/connect"' in page.text
+    assert 'channel_user_id' not in session
+    session['channel_user_id'] = '99'
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    session['channel_user_id'] = '2'
+    page = await client.get('/me')
+    assert 'Streamer Dashboard' in page.text and '/channel"' in page.text
+    active.clear()
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    active['2'] = SimpleNamespace(id='2')
+    async with db.acquire() as conn:
+        await conn.execute("DELETE FROM tokens WHERE user_id='2'")
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    async with db.acquire() as conn:
+        await conn.execute("INSERT INTO tokens (user_id, token, refresh) VALUES ('2', 'fake', 'fake')")
+    await revoke_viewer_session(db, session['viewer_server_token'])
+    assert 'Streamer Dashboard' not in (await client.get('/me')).text
+    session.clear()
+    assert (await client.get('/me')).headers['location'] == '/me/connect'
+
+
+@pytest.mark.asyncio
+async def test_super_command_counters_require_current_channel_grant_and_csrf(env, monkeypatch):
+    from web.channel.routers import workspace
+    client, session, db, bot = env
+    monkeypatch.setattr(workspace, 'get_db', lambda: db)
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'super')
+    url = '/me/mod/1/api/for-you/commands/counters'
+    form = dict(csrf_token='secret', name='wins', value='5', broadcaster_id='99')
+    assert (await client.post(url, data={**form, 'csrf_token': 'bad'})).status_code == 403
+    assert (await client.post(url, data=form)).status_code == 200
+    assert (await client.get(url)).json()['counters'] == {'wins': 5}
+    assert (await client.get(url.replace('/1/', '/3/'))).status_code in (403, 404)
+    assert session['channel_user_id'] == '99'
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    assert (await client.get(url)).status_code == 403
+    assert (await client.post(url, data=form)).status_code == 403

@@ -15,7 +15,7 @@ from bot.timer_messages import TimerMessage
 from web.shared.common import templates
 timers = (TimerMessage('First', interval_minutes=5, require_active_chat=False, minimum_messages=7), TimerMessage('Second', interval_minutes=15, minimum_messages=30))
 print(templates.env.get_template('channel/settings_timers.html').render(timer_setting=SimpleNamespace(timer_entries=timers), csrf_token='test'))
-`], {encoding: 'utf8'});
+`], {encoding: 'utf8', env: {...process.env, SESSION_SECRET: 'test-session-secret', ADMIN_SECRET: 'test-admin-secret'}});
     const browser = await chromium.launch({executablePath, headless: true});
     try {
         const page = await browser.newPage({reducedMotion: 'reduce'});

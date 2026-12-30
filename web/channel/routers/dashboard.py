@@ -932,6 +932,44 @@ async def channel_raid_preview(request: Request, target_id: str = ""):
         return JSONResponse({"follower_count": None})
 
 
+def rank_raid_channels(channels, sort, favorite_id_set, category_mix):
+    channels = list(channels)
+    if sort == "for_you":
+        channels.sort(key=lambda item: (item["search_score"], item["relevance"], item["viewers"]), reverse=True)
+    elif sort == "viewers_asc":
+        channels.sort(key=lambda item: (item["viewers"], item["login"]))
+    elif sort in {"name_asc", "name_desc"}:
+        channels.sort(key=lambda item: (item["display_name"].casefold(), item["login"]), reverse=sort == "name_desc")
+    elif sort in {"uptime_asc", "uptime_desc"}:
+        def uptime_key(item):
+            try:
+                started_at = datetime.fromisoformat((item.get("started_at") or "").replace("Z", "+00:00")).timestamp()
+            except (ValueError, TypeError, OverflowError):
+                started_at = 0
+            return started_at == 0, started_at if sort == "uptime_desc" else -started_at
+
+        channels.sort(key=uptime_key)
+    else:
+        channels.sort(key=lambda item: item["viewers"], reverse=True)
+    channels.sort(key=lambda item: (item["id"] not in favorite_id_set, not item["dev_priority"]))
+    if category_mix:
+        pinned = []
+        by_category = {}
+        for channel in channels:
+            if channel["id"] in favorite_id_set or channel["dev_priority"]:
+                pinned.append(channel)
+            else:
+                by_category.setdefault(channel["category"], deque()).append(channel)
+        groups = deque(by_category.values())
+        channels = pinned
+        while groups:
+            group = groups.popleft()
+            channels.append(group.popleft())
+            if group:
+                groups.append(group)
+    return channels
+
+
 @router.get("/channel/api/raid-browser", response_class=JSONResponse)
 async def channel_raid_browser(
     request: Request, query: str = "", after: str = "", same_category: bool = False,
@@ -1454,39 +1492,7 @@ async def channel_raid_browser(
                     sizes.get(broadcaster_id), sizes.get(channel["id"]))
             if recommended:
                 channel["relevance"] = sum(channel["match_breakdown"].values())
-        if sort == "for_you":
-            channels.sort(key=lambda item: (item["search_score"], item["relevance"], item["viewers"]), reverse=True)
-        elif sort == "viewers_asc":
-            channels.sort(key=lambda item: (item["viewers"], item["login"]))
-        elif sort in {"name_asc", "name_desc"}:
-            channels.sort(key=lambda item: (item["display_name"].casefold(), item["login"]), reverse=sort == "name_desc")
-        elif sort in {"uptime_asc", "uptime_desc"}:
-            def uptime_key(item):
-                try:
-                    started_at = datetime.fromisoformat(item["started_at"].replace("Z", "+00:00")).timestamp()
-                except (ValueError, TypeError, OverflowError):
-                    started_at = 0
-                return started_at == 0, started_at if sort == "uptime_desc" else -started_at
-
-            channels.sort(key=uptime_key)
-        else:
-            channels.sort(key=lambda item: item["viewers"], reverse=True)
-        channels.sort(key=lambda item: (item["id"] not in favorite_id_set, not item["dev_priority"]))
-        if category_mix:
-            pinned = []
-            by_category = {}
-            for channel in channels:
-                if channel["id"] in favorite_id_set or channel["dev_priority"]:
-                    pinned.append(channel)
-                else:
-                    by_category.setdefault(channel["category"], deque()).append(channel)
-            groups = deque(by_category.values())
-            channels = pinned
-            while groups:
-                group = groups.popleft()
-                channels.append(group.popleft())
-                if group:
-                    groups.append(group)
+        channels = rank_raid_channels(channels, sort, favorite_id_set, category_mix)
         for channel in channels:
             profile = profiles.get(channel["id"])
             channel["verified"] = profile.get("broadcaster_type") == "partner" if profile else None
@@ -1703,6 +1709,19 @@ async def raid_browser_profiles(runtime_bot, broadcaster_id, channels, *, strict
     return profiles
 
 
+def _cache_follower_total(cache, key, total):
+    # Concurrent misses can fill the cache while the request is in flight.
+    now = time.monotonic()
+    if len(cache) >= 1000:
+        for expired in [k for k, (expires, _) in cache.items() if expires <= now]:
+            del cache[expired]
+        cache.pop(key, None)
+        while len(cache) >= 1000:
+            cache.pop(next(iter(cache)))
+    ttl = RAID_BROWSER_FOLLOW_CACHE_SECONDS if total is not None else RAID_BROWSER_LIVE_CACHE_SECONDS
+    cache[key] = (now + ttl, total)
+
+
 async def raid_browser_follower_total(runtime_bot, reader, target):
     cache = getattr(runtime_bot, "_raid_browser_size_cache", None)
     if cache is None:
@@ -1711,8 +1730,6 @@ async def raid_browser_follower_total(runtime_bot, reader, target):
     cached = cache.get(key)
     if cached and cached[0] > time.monotonic():
         return cached[1]
-    if len(cache) >= 1000 and key not in cache:
-        cache.pop(next(iter(cache)))
     total = None
     try:
         payload = await runtime_bot._http.request_json(Route("GET", "channels/followers", token_for=reader,
@@ -1721,9 +1738,9 @@ async def raid_browser_follower_total(runtime_bot, reader, target):
         if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
             total = count
     except Exception:
-        cache[key] = (time.monotonic() + RAID_BROWSER_LIVE_CACHE_SECONDS, None)
+        _cache_follower_total(cache, key, None)
         raise
-    cache[key] = (time.monotonic() + (RAID_BROWSER_FOLLOW_CACHE_SECONDS if total is not None else RAID_BROWSER_LIVE_CACHE_SECONDS), total)
+    _cache_follower_total(cache, key, total)
     return total
 
 
@@ -2010,7 +2027,8 @@ async def channel_pinned_chat_message(request: Request):
             }
         current = live_chat.get_pinned_message(broadcaster_id)
         if current is None or current.get("id") != message_id:
-            await live_chat.pin_message(broadcaster_id, message)
+            if not await live_chat.pin_message(broadcaster_id, message):
+                return JSONResponse({"message": None, "duration_minutes": None, "ends_at": None})
         duration_minutes = None
         if pin.get("ends_at"):
             try:
@@ -2073,6 +2091,8 @@ async def moderate_channel_chat_message(
                 params["duration_seconds"] = str(int(duration_minutes) * 60)
             route = Route("PATCH", "chat/pins", params=params, token_for=str(broadcaster_id))
             await runtime_bot._http.request_json(route)
+            if live_chat.get_pinned_message(broadcaster_id) != pinned:
+                return JSONResponse({"detail": "That message is no longer pinned."}, status_code=409)
             ends_at = (
                 (datetime.now(UTC) + timedelta(minutes=int(duration_minutes))).isoformat()
                 if duration_minutes else None
@@ -2095,7 +2115,7 @@ async def moderate_channel_chat_message(
                 "message_id": raw_message_id
             }, token_for=str(broadcaster_id))
             await runtime_bot._http.request_json(route)
-            await live_chat.clear_pinned_message(broadcaster_id)
+            await live_chat.clear_pinned_message(broadcaster_id, message_id=message_id)
             return JSONResponse({"action": "unpinned", "message_id": message_id, "pinned": None})
 
         message = live_chat.find_message(broadcaster_id, message_id)
@@ -2107,7 +2127,8 @@ async def moderate_channel_chat_message(
             "message_id": raw_message_id
         }, token_for=str(broadcaster_id))
         await runtime_bot._http.request_json(route)
-        await live_chat.pin_message(broadcaster_id, message)
+        if not await live_chat.pin_message(broadcaster_id, message):
+            return JSONResponse({"detail": "That message is no longer available."}, status_code=409)
         return JSONResponse({"action": "pinned", "message_id": message_id, "pinned": message})
     except HTTPException as error:
         LOGGER.warning(
@@ -2901,16 +2922,11 @@ async def channel_boss_hunt_action(
             result = "scheduled" if scheduled else "already-active"
     elif action == "end":
         event = await services.raid_bosses.get_active_event(broadcaster_id)
-        if event is None:
+        message = await services.raid_bosses.end_encounter(broadcaster_id, event.id) if event else None
+        if message is None:
             result = "no-encounter"
         else:
-            from bot.services.engagement.raid_boss import raid_conclusion_message
-            reward = await services.raid_bosses.resolve(broadcaster_id, defeated=False)
-            damage_dealt = event.max_hp - event.current_hp
-            await services.chat_identity.send_message(
-                runtime_bot.create_partialuser(str(broadcaster_id)),
-                raid_conclusion_message(event, damage_dealt, reward),
-            )
+            await services.chat_identity.send_message(runtime_bot.create_partialuser(str(broadcaster_id)), message)
             result = "ended"
     else:
         result = "invalid"

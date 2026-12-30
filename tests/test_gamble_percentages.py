@@ -14,7 +14,7 @@ from bot.shared.commands.points import PointsCommandHandler
 ])
 @pytest.mark.parametrize('won', [True, False])
 async def test_gamble_amount_settlement(monkeypatch, amount, balance, bet, won):
-    points = SimpleNamespace(get_points=AsyncMock(return_value=balance), settle_wager=AsyncMock(return_value=100))
+    points = SimpleNamespace(get_points=AsyncMock(return_value=balance), settle_wager=AsyncMock(return_value=(100, 0)))
     handler = PointsCommandHandler(SimpleNamespace(services=SimpleNamespace(points=points)))
     config = PointsConfig()
     handler.get_context = AsyncMock(return_value=('channel', config))

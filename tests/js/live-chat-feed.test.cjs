@@ -575,3 +575,59 @@ test('shared messages display a text-safe source label and retain the destinatio
     assert.equal(row.querySelector('.live-chat-source').textContent, 'From <img src=x onerror=bad()>');
     assert.equal(row.querySelectorAll('img').length, 0);
 });
+
+test('an EventSub deletion wins over late pin responses and clears an active pin', {skip: !chromium || !fs.existsSync(executablePath || '')}, async () => {
+    const browser = await chromium.launch({executablePath, headless: true});
+    try {
+        const page = await browser.newPage();
+        await page.setContent('<div data-live-chat-feed data-pinned-url="/pins" data-moderation-url="/moderate"></div>');
+        await page.evaluate(() => {
+            window.EventSource = class extends EventTarget { constructor() { super(); window.stream = this; } };
+            window.setInterval = callback => { window.refreshPin = callback; };
+            window.fetch = () => new Promise(resolve => {
+                window.finishRequest = data => resolve({ok: true, json: async () => data});
+            });
+        });
+        await page.addScriptTag({content: source});
+        const results = await page.evaluate(async () => {
+            const send = message => window.stream.onmessage({data: JSON.stringify(message)});
+            const pin = document.querySelector('.live-chat-pinned');
+            const message = {id: 'twitch:a', platform: 'twitch', username: 'viewer', message: 'removed'};
+            const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+            send({...message, deleted: true});
+            window.finishRequest({message});
+            await settle();
+            const afterGet = pin.hidden && !pin.textContent;
+            const deletedRow = document.querySelector('[data-message-id="twitch:a"].is-deleted');
+            const preserved = deletedRow?.textContent.includes('removed') && !deletedRow.querySelector('button');
+            const next = {...message, id: 'twitch:b'};
+            send(next);
+            document.querySelector('.live-chat-message-action.pin').click();
+            send({...next, deleted: true});
+            window.finishRequest({action: 'pinned', pinned: next});
+            await settle();
+            const afterPost = pin.hidden && !pin.textContent;
+            const current = {...message, id: 'twitch:c', message: 'visible'};
+            const refresh = window.refreshPin();
+            window.finishRequest({message: current});
+            await refresh;
+            const active = !pin.hidden && pin.textContent.includes('visible');
+            const change = async minutes => {
+                const select = pin.querySelector('select');
+                select.value = minutes;
+                select.dispatchEvent(new Event('change'));
+                window.finishRequest({action: 'duration-updated', pinned: current,
+                    duration_minutes: minutes ? Number(minutes) : null,
+                    ends_at: minutes ? new Date(Date.now() + 300000).toISOString() : null});
+                await settle();
+                return [pin.querySelector('select').value, !!pin.querySelector('.live-chat-pin-progress')];
+            };
+            const timed = await change('5');
+            const unlimited = await change('');
+            send({...current, deleted: true});
+            return {afterGet, preserved, afterPost, active, timed, unlimited, cleared: pin.hidden && !pin.textContent};
+        });
+        assert.deepEqual(results, {afterGet: true, preserved: true, afterPost: true, active: true,
+            timed: ['5', true], unlimited: ['', false], cleared: true});
+    } finally { await browser.close(); }
+});

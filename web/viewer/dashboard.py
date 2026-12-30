@@ -95,7 +95,7 @@ for route in owner.router.routes:
         response_class=route.response_class)
 
 
-WORKSPACE = {'/channel/api/for-you/commands', '/channel/for-you', '/channel/api/for-you', '/channel/api/for-you/notes',
+WORKSPACE = {'/channel/api/for-you/commands/counters', '/channel/api/for-you/commands', '/channel/for-you', '/channel/api/for-you', '/channel/api/for-you/notes',
     '/channel/api/for-you/notes/{identity}', '/channel/api/for-you/quotes',
     '/channel/api/for-you/clips', '/channel/api/for-you/clips/download'}
 for route in owner_workspace.router.routes:
@@ -235,18 +235,21 @@ async def moderate_message(request: Request, channel: str, action: str = Form(..
         if duration_minutes:
             params['duration_seconds'] = str(int(duration_minutes) * 60)
         await user_request(db, access['user_id'], 'PATCH', 'chat/pins', params=params)
+        if live.get_pinned_message(channel) != pinned:
+            raise HTTPException(409, 'That message is no longer pinned.')
         from datetime import datetime, UTC, timedelta
         ends = (datetime.now(UTC) + timedelta(minutes=int(duration_minutes))).isoformat() if duration_minutes else None
         return JSONResponse({'action': 'duration-updated', 'message_id': message_id, 'pinned': pinned, 'duration_minutes': int(duration_minutes) if duration_minutes else None, 'ends_at': ends})
     if pinned and pinned.get('id') == message_id:
         await user_request(db, access['user_id'], 'DELETE', 'chat/pins', params=params)
-        await live.clear_pinned_message(channel)
+        await live.clear_pinned_message(channel, message_id=message_id)
         return JSONResponse({'action': 'unpinned', 'message_id': message_id, 'pinned': None})
     message = live.find_message(channel, message_id)
     if message is None:
         raise HTTPException(404, 'Message is no longer in chat history.')
     await user_request(db, access['user_id'], 'PUT', 'chat/pins', params=params)
-    await live.pin_message(channel, message)
+    if not await live.pin_message(channel, message):
+        raise HTTPException(409, 'That message is no longer available.')
     return JSONResponse({'action': 'pinned', 'message_id': message_id, 'pinned': message})
 
 

@@ -21,8 +21,10 @@ An equipped pet earns 10 XP per two-minute live watch payout in a points-enabled
 Self-service acquisition is described below. The administrator grant tool can issue and equip a pet for a known Twitch identity. For example, grant Little Rat with its normal Loyalty Gain passive:
 
 ```bash
-python -m scripts.grant_pet chatter_name --pet rat
+python -m scripts.grant_pet @chatter_name --pet rat
 ```
+
+Use `@login` for a Twitch login or `id:12345` for an exact user ID. Bare names must match a single identity.
 
 For testing, add `--passive` to override the default. Available values are `loyalty_gain`, `raid_damage`, `gamble_odds`, `raid_profit`, `rare_drop_chance`, `kamikaze_odds`, and `gamble_loss_refund`. Regranting an owned rat equips the existing one; it does not replace its passive.
 
@@ -30,8 +32,8 @@ For testing, add `--passive` to override the default. Available values are `loya
 
 1. Put a transparent PNG sprite sheet in `assets/`, named after the pet (for example `Sleepy Fox.png`). New pet sheets use four equal 112 × 149 frames in a 448 × 149 strip; older assets may have different dimensions. Align the feet/contact baseline and leave room for the whole sprite. Review an animated preview before publishing.
 2. Add a **new** numbered migration in `storage/migrations/` inserting its stable ID, display name, rarity (`common`, `rare`, or `ultra_rare`), URL-encoded asset path, frame count, and maximum level into `pet_definitions`. Register it in `storage/migrations/__init__.py`. Never edit an already applied migration to rename or update a pet; add a new migration.
-3. Add its ID and fixed passive to `SUMMON_PASSIVES` in `pets/service.py`, add its ID to the allowed grant catalog, and optionally add a convenience grant method. The summon pool and Rates popup then use its seeded rarity automatically. Existing passives can be selected without adding new gameplay code.
-4. Add a short selector to `scripts/grant_pet.py` (Sleepy Fox uses `--pet fox`). The script runs migrations, grants ownership, and equips the pet without resetting an existing copy.
+3. Add a short selector, ID and fixed passive to `PET_CATALOG` in `pets/service.py`. It supplies `SUMMON_PASSIVES`, grant eligibility and the CLI choices.
+4. Test the selector with `scripts/grant_pet.py` (Sleepy Fox uses `--pet fox`). The script runs migrations, grants ownership and equips the pet without resetting an existing copy.
 5. The global profile renders the sprite from the database. For custom timing, add a pet-specific class in `web/templates/public/chatter_profile.html` and its animation in `web/static/css/style.css`. Sleepy Fox uses a 2.4-second breathing cycle. Respect the existing reduced-motion rule.
 6. Check fresh-database seeding, repeat grants, the profile render, and the animation. Run the tests and open a PR against the current release.
 

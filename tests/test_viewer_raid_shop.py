@@ -37,6 +37,9 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
             await connection.execute("INSERT INTO viewers (broadcaster_id,user_id,username,points,messages) VALUES ('channel-2','user-1','alice',13266,0)")
 
         class Stats:
+            equipped = None
+            display_balance = None
+
             async def get_channel_profile(self, user_id, channel_name):
                 if user_id not in ("user-1", "alice") or channel_name not in ("testchannel", "otherchannel"):
                     return None
@@ -45,8 +48,11 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
                 async with db.acquire() as connection:
                     balance = await connection.fetchone("SELECT points FROM viewers WHERE broadcaster_id=? AND user_id=?", (broadcaster_id, user_id))
                     items = await connection.fetchall("SELECT item_id,quantity FROM raid_boss_inventory WHERE broadcaster_id=? AND user_id=? AND quantity>0", (broadcaster_id, user_id))
-                profile = {"identity": {"user_id": user_id, "login": "alice", "display_name": "Alice"}, "channel": {"id": broadcaster_id, "login": channel_name, "display_name": "TestChannel" if broadcaster_id == "channel-1" else "OtherChannel", "profile_image_url": None}, "current_points": balance["points"], "currency_name": "Points" if broadcaster_id == "channel-1" else "Crumbs", "inventory": [{"item_id": row["item_id"], "quantity": row["quantity"], "display_name": row["item_id"], "durability": 10, "equipped": False} for row in items], "consumables": [], "recent_raids": [], "achievements": []}
+                profile = {"identity": {"user_id": user_id, "login": "alice", "display_name": "Alice"}, "channel": {"id": broadcaster_id, "login": channel_name, "display_name": "TestChannel" if broadcaster_id == "channel-1" else "OtherChannel", "profile_image_url": None}, "current_points": balance["points"], "currency_name": "Points" if broadcaster_id == "channel-1" else "Crumbs", "inventory": [{"broadcaster_id": broadcaster_id, "item_id": row["item_id"], "quantity": row["quantity"], "display_name": row["item_id"], "durability": 10, "equipped": self.equipped == row["item_id"]} for row in items], "consumables": [], "recent_raids": [], "achievements": []}
                 profile.update({key: 0 for key in ("messages_sent", "lifetime_points_earned", "daily_check_ins", "firsts", "damage_dealt", "highest_contribution", "raid_reward_points", "top_contributor_finishes", "bosses_attacked", "bosses_defeated", "final_hits", "raids_rewarded", "gamble_wins", "gamble_total")})
+                if self.display_balance is not None:
+                    profile["current_points"] = self.display_balance
+                profile["inventory"].append({"broadcaster_id": "", "item_id": "basic_bow", "quantity": 2, "display_name": "Legacy bow", "durability": 5, "equipped": False})
                 profile["gamble_win_rate"] = None
                 return profile
 
@@ -84,6 +90,9 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
                 assert 'data-chatter-tab="shop"' not in page.text
                 assert 'data-chatter-tab="gamble"' not in page.text
                 csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+                assert 'aria-describedby="craft-refined_sword" disabled' in page.text
+                assert 'aria-describedby="craft-refined_bow" disabled' in page.text
+                assert 'aria-describedby="sell-basic_bow"' not in page.text
                 action = f"{shop_url}/buy"
                 assert (await client.post(action, data={"csrf_token": "invalid", "item_id": "basic_sword"})).status_code == 403
                 assert (await client.post(action, data={"csrf_token": csrf, "item_id": "blessing"})).status_code == 400
@@ -95,9 +104,29 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
                 now[0] += 3
                 assert (await client.post(action, data={"csrf_token": csrf, "item_id": "basic_sword"}, follow_redirects=False)).status_code == 303
                 now[0] += 3
+                services.chatter_stats.equipped = "basic_sword"
+                services.chatter_stats.display_balance = 24
+                short = await client.get(shop_url, follow_redirects=True)
+                assert "Insufficient balance: 24 Points." in short.text
+                assert 'aria-describedby="craft-refined_sword" disabled' in short.text
+                assert 'aria-describedby="sell-basic_sword">Sell one' in short.text
+                services.chatter_stats.display_balance = 25
+                ready = await client.get(shop_url, follow_redirects=True)
+                assert 'aria-describedby="craft-refined_sword">Craft Refined Sword' in ready.text
+                assert "Owned: 2 &times; Basic Sword" in ready.text
+                services.chatter_stats.display_balance = None
+                services.chatter_stats.equipped = None
                 crafted = await client.post(f"{shop_url}/craft", data={"csrf_token": csrf, "item_id": "refined_sword"}, follow_redirects=False)
                 assert crafted.headers["location"].endswith("result=crafted")
                 now[0] += 3
+                services.chatter_stats.equipped = "refined_sword"
+                protected = await client.get(shop_url, follow_redirects=True)
+                assert 'aria-describedby="sell-refined_sword" disabled' in protected.text
+                assert 'Unequip in chat' in protected.text
+                services.chatter_stats.equipped = None
+                sale = await client.get(shop_url, follow_redirects=True)
+                assert "Receive 112 Points per copy." in sale.text
+                assert 'aria-describedby="sell-refined_sword">Sell one' in sale.text
                 sold = await client.post(f"{shop_url}/sell", data={"csrf_token": csrf, "item_id": "refined_sword"}, follow_redirects=False)
                 assert sold.headers["location"].endswith("result=sold")
 
@@ -141,7 +170,22 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
                 assert "You won 50 Crumbs" not in (await client.get(win.headers["location"])).text
                 now[0] += 6
                 monkeypatch.setattr("web.viewer.routers.random.random", lambda: 1.0)
-                loss = await client.post(gamble_url, data={"csrf_token": csrf, "amount": "all"}, follow_redirects=False)
+                stake = await points.get_points("channel-2", "user-1")
+                assert f'name="confirmed_amount" value="{stake}"' in result.text
+                all_bet = {"csrf_token": csrf, "amount": "all"}
+                for invalid in (None, "-1", "1.2", "9" * 20):
+                    data = all_bet if invalid is None else dict(all_bet, confirmed_amount=invalid)
+                    assert (await client.post(gamble_url, data=data)).status_code == 400
+                for stale in (stake - 50, stake + 50):
+                    changed = await client.post(
+                        gamble_url, data=dict(all_bet, confirmed_amount=str(stale)), follow_redirects=True,
+                    )
+                    assert "No bet was placed" in changed.text
+                    assert await points.get_points("channel-2", "user-1") == stake
+                    now[0] += 6
+                confirmed = dict(all_bet, confirmed_amount=str(stake))
+                loss = await client.post(gamble_url, data=confirmed, follow_redirects=False)
+                assert (await client.post(gamble_url, data=confirmed)).status_code == 429
                 assert "You lost" in (await client.get(loss.headers["location"])).text
                 assert await points.get_points("channel-2", "user-1") == 0
                 assert await points.get_points("channel-1", "user-1") == original_balance["points"]
@@ -154,7 +198,7 @@ async def test_shop_reuses_raid_transactions_and_revokes_on_signout(tmp_path, mo
                 assert other_totals["losses"] > 0
                 assert original_totals is None
                 now[0] += 6
-                empty_bet = await client.post(gamble_url, data={"csrf_token": csrf, "amount": "all"}, follow_redirects=True)
+                empty_bet = await client.post(gamble_url, data=dict(all_bet, confirmed_amount="0"), follow_redirects=True)
                 assert "You have no points to gamble" in empty_bet.text
                 assert await points.get_points("channel-2", "user-1") == 0
 

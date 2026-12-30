@@ -157,6 +157,7 @@ async def test_chatter_profiles_aggregate_global_and_channel_activity(tmp_path) 
         assert channel_profile["inventory"][0]["equipped"] == 1
         assert channel_profile["inventory"][1]["item_id"] == "basic_bow"
         assert channel_profile["inventory"][1]["quantity"] == 2
+        assert channel_profile["inventory"][1]["broadcaster_id"] == "channel-1"
         assert channel_profile["consumables"] == [
             {"item_id": "power_potion", "display_name": "Power Potion", "quantity": 2},
             {"item_id": "second_wind", "display_name": "Second Wind", "quantity": 1},
@@ -354,3 +355,78 @@ async def test_targeted_profile_commands_respect_feature_toggle(command) -> None
 
     resolver.assert_not_awaited()
     ctx.reply.assert_not_awaited()
+
+
+def test_recent_raids_limit_applies_to_distinct_participating_finished_events():
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE raid_boss_events(id INTEGER PRIMARY KEY, broadcaster_id, boss_name, boss_tier, status, spawned_at);
+            CREATE TABLE raid_boss_contributions(event_id, user_id, damage);
+            CREATE TABLE raid_boss_reward_summaries(event_id, user_id, contribution_points, final_hit_points, bonus_points);
+            INSERT INTO raid_boss_reward_summaries VALUES(7,'alice',10,20,30);
+        """)
+        for event in range(1, 11):
+            channel = "b" if event == 8 else "a"
+            status = "active" if event == 9 else "failed" if event == 7 else "defeated"
+            db.execute("INSERT INTO raid_boss_events VALUES (?,?,'Boss','main',?,'now')", (event, channel, status))
+            db.execute("INSERT INTO raid_boss_contributions VALUES (?, 'bob', 5)", (event,))
+            if event != 10:
+                db.executemany("INSERT INTO raid_boss_contributions VALUES (?, 'alice', ?)", [(event, 2), (event, 3)])
+        recent = ChatterStatsService._recent_raids_query
+        all_rows = db.execute(recent(), ("alice", "alice", "alice")).fetchall()
+        rows = db.execute(recent(channel=True), ("alice", "a", "alice", "alice")).fetchall()
+        assert [row["id"] for row in all_rows] == [8, 7, 6, 5, 4]
+        assert [row["id"] for row in rows] == [7, 6, 5, 4, 3]
+        assert rows[0]["reward_points"] == 60
+        assert all(row["placement"] == 1 and row["participant_count"] == 2 and row["damage"] == 5 for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_top_finishes_count_all_completed_events_and_scope_shared_damage(tmp_path):
+    async with asqlite.create_pool(str(tmp_path / "finishes.db")) as db:
+        await run_migrations(db)
+        await seed_identity(db)
+        async with db.acquire() as conn:
+            await conn.executemany("""
+                INSERT INTO raid_boss_events
+                  (id, broadcaster_id, boss_name, boss_type, max_hp, current_hp, reward_pool,
+                   final_hit_reward, status, spawned_at, stream_limit)
+                VALUES (?, ?, 'Boss', 'melee', 1000, 0, 500, 100, ?, '2026-09-01', 3)
+            """, [
+                (1, "channel-2", "defeated"), (2, "channel-1", "failed"),
+                (3, "channel-1", "active"), (4, "channel-1", "defeated"),
+                (5, "channel-1", "defeated"), (6, "channel-1", "failed"),
+                *((event, "channel-1", "defeated") for event in range(7, 12)),
+            ])
+            await conn.executemany("""
+                INSERT INTO raid_boss_attacks
+                    (event_id, broadcaster_id, stream_id, user_id, username, damage, attacked_at)
+                VALUES (?, ?, ?, ?, 'player', ?, '2026-09-01')
+            """, [
+                # Imported contributions belong to channel-1 despite the different host.
+                (1, "channel-1", "s", "user-1", 20), (1, "channel-1", "s", "other", 60),
+                (2, "channel-2", "s", "other", 26),
+                (3, "channel-1", "s", "user-1", 500),
+                (4, "channel-1", "s", "user-1", 20), (4, "channel-2", "t", "user-1", 30),
+                (4, "channel-1", "s", "other", 40),
+                (5, "channel-2", "s", "user-1", 0), (5, "channel-1", "s", "other", 0),
+                (6, "channel-1", "s", "other", 10),
+                *((event, "channel-1", "s", "user-1", 1) for event in range(7, 12)),
+            ])
+            await conn.executemany("""
+                INSERT INTO raid_boss_bonus_contributions
+                VALUES (?, 's', 'other', 1, 'channel-1', 'user-1', 'old-name', ?)
+            """, [(1, 40), (2, 25)])
+
+        service = ChatterStatsService(None, db, FakeBroadcasters())
+        overall = await service.get_global_profile("alice")
+        local = await service.get_channel_profile("alice", "testchannel")
+        # Five recent wins plus the older tie, cross-channel lead, and zero tie.
+        assert overall["top_contributor_finishes"] == 8
+        # Channel-1 counts the older tie and the bonus-only win, but neither 4 nor 5.
+        assert local["top_contributor_finishes"] == 7
+        assert len(overall["recent_raids"]) == len(local["recent_raids"]) == 5

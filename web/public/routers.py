@@ -6,16 +6,17 @@ from bot.profiles import FeatureName, get_active_profile
 from rpg_minigame import CRAFTING_RECIPES, OVERCLOCKED_WEAPON_TYPES, SELLABLE_WEAPON_TYPES, RaidBossService
 from config.settings import settings
 from storage.patch_notes_repository import get_note, list_notes
-from storage.viewer_sessions import valid_viewer_session
 from web.admin.auth import get_csrf_token
 from web.channel.auth import CHANNEL_USER_ID_KEY
 from web.shared.common import templates
 from web.shared.live_chat import stream_chat_events
 from web.shared.markdown import render_markdown
 from web.state import get_bot, get_db
-from web.viewer.auth import VIEWER_SERVER_TOKEN_KEY, viewer_user_id
+from web.viewer.auth import GAMBLE_RESULT_KEY, viewer_user_id
 from web.viewer.moderation import mod_bar_channels
-from web.viewer.routers import GAMBLE_RESULT_KEY, SHOP_RESULTS, SHOP_WEAPONS
+from web.viewer.routers import (
+    SHOP_RESULTS, SHOP_WEAPONS, profile_pets, profile_viewer_id, streamer_dashboard_url,
+)
 
 router = APIRouter()
 
@@ -151,14 +152,9 @@ async def public_chatter_profile(request: Request, chatter_name: str):
     if profile is None:
         return templates.TemplateResponse(request=request, name="public/chatter_not_found.html", context={"query": chatter_name}, status_code=404)
 
-    pets = getattr(runtime_bot.services, "pets", None)
-    profile["pet"] = await pets.get_equipped_pet(profile["identity"]["user_id"]) if pets is not None else None
-    collection = getattr(pets, "get_collection", None)
-    profile["pets"] = await collection(profile["identity"]["user_id"]) if callable(collection) else []
-    rates = getattr(pets, "get_summon_rates", None)
-    profile["pet_rates"] = await rates() if callable(rates) else []
-    signed_in_user_id = viewer_user_id(request)
+    signed_in_user_id = await profile_viewer_id(request)
     is_owner = signed_in_user_id == str(profile["identity"]["user_id"])
+    profile = await profile_pets(runtime_bot.services, profile, owner=is_owner)
     return templates.TemplateResponse(
         request=request,
         name="public/chatter_profile.html",
@@ -167,6 +163,7 @@ async def public_chatter_profile(request: Request, chatter_name: str):
             "public_base_url": settings.PUBLIC_BASE_URL.rstrip("/"),
             "viewer_user_id": signed_in_user_id,
             "account_mode": is_owner,
+            "streamer_dashboard_url": await streamer_dashboard_url(request, runtime_bot.services, signed_in_user_id) if is_owner else None,
             "mod_channels": await mod_bar_channels(request) if is_owner else [],
             "csrf_token": get_csrf_token(request) if is_owner else None,
         },
@@ -186,7 +183,7 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
     if profile is None:
         return templates.TemplateResponse(request=request, name="public/chatter_not_found.html", context={"query": chatter_name, "channel_name": channel_name}, status_code=404)
 
-    signed_in_user_id = viewer_user_id(request)
+    signed_in_user_id = await profile_viewer_id(request)
     is_owner = signed_in_user_id == str(profile["identity"]["user_id"])
     broadcaster_id = str(profile["channel"]["id"])
     channel_profile = get_active_profile(broadcaster_id)
@@ -197,17 +194,26 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
     )
     shop_available = bool(gamble_available
                           and features.is_enabled(broadcaster_id, FeatureName.RAID_BOSSES))
-    actions_signed_in = bool(
-        gamble_available and (runtime_db := get_db()) is not None
-        and await valid_viewer_session(runtime_db, signed_in_user_id, request.session.get(VIEWER_SERVER_TOKEN_KEY))
-    )
-    shop_signed_in = shop_available and actions_signed_in
+    actions_signed_in = gamble_available
+    shop_signed_in = shop_available
     gamble_result = request.session.get(GAMBLE_RESULT_KEY) if actions_signed_in and request.query_params.get("tab") in {"activity", "gamble"} else None
-    if gamble_result is not None and gamble_result.get("channel_id") == broadcaster_id:
+    if gamble_result is not None and (
+        not isinstance(gamble_result, dict) or gamble_result.get("viewer_id") != signed_in_user_id
+    ):
+        # Discard results from another viewer or older cookies without an owner.
+        request.session.pop(GAMBLE_RESULT_KEY, None)
+        gamble_result = None
+    elif gamble_result is not None and gamble_result.get("channel_id") == broadcaster_id:
         request.session.pop(GAMBLE_RESULT_KEY, None)
     else:
         gamble_result = None
     raid_config = channel_profile.raid_bosses if shop_available else None
+    # Profile inventory also displays legacy global copies. Transactions only
+    # consume copies owned in the selected channel.
+    shop_inventory = {
+        item["item_id"]: item for item in profile["inventory"]
+        if item["broadcaster_id"] == broadcaster_id and item["item_id"] in SELLABLE_WEAPON_TYPES
+    } if shop_signed_in else {}
     return templates.TemplateResponse(
         request=request,
         name="public/chatter_channel_profile.html",
@@ -232,8 +238,15 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
             "gamble_result": gamble_result,
             "shop_signed_in": shop_signed_in,
             "shop_weapons": [(item, raid_config.weapon_names.display(item), raid_config.overclocked_weapon_cost if item in OVERCLOCKED_WEAPON_TYPES else raid_config.weapon_cost) for item in SHOP_WEAPONS] if shop_signed_in else [],
-            "shop_recipes": [(item, raid_config.weapon_names.display(item), raid_config.weapon_names.display(ingredient), raid_config.masterwork_crafting_cost if item.startswith(("masterwork_", "archmage_")) else raid_config.refined_crafting_cost) for item, ingredient in CRAFTING_RECIPES.items()] if shop_signed_in else [],
-            "shop_sellable": [item for item in profile["inventory"] if item["item_id"] in SELLABLE_WEAPON_TYPES] if shop_signed_in else [],
+            "shop_recipes": [
+                (
+                    item, raid_config.weapon_names.display(item), raid_config.weapon_names.display(ingredient),
+                    shop_inventory.get(ingredient, {}).get("quantity", 0),
+                    raid_config.masterwork_crafting_cost if item.startswith(("masterwork_", "archmage_")) else raid_config.refined_crafting_cost,
+                )
+                for item, ingredient in CRAFTING_RECIPES.items()
+            ] if shop_signed_in else [],
+            "shop_sellable": [(item, RaidBossService.weapon_sale_value(item_id, raid_config)) for item_id, item in shop_inventory.items()],
             "shop_message": SHOP_RESULTS.get(request.query_params.get("result")) if shop_signed_in else None,
             "csrf_token": get_csrf_token(request) if is_owner else None,
         },
@@ -406,7 +419,7 @@ async def public_channel_raid_page(request: Request, channel_name: str):
         {"syntax": "!raid shop", "description": "Show Basic weapons and the Power Potion in chat."},
         {"syntax": "!raid buy <item>", "description": "Purchase a weapon or consumable with loyalty points."},
         {"syntax": "!raid craft <sword|bow|tome>", "description": "Craft the highest available next tier using two matching weapons and the crafting fee."},
-        {"syntax": "!raid sell <weapon>", "description": "Sell one Basic, Refined, Masterwork, or Overclocked weapon for half its value."},
+        {"syntax": "!raid sell <item>", "description": "Sell one eligible weapon or unused personal consumable for half its value."},
         {"syntax": "!raid inventory", "description": "View your weapons, equipped item, durability, and potion attacks."},
         {"syntax": "!raid equip <weapon>", "description": "Equip an owned weapon."},
         {"syntax": "!raid unequip", "description": "Remove your equipped weapon and return to base attack damage."},

@@ -8,13 +8,15 @@
     const values={'user.name':'Caller → name','user.mention':'Caller → @mention','user.channel':'Caller → Twitch channel URL','arg.name':'Argument → username','arg.mention':'Argument → @mention','arg.channel':'Argument → Twitch channel URL','channel.name':'This channel → name','channel.url':'This channel → URL',args:'All arguments',arg1:'First argument',user:'Caller name (legacy)',channel:'Channel name (legacy)'};
     let items=[],selected=null,draft=null,active=null,insertion=null,dirty=false,busy=false,loaded=false,loading=false,expanded=false,zoom=1;
     let testUser='TestViewer',testArgs='',testRole='everyone',testResult=null,testBusy=false, generation=0;
+    const counterDrafts = new Map();
     let knownCounters={}, countersLoading=false, counterFeedback='', counterSaving=false, counterOpen=false, counterOpener=null;
     let scroll={left:0,top:0}, clipboard=null, menu=null, menuOrigin=null;
     function el(tag,text,cls) {const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
     const run=fn=>Promise.resolve().then(fn).catch(e=>notify(e.message,true));
     function button(text,fn,cls='button secondary') {const b=el('button',text,cls);b.type='button';b.addEventListener('click',()=>run(fn));return b;}
     function notify(text,error=false) {for(const n of [status,...root.querySelectorAll('[data-command-feedback]')]){n.textContent=text;n.classList.toggle('cc-error',error);}}
-    function mark() {dirty=true;testResult=null;generation++;const n=root.querySelector('[data-command-dirty]');if(n)n.textContent='Unsaved changes';root.querySelector('[data-test-result]')?.replaceChildren();}
+    function invalidatePreview() {testResult=null;generation++;root.querySelector('[data-test-result]')?.replaceChildren();}
+    function mark() {dirty=true;invalidatePreview();const n=root.querySelector('[data-command-dirty]');if(n)n.textContent='Unsaved changes';}
     const leave=()=>!dirty||confirm('Discard your unsaved command changes?');
     async function request(data, url=endpoint) {
         const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),15000);
@@ -25,7 +27,7 @@
     function field(parent,label,value,update,options,changesDraft=true) {
         const wrap=el('label',label), input=el(options?'select':'input');
         if(options)for(const [key,text]of Object.entries(options)){const o=el('option',text);o.value=key;input.append(o);}
-        input.value=value;input.addEventListener(options?'change':'input',()=>{update(input.value);if(changesDraft)mark();});wrap.append(input);parent.append(wrap);return input;
+        input.value=value;input.addEventListener(options?'change':'input',()=>{update(input.value);if(changesDraft)mark();else invalidatePreview();});wrap.append(input);parent.append(wrap);return input;
     }
     function message(parent,value,update,label='Message') {
         const wrap=el('label',label), input=el('textarea');input.rows=4;input.maxLength=450;input.value=value;
@@ -46,8 +48,25 @@
     }
     function close(){if(busy||!leave())return;draft=null;selected=null;active=null;dirty=false;expanded=false;generation++;render();}
     function open(item){if(busy||!leave())return;selected=item;draft=structuredClone(item.command);M.arrange(draft.blocks);active=draft.blocks[0]||null;insertion=draft.blocks;testArgs='';testRole='everyone';testResult=null;generation++;dirty=false;expanded=false;zoom=1;scroll={left:0,top:0};notify('');render();}
+    function validNumbers(command) {
+        if(!Number.isInteger(command.cooldown) || command.cooldown<0 || command.cooldown>3600){
+            notify('Enter a whole number of seconds from 0 to 3600 for the cooldown.',true);
+            return false;
+        }
+        const blocks=M.flatten(command.blocks);
+        if(blocks.some(({block:b})=>b.type==='random_number' &&
+            ([b.min,b.max].some(v=>!Number.isInteger(v)||Math.abs(v)>1000000000)||b.min>b.max))){
+            notify('Enter whole numbers from -1 billion to 1 billion for both random bounds. Minimum cannot exceed maximum.',true);
+            return false;
+        }
+        const invalid = blocks.some(({block}) => block.type === 'counter' &&
+            (!Number.isInteger(block.value) || Math.abs(block.value) > 1000000000));
+        if(invalid) notify('Enter a whole number between -1 billion and 1 billion for each counter block.', true);
+        return !invalid;
+    }
     async function mutate(action,command,revision,originalName=command.name) {
-        if(busy)return;busy=true;render();
+        if(busy || (action !== 'delete' && !validNumbers(command)))return;
+        busy=true;render();
         try {const result=await request({action,definition:JSON.stringify(command),revision,original_name:originalName});
             const index=items.findIndex(x=>x.command.name===originalName);
             if(action==='delete'){if(index>=0)items.splice(index,1);}else{const item={command:structuredClone(command),revision:result.revision};if(index<0)items.push(item);else items[index]=item;}
@@ -62,14 +81,14 @@
         if(b.type==='reply')message(parent,b.message,v=>b.message=v);
         if(b.type==='random_number'){
             field(parent,'Result name',b.name,v=>{b.name=v;updateSummary();}).maxLength=32;
-            for(const [key,label]of [['min','Minimum'],['max','Maximum']]){const input=field(parent,label,b[key],v=>{b[key]=Number(v);updateSummary();});input.type='number';input.step=1;input.min=-1000000000;input.max=1000000000;}
+            for(const [key,label]of [['min','Minimum'],['max','Maximum']]){const input=field(parent,label,b[key],v=>{b[key]=v.trim()?Number(v):null;updateSummary();});input.type='number';input.step=1;input.min=-1000000000;input.max=1000000000;}
             parent.append(el('p','Both bounds are included. Use {random.name} in a later message. Each run generates a fresh result; reusing the same name replaces it.','cc-hint'));
         }
         if(b.type==='counter'){
             const name=field(parent,'Counter name',b.name,v=>{b.name=v;updateSummary();});name.maxLength=32;name.setAttribute('list','cc-counter-names');
             const choices=el('datalist');choices.id='cc-counter-names';for(const key of Object.keys(knownCounters)){const option=el('option');option.value=key;choices.append(option);}parent.append(choices);
             field(parent,'Operation',b.operation,v=>{b.operation=v;updateSummary();},{add:'Increase by',subtract:'Decrease by',set:'Set to'});
-            const amount=field(parent,'Value',b.value,v=>{b.value=Number(v);updateSummary();});amount.type='number';amount.step=1;amount.min=-1000000000;amount.max=1000000000;
+            const amount=field(parent,'Value',b.value,v=>{b.value=v.trim() ? Number(v) : null;updateSummary();});amount.type='number';amount.step=1;amount.min=-1000000000;amount.max=1000000000;
             parent.append(el('p','Channel counters start at 0, persist across streams, and are shared by your commands. Use {counter.name} in messages. Set to 0 to reset.','cc-hint'));
         }
 
@@ -159,13 +178,30 @@
         field(parent,'Test arguments',testArgs,v=>testArgs=v,null,false).maxLength=500;
         field(parent,'Test viewer role',testRole,v=>testRole=v,{everyone:'Everyone',moderator:'Moderator',broadcaster:'Broadcaster'},false);
         const result=el('div');result.dataset.testResult='';result.setAttribute('role','status');
-        if(testResult)result.append(el('pre',Object.entries(testResult.random||{}).map(([name,value])=>`${name}: ${value}`).join('\n'),'cc-result'),el('pre',Object.entries(testResult.counters||{}).map(([name,value])=>`${name}: ${value}`).join('\n'),'cc-result'),el('pre',testResult.trace.join('\n'),'cc-result'),el('pre',testResult.messages.join('\n')||'No messages.','cc-result'));
-        const test=button(testBusy?'Testing…':'Run test',async()=>{if(testBusy)return;testBusy=true;test.disabled=true;const stamp=generation;try{const response=await request({action:'test',definition:JSON.stringify(draft),args:testArgs,role:testRole,test_user:testUser});if(stamp===generation){testResult=response;}}finally{testBusy=false;if(draft)render();}});test.disabled=testBusy;parent.append(test,result);
+        if(testResult)result.append(el('pre',Object.entries(testResult.random||{}).map(([name,value])=>`${name}: ${value}`).join('\n'),'cc-result'),el('pre',Object.entries(testResult.counters||{}).map(([name,value])=>`${name}: ${value}`).join('\n'),'cc-result'),el('pre',testResult.trace.join('\n'),'cc-result'),el('pre',testResult.messages.map(text=>text.trim()?text:'Skipped an empty reply. Check the arguments and placeholders.').join('\n')||'No messages.','cc-result'));
+        const test=button(testBusy?'Testing…':'Run test',async()=>{if(testBusy || !validNumbers(draft))return;testBusy=true;test.disabled=true;const stamp=generation;try{const response=await request({action:'test',definition:JSON.stringify(draft),args:testArgs,role:testRole,test_user:testUser});if(stamp===generation){testResult=response;}}
+            catch(error){if(stamp===generation)throw error;}
+            finally{
+                testBusy=false;
+                if(draft && stamp===generation)render();
+                else {
+                    const current=root.querySelector('[data-run-test]');
+                    if(current){current.disabled=false;current.textContent='Run test';}
+                }
+            }
+        });test.dataset.runTest='';test.disabled=testBusy;parent.append(test,result);
     }
+    let counterVersion = 0;
     async function refreshCounters(){
-        if(countersLoading)return;countersLoading=true;counterFeedback='';renderCounters();
-        try{knownCounters=(await request(null,endpoint+'/counters')).counters||{};counterFeedback='Saved values refreshed.';}
-        catch(error){counterFeedback=error.message;}
+        if(countersLoading || counterSaving)return;
+        const version = counterVersion;
+        countersLoading=true;counterFeedback='';renderCounters();
+        try{
+            const response = await request(null,endpoint+'/counters');
+            if(version !== counterVersion)return;
+            knownCounters=response.counters||{};
+            counterFeedback='Saved values refreshed.';
+        }catch(error){if(version === counterVersion)counterFeedback=error.message;}
         finally{countersLoading=false;renderCounters();}
     }
     const counterOverlay=root.querySelector('[data-counter-overlay]');
@@ -195,10 +231,11 @@
     async function saveCounter(name,value){
         if(counterSaving)return;
         if(!Number.isSafeInteger(value)||Math.abs(value)>1000000000000){counterFeedback='Enter a whole number between -1 trillion and 1 trillion.';renderCounters();return;}
-        counterSaving=true;
+        counterSaving=true;renderCounters();
         try{
             const result=await request({name,value:String(value)},endpoint+'/counters');
-            knownCounters[name]=result.value;counterFeedback='Saved '+name+'.';
+            counterVersion++;
+            counterDrafts.delete(name);knownCounters[name]=result.value;counterFeedback='Saved '+name+'.';
         }catch(error){counterFeedback=error.message;}
         finally{counterSaving=false;renderCounters();}
     }
@@ -223,8 +260,9 @@
                 details.append(heading,el('p',usage.has(name)?'Used by '+usage.get(name).join(', '):'Not used by saved commands','cc-hint'));
                 card.append(details);
                 const actions=el('div',undefined,'cc-counter-actions'),input=el('input');
-                input.type='number';input.step='1';input.min='-1000000000000';input.max='1000000000000';input.value=String(current);input.setAttribute('aria-label','Value for '+name);
-                const save=button('Save',()=>saveCounter(name,Number(input.value)));
+                input.type='number';input.step='1';input.min='-1000000000000';input.max='1000000000000';input.value=counterDrafts.get(name) ?? String(current);input.setAttribute('aria-label','Value for '+name);
+                input.addEventListener('input',()=>counterDrafts.set(name,input.value));
+                const save=button('Save',()=>saveCounter(name,input.valueAsNumber));
                 const reset=button('Reset',()=>{if(confirm('Reset counter '+name+' to 0?'))return saveCounter(name,0);});
                 input.disabled=counterSaving;save.disabled=counterSaving;reset.disabled=counterSaving;
                 actions.append(input,save,reset);card.append(actions);grid.append(card);
@@ -243,7 +281,7 @@
             const editor=el('div',undefined,'cc-editor'+(expanded?' cc-expanded':'')),controls=el('fieldset');controls.disabled=busy;editor.append(controls);article.append(editor);
             const top=el('div',undefined,'cc-editor-header');top.append(el('strong',expanded?'Command sandbox':'Command editor'),button(expanded?'Exit full screen':'Full screen',()=>{expanded=!expanded;render();}));if(expanded){const stateToggle=button(draft.enabled?'Enabled':'Disabled',()=>{draft.enabled=!draft.enabled;mark();render();},`state-toggle cc-toggle ${draft.enabled?'live':'is-off'}`);stateToggle.setAttribute('role','switch');stateToggle.setAttribute('aria-label','Enable command');stateToggle.setAttribute('aria-checked',String(draft.enabled));top.insertBefore(stateToggle,top.lastChild);}controls.append(top);
             const feedback=el('p',status.textContent,status.classList.contains('cc-error')?'cc-error':'');feedback.dataset.commandFeedback='';feedback.setAttribute('role','status');controls.append(feedback);
-            const settings=el('div',undefined,'cc-settings');field(settings,'Command name (without !)',draft.name,v=>draft.name=v).maxLength=32;field(settings,'Who can use it?',draft.permission,v=>draft.permission=v,{everyone:'Everyone',moderator:'Moderators and broadcaster',broadcaster:'Broadcaster only'});const cd=field(settings,'Channel cooldown (seconds)',draft.cooldown,v=>draft.cooldown=Number(v));cd.type='number';cd.min=0;cd.max=3600;controls.append(settings);
+            const settings=el('div',undefined,'cc-settings');field(settings,'Command name (without !)',draft.name,v=>draft.name=v).maxLength=32;field(settings,'Who can use it?',draft.permission,v=>draft.permission=v,{everyone:'Everyone',moderator:'Moderators and broadcaster',broadcaster:'Broadcaster only'});const cd=field(settings,'Channel cooldown (seconds)',draft.cooldown,v=>draft.cooldown=v.trim()?Number(v):null);cd.type='number';cd.min=0;cd.max=3600;controls.append(settings);
             field(settings,'Run when',draft.trigger?.mode||'command',mode=>{
                 if(mode==='command')delete draft.trigger;
                 else draft.trigger={mode,phrase:draft.trigger?.phrase||''};

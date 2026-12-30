@@ -1,0 +1,125 @@
+.viewer-layout.account-layout {
+    display: block;
+    width: min(calc(100% - 32px), 1120px);
+    margin: auto;
+    padding: 18px 0 48px;
+}
+.viewer-layout > .chatter-profile-content { padding-top: 0; }
+.viewer-controls, .viewer-picker { display:flex; flex-wrap:wrap; align-items:center; gap:10px; position:relative; margin-bottom:16px; }
+.viewer-picker select, .viewer-controls .button {
+    display:flex; align-items:center; min-height:44px; padding:9px 14px; cursor:pointer;
+    background:#20242c; color:#f3f4f6; border:1px solid #414755; border-radius:11px;
+    font:600 14px/1.35 system-ui,sans-serif;
+}
+.viewer-controls form {margin:0}
+.chatter-profile-page .site-header, .chatter-profile-page .site-header-actions {flex-wrap:wrap}
+.site-header .viewer-controls {margin:0; min-width:0; flex-direction:column; align-items:flex-end; gap:8px}
+.viewer-nav, .viewer-auth {display:flex; align-items:center; gap:8px}
+.viewer-auth::before {content:""; height:24px; width:1px; background:#424c5e; margin:0 4px}
+.site-header .viewer-controls .button, .site-header .viewer-controls #rail-toggle {
+    box-sizing:border-box; height:44px; padding:0 14px; border-radius:10px; font:600 14px/1.3 system-ui,sans-serif;
+}
+.site-header .viewer-nav a[href="/patch-notes"] {background:transparent; border-color:transparent; color:#d4deed}
+.site-header .viewer-nav a[href="/patch-notes"]:hover {background:#252e3c}
+.viewer-auth form .button {background:#291d26; color:#ffadb5; border-color:#87434f}
+.viewer-auth form .button:is(:hover,:focus-visible) {background:#642938; border-color:#ff8999; color:#fff}
+.site-header .viewer-controls .chatter-search {display:flex; gap:0; width:100%; max-width:350px; flex:none}
+.site-header .viewer-controls .chatter-search input {
+    flex:1; width:0; min-width:0; height:44px; font-size:16px; border-radius:10px 0 0 10px; border-right:0;
+}
+.site-header .viewer-controls .chatter-search button {border-radius:0 10px 10px 0; color:#d6eaff; background:#243750; border-color:#415878}
+.site-header .viewer-controls .chatter-search button:hover {background:#314b70}
+.viewer-controls :focus-visible {outline:2px solid #94ceff; outline-offset:2px; z-index:1}
+/* Keep search anchored to the account column, outside the header border. */
+.site-header:has(.viewer-controls) {margin-bottom:60px}
+.site-header .viewer-controls .chatter-search {position:absolute; top:calc(100% + 32px); right:0}
+@media(min-width:591px) {
+    .site-header .viewer-controls {display:grid; grid-template-columns:max-content max-content}
+    .viewer-nav {display:contents}
+    .viewer-auth::before {margin-left:0}
+    .site-header .viewer-controls .chatter-search {grid-column:2 / 3; max-width:none}
+}
+@media(max-width:760px) {
+    .site-header .viewer-controls {margin-left:auto; order:4}
+    .site-header .viewer-controls .chatter-search {top:calc(100% + 28px)}
+    .site-header .viewer-controls .button, .site-header .viewer-controls #rail-toggle {font-size:13px; padding-inline:10px}
+}
+@media(max-width:590px) {
+    .site-header .viewer-controls {flex:1 0 100%; align-items:stretch}
+    .site-header .viewer-controls .chatter-search {max-width:none}
+    .viewer-nav {justify-content:flex-end; gap:2px}
+    .viewer-auth {gap:4px}
+    .viewer-auth::before {margin:0}
+    .site-header .viewer-nav .button, .site-header .viewer-nav #rail-toggle {font-size:12px; padding-inline:6px}
+}
+@media(max-width:390px) {
+    .site-header .viewer-nav .button, .site-header .viewer-nav #rail-toggle {padding-inline:3px}
+    .viewer-auth {gap:2px}
+    .viewer-nav {flex-wrap:wrap}
+    .viewer-auth {flex-wrap:wrap; justify-content:flex-end}
+    .viewer-auth::before {margin-inline:2px}
+    .site-header .viewer-auth a[href^="/me/connect"] {max-width:98px; white-space:normal; text-align:center}
+}
+.viewer-help {line-height:1.5;margin:0 0 16px;color:#ced4df;font-size:14px}
+.viewer-layout :focus-visible {outline:3px solid #94ceff;outline-offset:3px}
+.viewer-layout .chatter-profile-hero {
+    margin:0; background:linear-gradient(115deg,#282339,#211e2d 50%,#1c1e26);
+    border-color:#4a405f; border-radius:20px 20px 0 0; box-shadow:0 16px 34px #05081042;
+}
+.viewer-totals {background:#211e2d;border:1px solid #4a405f;border-top:0;border-radius:0 0 20px 20px;padding:0 22px 18px;margin-bottom:22px}
+.viewer-totals .account-stat-grid {grid-template-columns:repeat(5,minmax(0,1fr));margin:0;border-top:1px solid #494354;padding-top:16px}
+.viewer-totals .account-stat-grid article {background:none;border:0;min-height:0;padding:0;box-shadow:none}
+.viewer-totals .account-stat-grid span {margin-bottom:5px;color:#c2c8d7}
+.viewer-totals .account-stat-grid strong {font-size:clamp(18px,2vw,25px);color:#faf9ff}
+.viewer-picker[hidden], .viewer-layout [hidden] {display:none}
+.viewer-picker label {font-weight:700}
+.viewer-picker select {background:#29213e;border-color:#8b5cf6;max-width:100%;min-width:175px;font-size:16px}
+.viewer-picker {scroll-margin-top:20px}
+#viewer-status {font-size:14px;color:#c5cbd9}
+.viewer-layout .chatter-tabs {width:100%;flex-wrap:wrap;overflow:visible;gap:6px}
+.viewer-layout .chatter-tabs button {flex:1;min-height:44px;padding:8px}
+.viewer-layout .chatter-tabs button.active {background:#7140d5}
+.viewer-layout .viewer-breakdown, .viewer-record {
+    border-radius:18px; padding:20px; background:linear-gradient(145deg,#20242c,#181b21);
+    border:1px solid #383e49;box-shadow:0 12px 25px #0003;
+}
+.viewer-layout .viewer-breakdown a {display:grid; grid-template-columns:1fr auto;gap:7px; padding:14px 10px; color:#f3f4f6;text-decoration:none;border-radius:10px}
+.viewer-breakdown a:hover {background:#302b41}
+.viewer-breakdown meter {grid-column:1/-1;width:100%;height:12px}
+.viewer-breakdown meter::-webkit-meter-bar {background:#363746;border:none}
+.viewer-breakdown meter::-webkit-meter-optimum-value {background:#ad92ff;border-radius:8px}
+.viewer-layout .viewer-channel .channel-profile-hero {border-radius:16px;padding:14px 18px;grid-template-columns:auto minmax(0,1fr) auto}
+.viewer-channel .channel-profile-hero > img {width:52px;height:52px;border-radius:50%}
+.viewer-channel .community-header-links {margin:0 0 10px;justify-content:flex-start}
+.viewer-channel .chatter-tabs {margin-top:12px}
+.viewer-layout .viewer-overview {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px;align-items:start}
+.viewer-overview h2 {font-size:18px;margin:0 0 12px}
+.viewer-record strong {display:block;font-size:30px;color:#cfbaff;margin:18px 0 4px}
+.viewer-record small {color:#c2c8d7}
+@media(min-width:901px) and (hover:hover) and (pointer:fine){
+    .viewer-layout.account-layout {width:min(calc(100% - 100px),1120px)}
+    .chatter-profile-page .site-header {padding-right:52px}
+}
+@media(max-width:760px){
+    .viewer-layout .viewer-overview {grid-template-columns:minmax(0,1fr)}
+    .viewer-totals .account-stat-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+    .viewer-totals .account-stat-grid article:first-child {grid-column:1/-1}
+    .viewer-totals {padding:0 14px 14px}
+    .viewer-layout .chatter-profile-hero {padding:14px; gap:12px}
+    .viewer-layout .chatter-profile-hero > * {min-width:0}
+    .viewer-layout .chatter-pet,.viewer-channel .channel-profile-hero .button {grid-column:1/-1}
+    .viewer-layout .viewer-channel .channel-profile-hero {grid-template-columns:auto minmax(0,1fr)}
+    .viewer-controls {gap:6px}
+    .viewer-controls .button,.viewer-controls #rail-toggle {padding:9px 10px;font-size:13px}
+    .viewer-picker select {flex:1;min-width:130px}
+    .viewer-layout .chatter-tabs button {font-size:13px}
+}
+@media(max-width:480px){
+    .viewer-controls {gap:5px}
+    .viewer-controls .button, .viewer-controls #rail-toggle {padding:8px;font-size:13px}
+    .viewer-layout .chatter-profile-hero {padding:12px;gap:10px}
+    .viewer-layout .chatter-profile-avatar {width:52px;height:52px;font-size:25px}
+    .viewer-layout .chatter-profile-hero .chatter-pet {display:grid;grid-template-columns:auto 1fr;column-gap:10px;text-align:left;justify-items:start}
+    .viewer-layout .chatter-pet-sprite {grid-row:1/5}
+    .viewer-layout .chatter-pet > :not(.chatter-pet-sprite) {grid-column:2}
+}

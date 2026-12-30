@@ -5,6 +5,7 @@ import math
 import random
 import re
 import unicodedata
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -150,6 +151,22 @@ class RaidAttackResult:
 
 
 class RaidBossService(LiveMimic):
+    # A name change must not split rewards or reorder tied damage.
+    _CONTRIBUTORS = """
+        SELECT user_id, MAX(username) AS username, SUM(damage) AS total_damage
+        FROM raid_boss_contributions
+        WHERE event_id = ?
+        GROUP BY user_id
+        ORDER BY total_damage DESC, user_id
+    """
+
+    @staticmethod
+    def damage_range(config: RaidBossConfig, ancient_pact_active: bool, lucky_dice_uses: int) -> tuple[int, int]:
+        standard_base_damage_max = config.base_damage_max + (config.ancient_pact_ceiling_bonus if ancient_pact_active else 0)
+        base_damage_min = round(config.base_damage_min * config.lucky_dice_floor_multiplier ** lucky_dice_uses)
+        base_damage_max = round(standard_base_damage_max * config.lucky_dice_ceiling_multiplier ** lucky_dice_uses)
+        return base_damage_min, base_damage_max
+
 
     PRE_SPAWN_SECONDS = 10 * 60
     AUTOMATIC_WARNING_SECONDS = 20 * 60
@@ -725,7 +742,7 @@ class RaidBossService(LiveMimic):
 
         async with self.db.acquire() as connection:
             prior = await connection.fetchone(
-                "SELECT COUNT(*) AS attacks, COALESCE(SUM(CASE WHEN buff_used = 'berserk' THEN 1 ELSE 0 END), 0) AS berserks, COALESCE(SUM(overdrive_attempted), 0) AS overdrive_attempts, COALESCE(SUM(CASE WHEN overdrive_consumable = 'second_wind' THEN 1 ELSE 0 END), 0) AS overdrive_second_winds FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?",
+                "SELECT COUNT(*) AS attacks, COALESCE(SUM(CASE WHEN buff_used = 'berserk' THEN 1 ELSE 0 END), 0) AS berserks, COALESCE(SUM(CASE WHEN buff_used = 'flag_bearer' THEN 1 ELSE 0 END), 0) AS flag_sacrifices, COALESCE(SUM(overdrive_attempted), 0) AS overdrive_attempts, COALESCE(SUM(CASE WHEN overdrive_consumable = 'second_wind' THEN 1 ELSE 0 END), 0) AS overdrive_second_winds FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?",
                 (event.id, stream_id, user_id)
             )
             brutalizer = await connection.fetchone("SELECT COUNT(*) AS attacks FROM raid_boss_attacks WHERE event_id = ? AND user_id = ? AND weapon = 'obsidian_brutalizer'", (event.id, user_id))
@@ -743,6 +760,11 @@ class RaidBossService(LiveMimic):
                 flag_weapons = await connection.fetchall("SELECT item_id FROM raid_boss_inventory WHERE broadcaster_id IN (?, '') AND user_id = ? AND quantity > 0 AND durability > 0", (broadcaster_id, str(flag_bearer["user_id"])))
 
         attack_number = int(prior["attacks"]) + 1
+
+        # Raising the flag forfeits the attack allowance for this encounter and
+        # stream, even when an unused Second Wind or Overdrive charge remains.
+        if int(prior["flag_sacrifices"]) > 0:
+            return RaidAttackResult(0, event.current_hp, event.boss_name, weapon, False, False, error=f"You sacrificed your attack with {config.item_names.flag_bearer}. {config.item_names.second_wind} cannot grant another attack against this boss this stream.")
 
         if attack_number > 2 or (attack_number == 2 and second_wind_charges <= 0 and int(prior["overdrive_second_winds"]) <= 0):
             return RaidAttackResult(0, event.current_hp, event.boss_name, weapon, False, False, error="You already attacked during this stream.")
@@ -804,9 +826,7 @@ class RaidBossService(LiveMimic):
         fools_card_uses += int(overdrive_consumable == "fools_card")
         lucky_dice_used = lucky_dice_uses > 0
         ancient_pact_active = effects is not None and effects["ancient_pact_username"] is not None
-        standard_base_damage_max = config.base_damage_max + (config.ancient_pact_ceiling_bonus if ancient_pact_active else 0)
-        base_damage_min = round(config.base_damage_min * config.lucky_dice_floor_multiplier ** lucky_dice_uses)
-        base_damage_max = round(standard_base_damage_max * config.lucky_dice_ceiling_multiplier ** lucky_dice_uses)
+        base_damage_min, base_damage_max = self.damage_range(config, ancient_pact_active, lucky_dice_uses)
         damage = random.randint(base_damage_min, base_damage_max)
         weapon_passive = None
         weapon_passive_damage = 0
@@ -894,6 +914,12 @@ class RaidBossService(LiveMimic):
             before = await connection.fetchone("SELECT current_hp FROM raid_boss_events WHERE id=? AND status='active'", (event.id,))
             if before is None:
                 return RaidAttackResult(0, 0, event.boss_name, weapon, potion_used, False, error="The encounter ended before your attack landed.")
+            # Damage, passive rewards and flag bonuses were capped against the snapshot.
+            if before["current_hp"] != event.current_hp:
+                return RaidAttackResult(
+                    0, int(before["current_hp"]), event.boss_name, weapon, False, False,
+                    error="Another attack landed first. Please try !raid attack again.",
+                )
             attack_row = await connection.fetchone(
                 """
                 INSERT INTO raid_boss_attacks (
@@ -986,12 +1012,24 @@ class RaidBossService(LiveMimic):
                     (durability_cost, self.inventory_scope(broadcaster_id, weapon_used), user_id, weapon_used)
                 )
 
-        if row is None:
-            return RaidAttackResult(0, 0, event.boss_name, weapon, potion_used, False, error="The encounter ended before your attack landed.")
+            if row is None:
+                raise RuntimeError("The attack could not update its active encounter.")
+            reward = 0
+            drops: tuple[tuple[str, str], ...] = ()
+            current_hp = int(row["current_hp"])
+            if current_hp == 0 and event.boss_tier != "mimic":
+                # A failed drop must also roll back the final hit and all payouts.
+                resolved = await self._resolve_event(
+                    connection, broadcaster_id, event, True, user_id, username,
+                    drop_config=config,
+                )
+                if resolved is None:
+                    raise RuntimeError("The winning attack could not claim its encounter.")
+                reward, drops = resolved
 
-        current_hp = int(row["current_hp"])
-        reward = 0
-        drops: tuple[tuple[str, str], ...] = ()
+        if current_hp == 0 and event.boss_tier != "mimic":
+            self._finish_resolution(broadcaster_id, event, "defeated", reward)
+            self._log_drops(event, drops)
 
         if checkpoint is not None and current_hp > 0:
             await self.send_announcement(broadcaster_id, HEALTH_CHECKPOINT_MESSAGES[checkpoint].format(boss_name=event.boss_name), "purple")
@@ -1001,12 +1039,6 @@ class RaidBossService(LiveMimic):
             if current_hp == 0:
                 message += " The Mimic is defeated! Finale points, global weapons and tickets have been delivered."
             await self.announce_mimic(message)
-
-        if current_hp == 0 and event.boss_tier != "mimic":
-            reward = await self.resolve(broadcaster_id, defeated=True, final_hitter_id=user_id, final_hitter_name=username)
-
-            if reward > 0:
-                drops = await self._award_victory_drops(broadcaster_id, event, config)
 
         LOGGER.info("[Raid Bosses] %s dealt %d damage to %s in broadcaster %s.", username, damage, event.boss_name, broadcaster_id)
         broken_weapon = weapon if weapon and not weapon_used else None
@@ -1128,7 +1160,17 @@ class RaidBossService(LiveMimic):
         if item_id == "flag_bearer" and event is None:
             return "active_raid_required"
 
-        async with self.db.acquire() as connection, immediate_transaction(connection):
+        # Attacks read flag state before writing the attack. Hold the same
+        # lock so a final attack cannot slip between a purchase and activation.
+        guard = self._shared_inventory_lock if item_id == "flag_bearer" else nullcontext()
+        async with guard, self.db.acquire() as connection, immediate_transaction(connection):
+            if item_id == "flag_bearer":
+                active = await connection.fetchone(
+                    "SELECT 1 FROM raid_boss_events WHERE id = ? AND status = 'active' AND current_hp > 0",
+                    (event.id,),
+                )
+                if not active:
+                    return "active_raid_required"
             if stream_id is not None and not cart:
                 await connection.execute("DELETE FROM raid_boss_flag_bearers WHERE broadcaster_id = ? AND stream_id != ?", (str(broadcaster_id), str(stream_id)))
             if item_id in {"blessing", "ancient_pact"}:
@@ -1157,6 +1199,16 @@ class RaidBossService(LiveMimic):
 
                 if existing_flag is not None:
                     return f"flag_out_of_stock:{existing_flag['username']}"
+
+                usage = await connection.fetchone(
+                    """
+                    SELECT COUNT(*) AS attacks, MAX(buff_used = 'flag_bearer') AS sacrificed
+                    FROM raid_boss_attacks WHERE event_id = ? AND stream_id = ? AND user_id = ?
+                    """,
+                    (event.id, str(stream_id), str(user_id)),
+                )
+                if usage["attacks"] >= 2 or usage["sacrificed"]:
+                    return "flag_attacks_exhausted"
 
                 effects = await connection.fetchone("SELECT blessing_user_id, ancient_pact_user_id FROM raid_boss_stream_effects WHERE broadcaster_id = ? AND stream_id = ?", (str(broadcaster_id), str(stream_id)))
 
@@ -1322,7 +1374,7 @@ class RaidBossService(LiveMimic):
         if weapon not in WEAPON_TYPES:
             return False
 
-        async with self.db.acquire() as connection:
+        async with self.db.acquire() as connection, immediate_transaction(connection):
             owned = await connection.fetchone(
                 "SELECT quantity FROM raid_boss_inventory WHERE broadcaster_id = ? AND user_id = ? AND item_id = ? AND quantity > 0",
                 (self.inventory_scope(broadcaster_id, weapon), str(user_id), weapon)
@@ -1350,6 +1402,32 @@ class RaidBossService(LiveMimic):
 
     async def sell(self, broadcaster_id: str, user_id: str, username: str, weapon: str, config: RaidBossConfig) -> str:
         weapon = self.normalize_item(weapon, config)
+
+        if weapon in CONSUMABLE_COLUMNS:
+            # One sale returns half of one current shop purchase. A potion
+            # purchase grants multiple attack charges, so require the full bundle.
+            column = CONSUMABLE_COLUMNS[weapon]
+            charges = config.potion_attacks if weapon == "potion" else 1
+            sale_value = getattr(config, f"{weapon}_cost") // 2
+            if charges <= 0:
+                return "invalid"
+            # Serialize with attacks, which read charges before applying effects.
+            async with self._shared_inventory_lock, self.db.acquire() as connection, immediate_transaction(connection):
+                owned = await connection.fetchone(
+                    f"UPDATE raid_boss_players SET {column} = {column} - ? WHERE broadcaster_id = ? AND user_id = ? AND {column} >= ? RETURNING {column}",
+                    (charges, str(broadcaster_id), str(user_id), charges)
+                )
+                if owned is None:
+                    return "not_owned"
+                await self._add_points(connection, broadcaster_id, user_id, username, sale_value)
+                balance = await connection.fetchone(
+                    "SELECT points FROM viewers WHERE broadcaster_id = ? AND user_id = ?",
+                    (str(broadcaster_id), str(user_id))
+                )
+            return f"sold:{weapon}:{sale_value}:{int(balance['points']) if balance else 0}"
+
+        if weapon in BUFF_ITEMS:
+            return "unsellable"
 
         if weapon not in WEAPON_TYPES:
             return "invalid"
@@ -1404,6 +1482,8 @@ class RaidBossService(LiveMimic):
 
         weapons = [(str(row["item_id"]), int(row["quantity"])) for row in rows]
         equipped = str(player["equipped_weapon"]) if player and player["equipped_weapon"] else None
+        if equipped and not any(item == equipped for item, _ in weapons):
+            equipped = None
         equipped_durability = next((int(row["durability"]) for row in rows if str(row["item_id"]) == equipped), 0)
         potions = {
             "power": int(player["potion_attacks_remaining"]) if player else 0,
@@ -1531,14 +1611,7 @@ class RaidBossService(LiveMimic):
         ORDER BY events.id DESC
         LIMIT ?
         """
-        contributor_query = """
-        SELECT MAX(username) AS username, SUM(damage) AS total_damage
-        FROM raid_boss_contributions
-        WHERE event_id = ?
-        GROUP BY user_id
-        ORDER BY total_damage DESC, username COLLATE NOCASE
-        LIMIT 10
-        """
+        contributor_query = self._CONTRIBUTORS + " LIMIT 10"
 
         async with self.db.acquire() as connection:
             rows = await connection.fetchall(query, (str(broadcaster_id), max(1, limit)))
@@ -1568,13 +1641,7 @@ class RaidBossService(LiveMimic):
         if event is None:
             return []
 
-        query = """
-        SELECT MAX(username) AS username, SUM(damage) AS total_damage
-        FROM raid_boss_contributions
-        WHERE event_id = ?
-        GROUP BY user_id
-        ORDER BY total_damage DESC, username COLLATE NOCASE, user_id
-        """
+        query = self._CONTRIBUTORS
 
         async with self.db.acquire() as connection:
             rows = await connection.fetchall(query, (event.id,))
@@ -1587,14 +1654,7 @@ class RaidBossService(LiveMimic):
         if event is None:
             return []
 
-        query = """
-        SELECT MAX(username) AS username, SUM(damage) AS total_damage
-        FROM raid_boss_contributions
-        WHERE event_id = ?
-        GROUP BY user_id
-        ORDER BY total_damage DESC, username COLLATE NOCASE, user_id
-        LIMIT ?
-        """
+        query = self._CONTRIBUTORS + " LIMIT ?"
 
         async with self.db.acquire() as connection:
             rows = await connection.fetchall(query, (event.id, max(1, limit)))
@@ -1661,6 +1721,26 @@ class RaidBossService(LiveMimic):
             "items": tuple(str(item["item_id"]) for item in items)
         }
 
+    async def end_encounter(self, broadcaster_id: str, event_id: int) -> str | None:
+        """Conclude only the observed hunt and announce its committed damage."""
+        async with self.db.acquire() as connection, immediate_transaction(connection):
+            row = await connection.fetchone("""
+                SELECT id, boss_name, boss_type, boss_tier, max_hp, current_hp, reward_pool,
+                       status, stream_limit,
+                       (SELECT COUNT(*) FROM raid_boss_streams WHERE event_id = raid_boss_events.id) AS streams_used
+                FROM raid_boss_events
+                WHERE id = ? AND broadcaster_id = ? AND status = 'active' AND boss_tier != 'mimic'
+            """, (event_id, str(broadcaster_id)))
+            if row is None:
+                return None
+            event = self._event_from_row(row)
+            resolved = await self._resolve_event(connection, broadcaster_id, event, False, None, None)
+            if resolved is None:
+                return None
+        reward, _ = resolved
+        self._finish_resolution(broadcaster_id, event, "failed", reward)
+        return raid_conclusion_message(event, event.max_hp - event.current_hp, reward)
+
     async def resolve(self, broadcaster_id: str, defeated: bool, final_hitter_id: str | None = None, final_hitter_name: str | None = None, *, takeover: bool = False) -> int:
         event = await self.get_active_event(broadcaster_id)
 
@@ -1669,81 +1749,101 @@ class RaidBossService(LiveMimic):
 
         if event.boss_tier == "mimic":
             return 0
-        damage_dealt = event.max_hp if takeover else event.max_hp - event.current_hp
-        payout_pool = round(event.reward_pool * damage_dealt / event.max_hp)
-        payout_pool = minimum_main_boss_pool(event.boss_tier, defeated, damage_dealt, event.max_hp, payout_pool)
+        async with self.db.acquire() as connection, immediate_transaction(connection):
+            resolved = await self._resolve_event(
+                connection, broadcaster_id, event, defeated, final_hitter_id, final_hitter_name, takeover=takeover,
+            )
+        if resolved is None:
+            return 0
+        awarded_points, _ = resolved
+        self._finish_resolution(broadcaster_id, event, "defeated" if defeated else "failed", awarded_points)
+        return awarded_points
+
+    async def _resolve_event(
+        self, connection, broadcaster_id: str, event: RaidBossEvent, defeated: bool,
+        final_hitter_id: str | None, final_hitter_name: str | None, *,
+        takeover: bool = False, drop_config: RaidBossConfig | None = None,
+    ) -> tuple[int, tuple[tuple[str, str], ...]] | None:
         status = "defeated" if defeated else "failed"
 
-        async with self.db.acquire() as connection:
-            async with immediate_transaction(connection):
-                difficulty = await load_difficulty(connection, broadcaster_id) if event.boss_tier == "mini" and not takeover else None
-                resolution = await connection.fetchone(
+        difficulty = await load_difficulty(connection, broadcaster_id) if event.boss_tier == "mini" and not takeover else None
+        resolution = await connection.fetchone(
+            """
+            UPDATE raid_boss_events
+            SET status = ?, final_hitter_id = ?, final_hitter_name = ?, rewards_paid = 1
+            WHERE id = ? AND status = 'active' AND rewards_paid = 0
+            RETURNING final_hit_reward, current_hp
+            """,
+            (status, final_hitter_id, final_hitter_name, event.id)
+        )
+
+        if resolution is None:
+            return None
+
+        damage_dealt = event.max_hp if takeover else event.max_hp - int(resolution["current_hp"])
+        payout_pool = round(event.reward_pool * damage_dealt / event.max_hp)
+        payout_pool = minimum_main_boss_pool(event.boss_tier, defeated, damage_dealt, event.max_hp, payout_pool)
+
+        if difficulty is not None:
+            streams = await connection.fetchone("SELECT COUNT(*) AS count FROM raid_boss_streams WHERE event_id = ?", (event.id,))
+            await save_difficulty(connection, broadcaster_id, difficulty.after_result(event.max_hp, defeated, int(streams["count"])))
+
+        contributions = await connection.fetchall(
+            self._CONTRIBUTORS,
+            (event.id,)
+        )
+
+        total_contribution_rewards = 0
+
+        if damage_dealt > 0:
+            base_reward = payout_pool // len(contributions) if contributions else 0
+
+            for rank, contribution in enumerate(contributions, start=1):
+                reward = int(base_reward * self.contribution_reward_multiplier(rank, len(contributions)))
+                if self.pets is not None:
+                    reward += (reward * await self.pets.bonus_bps(contribution["user_id"], RAID_PROFIT, connection)) // 10_000
+                total_contribution_rewards += reward
+                await self._add_points(connection, broadcaster_id, contribution["user_id"], contribution["username"], reward)
+                await connection.execute(
                     """
-                    UPDATE raid_boss_events
-                    SET status = ?, final_hitter_id = ?, final_hitter_name = ?, rewards_paid = 1
-                    WHERE id = ? AND status = 'active' AND rewards_paid = 0
-                    RETURNING final_hit_reward
+                    INSERT INTO raid_boss_reward_summaries (event_id, broadcaster_id, user_id, username, contribution_points)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(event_id, user_id) DO UPDATE SET contribution_points = excluded.contribution_points, username = excluded.username
                     """,
-                    (status, final_hitter_id, final_hitter_name, event.id)
+                    (event.id, str(broadcaster_id), str(contribution["user_id"]), str(contribution["username"]), reward)
                 )
 
-                if resolution is None:
-                    return 0
+        if defeated and final_hitter_id and final_hitter_name:
+            final_hit_reward = int(resolution["final_hit_reward"])
+            if self.pets is not None:
+                final_hit_reward += (final_hit_reward * await self.pets.bonus_bps(final_hitter_id, RAID_PROFIT, connection)) // 10_000
+            await self._add_points(connection, broadcaster_id, final_hitter_id, final_hitter_name, final_hit_reward)
+            await connection.execute(
+                """
+                INSERT INTO raid_boss_reward_summaries (event_id, broadcaster_id, user_id, username, final_hit_points)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(event_id, user_id) DO UPDATE SET final_hit_points = excluded.final_hit_points, username = excluded.username
+                """,
+                (event.id, str(broadcaster_id), str(final_hitter_id), str(final_hitter_name), final_hit_reward)
+            )
 
-                if difficulty is not None:
-                    streams = await connection.fetchone("SELECT COUNT(*) AS count FROM raid_boss_streams WHERE event_id = ?", (event.id,))
-                    await save_difficulty(connection, broadcaster_id, difficulty.after_result(event.max_hp, defeated, int(streams["count"])))
+        if defeated and event.boss_tier == "tutorial":
+            await connection.execute(
+                """
+                INSERT INTO raid_boss_channel_state (broadcaster_id, tutorial_completed)
+                VALUES (?, 1)
+                ON CONFLICT(broadcaster_id) DO UPDATE SET tutorial_completed = 1
+                """,
+                (str(broadcaster_id),)
+            )
 
-                contributions = await connection.fetchall(
-                    "SELECT user_id, username, SUM(damage) AS damage FROM raid_boss_contributions WHERE event_id = ? GROUP BY user_id, username ORDER BY damage DESC, username COLLATE NOCASE",
-                    (event.id,)
-                )
+        drops = ()
+        if drop_config is not None and total_contribution_rewards > 0:
+            drops = await self._grant_drops(connection, broadcaster_id, event, drop_config, contributions)
+        await connection.execute("DELETE FROM raid_boss_schedules WHERE broadcaster_id = ?", (str(broadcaster_id),))
+        return total_contribution_rewards, drops
 
-                total_contribution_rewards = 0
-
-                if damage_dealt > 0:
-                    base_reward = payout_pool // len(contributions) if contributions else 0
-
-                    for rank, contribution in enumerate(contributions, start=1):
-                        reward = int(base_reward * self.contribution_reward_multiplier(rank, len(contributions)))
-                        if self.pets is not None:
-                            reward += (reward * await self.pets.bonus_bps(contribution["user_id"], RAID_PROFIT, connection)) // 10_000
-                        total_contribution_rewards += reward
-                        await self._add_points(connection, broadcaster_id, contribution["user_id"], contribution["username"], reward)
-                        await connection.execute(
-                            """
-                            INSERT INTO raid_boss_reward_summaries (event_id, broadcaster_id, user_id, username, contribution_points)
-                            VALUES (?, ?, ?, ?, ?)
-                            ON CONFLICT(event_id, user_id) DO UPDATE SET contribution_points = excluded.contribution_points, username = excluded.username
-                            """,
-                            (event.id, str(broadcaster_id), str(contribution["user_id"]), str(contribution["username"]), reward)
-                        )
-
-                if defeated and final_hitter_id and final_hitter_name:
-                    final_hit_reward = int(resolution["final_hit_reward"])
-                    if self.pets is not None:
-                        final_hit_reward += (final_hit_reward * await self.pets.bonus_bps(final_hitter_id, RAID_PROFIT, connection)) // 10_000
-                    await self._add_points(connection, broadcaster_id, final_hitter_id, final_hitter_name, final_hit_reward)
-                    await connection.execute(
-                        """
-                        INSERT INTO raid_boss_reward_summaries (event_id, broadcaster_id, user_id, username, final_hit_points)
-                        VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT(event_id, user_id) DO UPDATE SET final_hit_points = excluded.final_hit_points, username = excluded.username
-                        """,
-                        (event.id, str(broadcaster_id), str(final_hitter_id), str(final_hitter_name), final_hit_reward)
-                    )
-
-                if defeated and event.boss_tier == "tutorial":
-                    await connection.execute(
-                        """
-                        INSERT INTO raid_boss_channel_state (broadcaster_id, tutorial_completed)
-                        VALUES (?, 1)
-                        ON CONFLICT(broadcaster_id) DO UPDATE SET tutorial_completed = 1
-                        """,
-                        (str(broadcaster_id),)
-                    )
-
-        awarded_points = total_contribution_rewards
+    def _finish_resolution(self, broadcaster_id: str, event: RaidBossEvent, status: str, awarded_points: int) -> None:
         LOGGER.info("[Raid Bosses] Resolved %s as %s with %d contribution points awarded.", event.boss_name, status, awarded_points)
         reminder_task = self.reminder_tasks.pop(str(broadcaster_id), None)
 
@@ -1753,104 +1853,101 @@ class RaidBossService(LiveMimic):
         self.reminder_message_counts.pop(str(broadcaster_id), None)
         self.reminder_activity_events.pop(str(broadcaster_id), None)
 
-        async with self.db.acquire() as connection:
-            await connection.execute("DELETE FROM raid_boss_schedules WHERE broadcaster_id = ?", (str(broadcaster_id),))
-
-        return awarded_points
-
     async def _award_victory_drops(self, broadcaster_id: str, event: RaidBossEvent, config: RaidBossConfig) -> tuple[tuple[str, str], ...]:
-        async with self.db.acquire() as connection:
+        async with self.db.acquire() as connection, immediate_transaction(connection):
             contributors = await connection.fetchall(
-                """
-                SELECT user_id, username, SUM(damage) AS total_damage
-                FROM raid_boss_contributions
-                WHERE event_id = ?
-                GROUP BY user_id, username
-                ORDER BY total_damage DESC, username COLLATE NOCASE
-                """,
+                self._CONTRIBUTORS,
                 (event.id,)
             )
 
-            awards: list[tuple[str, str, str]] = []
+            drops = await self._grant_drops(connection, broadcaster_id, event, config, contributors)
+        self._log_drops(event, drops)
+        return drops
 
-            if event.boss_tier == "tutorial":
-                starter_weapons = tuple(BASIC_WEAPON_TYPES)
+    @staticmethod
+    def _log_drops(event, drops):
+        for recipient_name, item_id in drops:
+            LOGGER.info("[Raid Bosses] Awarded %s to %s for defeating %s.", item_id, recipient_name, event.boss_name)
 
-                for contributor in contributors:
-                    recipient_id = str(contributor["user_id"])
-                    recipient_name = str(contributor["username"])
-                    owned_rows = await connection.fetchall(
-                        "SELECT item_id FROM raid_boss_inventory WHERE broadcaster_id = ? AND user_id = ? AND quantity > 0",
-                        (str(broadcaster_id), recipient_id)
-                    )
-                    owned_weapons = {str(row["item_id"]) for row in owned_rows}
-                    available_weapons = tuple(weapon for weapon in starter_weapons if weapon not in owned_weapons)
+    async def _grant_drops(self, connection, broadcaster_id, event, config, contributors):
+        awards: list[tuple[str, str, str]] = []
 
-                    if available_weapons:
-                        awards.append((recipient_id, recipient_name, random.choice(available_weapons)))
-                    else:
-                        await self._ensure_player(connection, broadcaster_id, recipient_id, recipient_name)
-                        await self._add_points(connection, broadcaster_id, recipient_id, recipient_name, config.tutorial_complete_collection_points)
-                        awards.append((recipient_id, recipient_name, f"{config.tutorial_complete_collection_points}_points"))
-            else:
-                mythical_weapon = next(item_id for item_id, weapon_type in UNIQUE_WEAPON_TYPES.items() if weapon_type == event.boss_type)
+        if event.boss_tier == "tutorial":
+            starter_weapons = tuple(BASIC_WEAPON_TYPES)
 
-                contributor_count = len(contributors)
-                top_count = max(1, math.ceil(contributor_count * config.top_contributor_percent)) if contributor_count else 0
-
-                for contributor in contributors[:top_count]:
-                    recipient = (str(contributor["user_id"]), str(contributor["username"]))
-
-                    rare_bonus = await self.pets.bonus_bps(recipient[0], RARE_DROP_CHANCE, connection) / 10_000 if self.pets is not None else 0
-                    if random.random() < config.top_contributor_unique_drop_chance + rare_bonus:
-                        awards.append((*recipient, mythical_weapon))
-
-                    if event.boss_tier == "main" and random.random() < config.blessed_unique_drop_chance:
-                        awards.append((*recipient, random.choice(tuple(BLESSED_UNIQUE_WEAPON_TYPES))))
-
-                for contributor in contributors:
-                    if random.random() < config.basic_weapon_drop_chance:
-                        awards.append((
-                            str(contributor["user_id"]),
-                            str(contributor["username"]),
-                            random.choice(tuple(BASIC_WEAPON_TYPES))
-                        ))
-
-            for recipient_id, recipient_name, item_id in awards:
-                if item_id.endswith("_points"):
-                    bonus_points = int(item_id.removesuffix("_points"))
-                    await connection.execute(
-                        """
-                        INSERT INTO raid_boss_reward_summaries (event_id, broadcaster_id, user_id, username, bonus_points)
-                        VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT(event_id, user_id) DO UPDATE SET bonus_points = bonus_points + excluded.bonus_points, username = excluded.username
-                        """,
-                        (event.id, str(broadcaster_id), recipient_id, recipient_name, bonus_points)
-                    )
-                    LOGGER.info("[Raid Bosses] Awarded %s to %s for already owning every starter weapon.", item_id, recipient_name)
-                    continue
-
-                await self._ensure_player(connection, broadcaster_id, recipient_id, recipient_name)
-
-                if item_id in BASIC_WEAPON_TYPES:
-                    await self._add_weapon_copy(connection, self.inventory_scope(broadcaster_id, item_id),
-                                                recipient_id, item_id, self.weapon_max_durability(item_id, config))
-                else:
-                    await connection.execute(
-                        """
-                        INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability)
-                        VALUES (?, ?, ?, 1, ?)
-                        ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET
-                            quantity = 1,
-                            durability = MAX(durability, excluded.durability)
-                        """,
-                        (self.inventory_scope(broadcaster_id, item_id), recipient_id, item_id, self.weapon_max_durability(item_id, config))
-                    )
-                await connection.execute(
-                    "INSERT OR IGNORE INTO raid_boss_reward_items (event_id, broadcaster_id, user_id, item_id) VALUES (?, ?, ?, ?)",
-                    (event.id, str(broadcaster_id), recipient_id, item_id)
+            for contributor in contributors:
+                recipient_id = str(contributor["user_id"])
+                recipient_name = str(contributor["username"])
+                owned_rows = await connection.fetchall(
+                    "SELECT item_id FROM raid_boss_inventory WHERE broadcaster_id = ? AND user_id = ? AND quantity > 0",
+                    (str(broadcaster_id), recipient_id)
                 )
-                LOGGER.info("[Raid Bosses] Awarded %s to %s for defeating %s.", item_id, recipient_name, event.boss_name)
+                owned_weapons = {str(row["item_id"]) for row in owned_rows}
+                available_weapons = tuple(weapon for weapon in starter_weapons if weapon not in owned_weapons)
+
+                if available_weapons:
+                    awards.append((recipient_id, recipient_name, random.choice(available_weapons)))
+                else:
+                    await self._ensure_player(connection, broadcaster_id, recipient_id, recipient_name)
+                    await self._add_points(connection, broadcaster_id, recipient_id, recipient_name, config.tutorial_complete_collection_points)
+                    awards.append((recipient_id, recipient_name, f"{config.tutorial_complete_collection_points}_points"))
+        else:
+            mythical_weapon = next(item_id for item_id, weapon_type in UNIQUE_WEAPON_TYPES.items() if weapon_type == event.boss_type)
+
+            contributor_count = len(contributors)
+            top_count = max(1, math.ceil(contributor_count * config.top_contributor_percent)) if contributor_count else 0
+
+            for contributor in contributors[:top_count]:
+                recipient = (str(contributor["user_id"]), str(contributor["username"]))
+
+                rare_bonus = await self.pets.bonus_bps(recipient[0], RARE_DROP_CHANCE, connection) / 10_000 if self.pets is not None else 0
+                if random.random() < config.top_contributor_unique_drop_chance + rare_bonus:
+                    awards.append((*recipient, mythical_weapon))
+
+                if event.boss_tier == "main" and random.random() < config.blessed_unique_drop_chance:
+                    awards.append((*recipient, random.choice(tuple(BLESSED_UNIQUE_WEAPON_TYPES))))
+
+            for contributor in contributors:
+                if random.random() < config.basic_weapon_drop_chance:
+                    awards.append((
+                        str(contributor["user_id"]),
+                        str(contributor["username"]),
+                        random.choice(tuple(BASIC_WEAPON_TYPES))
+                    ))
+
+        for recipient_id, recipient_name, item_id in awards:
+            if item_id.endswith("_points"):
+                bonus_points = int(item_id.removesuffix("_points"))
+                await connection.execute(
+                    """
+                    INSERT INTO raid_boss_reward_summaries (event_id, broadcaster_id, user_id, username, bonus_points)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(event_id, user_id) DO UPDATE SET bonus_points = bonus_points + excluded.bonus_points, username = excluded.username
+                    """,
+                    (event.id, str(broadcaster_id), recipient_id, recipient_name, bonus_points)
+                )
+                continue
+
+            await self._ensure_player(connection, broadcaster_id, recipient_id, recipient_name)
+
+            if item_id in BASIC_WEAPON_TYPES:
+                await self._add_weapon_copy(connection, self.inventory_scope(broadcaster_id, item_id),
+                                            recipient_id, item_id, self.weapon_max_durability(item_id, config))
+            else:
+                await connection.execute(
+                    """
+                    INSERT INTO raid_boss_inventory (broadcaster_id, user_id, item_id, quantity, durability)
+                    VALUES (?, ?, ?, 1, ?)
+                    ON CONFLICT(broadcaster_id, user_id, item_id) DO UPDATE SET
+                        quantity = 1,
+                        durability = MAX(durability, excluded.durability)
+                    """,
+                    (self.inventory_scope(broadcaster_id, item_id), recipient_id, item_id, self.weapon_max_durability(item_id, config))
+                )
+            await connection.execute(
+                "INSERT OR IGNORE INTO raid_boss_reward_items (event_id, broadcaster_id, user_id, item_id) VALUES (?, ?, ?, ?)",
+                (event.id, str(broadcaster_id), recipient_id, item_id)
+            )
 
         return tuple((recipient_name, item_id) for _, recipient_name, item_id in awards)
 
@@ -1858,7 +1955,7 @@ class RaidBossService(LiveMimic):
         async with self.db.acquire() as connection:
             return await connection.fetchone(
                 """
-                SELECT players.equipped_weapon, players.potion_attacks_remaining,
+                SELECT inventory.item_id AS equipped_weapon, players.potion_attacks_remaining,
                        players.second_wind_charges, players.berserk_charges,
                        players.lucky_dice_charges, players.fools_card_charges,
                        COALESCE(inventory.durability, 0) AS weapon_durability
@@ -1866,7 +1963,7 @@ class RaidBossService(LiveMimic):
                 LEFT JOIN raid_boss_inventory AS inventory
                   ON inventory.broadcaster_id IN (players.broadcaster_id, '')
                  AND inventory.user_id = players.user_id
-                 AND inventory.item_id = players.equipped_weapon
+                 AND inventory.item_id = players.equipped_weapon AND inventory.quantity > 0
                 WHERE players.broadcaster_id = ? AND players.user_id = ?
                 """,
                 (str(broadcaster_id), str(user_id))

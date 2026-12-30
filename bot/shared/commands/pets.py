@@ -39,7 +39,8 @@ class PetsCommands(commands.Component):
         url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/chatters/{quote(login, safe='')}#pets"
         status = f"{pet.display_name} ({rarity_label(pet.rarity)}, {pet.progress_label}) equipped: {pet.passive_percent_label}% {pet.passive_description}." if pet else "No pet equipped."
         status = self.currency_text(status, get_context_broadcaster_id(ctx))
-        await ctx.reply(f"{status} View Collection: {url}")
+        tickets = await service.ticket_count(str(ctx.chatter.id))
+        await ctx.reply(f"{status} Summon tickets: {tickets}. View Collection: {url}")
 
     @pets.command(name="buy")
     async def buy(self, ctx: commands.Context, *, item: str = "") -> None:
