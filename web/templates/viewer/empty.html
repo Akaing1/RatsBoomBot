@@ -12,10 +12,11 @@
 </head>
 <body class="chatter-profile-page account-page">
     {% from "shared/public_header.html" import public_header with context %}
-    {% call public_header("My account") %}
-{% endcall %}
+    {% call public_header("My account", show_patch_notes=false) %}
+        {% set account_mode = true %}{% include 'viewer/profile_controls.html' %}
+    {% endcall %}
 <div class="mod-account-layout account-layout viewer-layout">
-    {% set account_mode = true %}{% include 'viewer/profile_controls.html' %}
+    <p class="viewer-help">Use <strong>!me</strong> for your profile or <strong>!stats</strong> for this community. Add @username to look up another chatter.</p>
     <main class="chatter-profile-content">
         <section class="account-empty-profile">
             <h1>Welcome, {{ display_name }}</h1>

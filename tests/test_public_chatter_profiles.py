@@ -15,6 +15,10 @@ def mock_viewer_session_store(monkeypatch):
     async def revoke(db, token):
         pass
 
+    async def valid(db, user_id, token):
+        return token == "test-server-session"
+
+    monkeypatch.setattr("web.viewer.routers.valid_viewer_session", valid)
     monkeypatch.setattr("web.viewer.routers.get_db", lambda: object())
     monkeypatch.setattr("web.viewer.routers.create_viewer_session", create)
     monkeypatch.setattr("web.viewer.routers.revoke_viewer_session", revoke)
@@ -259,6 +263,7 @@ def test_sign_in_from_public_profile_keeps_account_available(monkeypatch) -> Non
                 assert "<h2>Mod Bar</h2>" in returned.text
             else:
                 assert "Streamer Dashboard" in signed_in.text
+                assert "/me/analytics" in signed_in.text
                 assert "<h2>Mod Bar</h2>" in signed_in.text
                 assert "Sign out" in signed_in.text
                 assert "chatter-account-intro" not in signed_in.text
@@ -296,6 +301,7 @@ def test_another_chatter_profile_stays_public_after_sign_in(monkeypatch) -> None
 
     assert "Public chatter profile" in global_profile.text
     assert "Streamer Dashboard" not in global_profile.text
+    assert "/me/analytics" not in global_profile.text
     assert 'class="account-sidebar"' in global_profile.text
     assert global_profile.text.count('<h2>Communities</h2>') == 1
     assert '<h2>Mod Bar</h2>' not in global_profile.text

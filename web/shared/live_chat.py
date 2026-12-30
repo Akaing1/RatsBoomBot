@@ -7,13 +7,17 @@ from bot.services.channels.live_chat import message_matches_view, normalize_chat
 
 
 def clear_stale_chat_on_refresh(service, broadcaster, *, now=None):
-    """Only a page load, after a confirmed hour offline, clears combined history."""
+    """Clear stale Twitch history without interrupting an attached YouTube chat."""
     offline_since = getattr(broadcaster, "offline_since", None)
     if getattr(broadcaster, "is_live", False) or offline_since is None:
         return False
     if (now or datetime.now(UTC)) - offline_since < timedelta(hours=1):
         return False
-    service.clear_chat(str(broadcaster.id), platform="both")
+    channel = str(broadcaster.id)
+    # Twitch offline_since says nothing about an independently live YouTube stream.
+    # An attached chat may temporarily be reconnecting rather than receiving.
+    platform = "twitch" if service.active_youtube_chat_ids.get(channel) else "both"
+    service.clear_chat(channel, platform=platform)
     return True
 
 

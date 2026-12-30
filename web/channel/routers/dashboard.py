@@ -1709,6 +1709,19 @@ async def raid_browser_profiles(runtime_bot, broadcaster_id, channels, *, strict
     return profiles
 
 
+def _cache_follower_total(cache, key, total):
+    # Concurrent misses can fill the cache while the request is in flight.
+    now = time.monotonic()
+    if len(cache) >= 1000:
+        for expired in [k for k, (expires, _) in cache.items() if expires <= now]:
+            del cache[expired]
+        cache.pop(key, None)
+        while len(cache) >= 1000:
+            cache.pop(next(iter(cache)))
+    ttl = RAID_BROWSER_FOLLOW_CACHE_SECONDS if total is not None else RAID_BROWSER_LIVE_CACHE_SECONDS
+    cache[key] = (now + ttl, total)
+
+
 async def raid_browser_follower_total(runtime_bot, reader, target):
     cache = getattr(runtime_bot, "_raid_browser_size_cache", None)
     if cache is None:
@@ -1717,8 +1730,6 @@ async def raid_browser_follower_total(runtime_bot, reader, target):
     cached = cache.get(key)
     if cached and cached[0] > time.monotonic():
         return cached[1]
-    if len(cache) >= 1000 and key not in cache:
-        cache.pop(next(iter(cache)))
     total = None
     try:
         payload = await runtime_bot._http.request_json(Route("GET", "channels/followers", token_for=reader,
@@ -1727,9 +1738,9 @@ async def raid_browser_follower_total(runtime_bot, reader, target):
         if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
             total = count
     except Exception:
-        cache[key] = (time.monotonic() + RAID_BROWSER_LIVE_CACHE_SECONDS, None)
+        _cache_follower_total(cache, key, None)
         raise
-    cache[key] = (time.monotonic() + (RAID_BROWSER_FOLLOW_CACHE_SECONDS if total is not None else RAID_BROWSER_LIVE_CACHE_SECONDS), total)
+    _cache_follower_total(cache, key, total)
     return total
 
 
@@ -2911,16 +2922,11 @@ async def channel_boss_hunt_action(
             result = "scheduled" if scheduled else "already-active"
     elif action == "end":
         event = await services.raid_bosses.get_active_event(broadcaster_id)
-        if event is None:
+        message = await services.raid_bosses.end_encounter(broadcaster_id, event.id) if event else None
+        if message is None:
             result = "no-encounter"
         else:
-            from bot.services.engagement.raid_boss import raid_conclusion_message
-            reward = await services.raid_bosses.resolve(broadcaster_id, defeated=False)
-            damage_dealt = event.max_hp - event.current_hp
-            await services.chat_identity.send_message(
-                runtime_bot.create_partialuser(str(broadcaster_id)),
-                raid_conclusion_message(event, damage_dealt, reward),
-            )
+            await services.chat_identity.send_message(runtime_bot.create_partialuser(str(broadcaster_id)), message)
             result = "ended"
     else:
         result = "invalid"

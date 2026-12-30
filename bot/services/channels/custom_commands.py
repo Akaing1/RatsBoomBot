@@ -3,12 +3,19 @@ import asyncio
 import json
 import logging
 import time
+from collections import OrderedDict
 from types import SimpleNamespace
 
 from twitchio.exceptions import HTTPException, MessageRejectedError
 
+from bot.shared.commands.helpers import are_channel_commands_enabled
 from bot.shared_chat import twitch_command_text
 from storage.custom_commands import list_commands, run_command
+
+
+# Process-local protection against recent Twitch redelivery, shared by both routes.
+REPLAY_SECONDS = 600
+MAX_RECENT_MESSAGES = 10000
 
 
 class CustomCommandService:
@@ -19,10 +26,14 @@ class CustomCommandService:
         self.delivering = set()
         self.next_send = {}
         self.backoff = {}
+        self._reloads = {}
+        self._recent = OrderedDict()
 
     def prune_expired(self, now=None):
         """Release idle-channel timestamps without shortening active limits."""
         now = time.monotonic() if now is None else now
+        while self._recent and next(iter(self._recent.values())) <= now:
+            self._recent.popitem(last=False)
         for name in ('deadlines', 'next_send', 'backoff'):
             values = getattr(self, name)
             setattr(self, name, {key: deadline for key, deadline in values.items() if deadline > now})
@@ -35,11 +46,21 @@ class CustomCommandService:
             self.commands.setdefault(row['broadcaster_id'], {})[row['name']] = json.loads(row['definition'])
 
     async def reload(self, channel):
-        commands = {entry['command']['name']: entry['command'] for entry in await list_commands(self.db, channel)}
-        if commands:
-            self.commands[str(channel)] = commands
-        else:
-            self.commands.pop(str(channel), None)
+        # A newer save may finish its read first. Only its snapshot can publish,
+        # even if it removed the last command in this channel.
+        channel = str(channel)
+        ticket = self._reloads[channel] = object()
+        try:
+            rows = await list_commands(self.db, channel)
+            if self._reloads.get(channel) is not ticket:
+                return
+            if rows:
+                self.commands[channel] = {row['command']['name']: row['command'] for row in rows}
+            else:
+                self.commands.pop(channel, None)
+        finally:
+            if self._reloads.get(channel) is ticket:
+                del self._reloads[channel]
 
     async def handle(self, ctx):
         # Only called for an unknown command; registered commands and points aliases win.
@@ -59,6 +80,8 @@ class CustomCommandService:
             return
         if twitch_command_text(payload).lstrip().casefold().startswith(settings.PREFIX.casefold()):
             return
+        if not are_channel_commands_enabled(bot, payload):
+            return
         commands = self.commands.get(str(payload.broadcaster.id), {})
         for name in sorted(commands):
             command = commands[name]
@@ -70,7 +93,8 @@ class CustomCommandService:
             if matches:
                 async def send(message):
                     await bot.services.chat_identity.send_message(payload.broadcaster, message)
-                ctx = SimpleNamespace(bot=bot, broadcaster=payload.broadcaster, chatter=payload.chatter, send=send)
+                ctx = SimpleNamespace(bot=bot, broadcaster=payload.broadcaster, chatter=payload.chatter,
+                                      message=payload, send=send)
                 await self._run(ctx, command, payload.text)
                 return
 
@@ -89,11 +113,19 @@ class CustomCommandService:
             return
         if self.deadlines.get(channel, 0) > now:
             return
+        message_id = getattr(ctx.message, 'id', None)
+        key = (channel, message_id)
+        if message_id and self._recent.get(key, 0) > now:
+            return
         proxy = SimpleNamespace(broadcaster=ctx.broadcaster, chatter=chatter,
                                 command=SimpleNamespace(name=command['name'], qualified_name=command['name']))
         if not ctx.bot.services.command_slowmode.allow(proxy):
             return
         self.prune_expired(now)
+        if message_id:
+            self._recent[key] = now + REPLAY_SECONDS
+            if len(self._recent) > MAX_RECENT_MESSAGES:
+                self._recent.popitem(last=False)
         self.deadlines[channel] = now + command['cooldown']
         self.delivering.add(channel)
         try:
@@ -113,6 +145,8 @@ class CustomCommandService:
         logger = logging.getLogger(__name__)
         retried = False
         for message in messages:
+            if not message.strip():
+                continue
             while True:
                 delay = self.next_send.get(channel, 0) - time.monotonic()
                 if delay > 0:

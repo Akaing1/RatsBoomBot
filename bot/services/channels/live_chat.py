@@ -96,7 +96,7 @@ class UnifiedChatMessage:
         return payload
 
 
-@dataclass
+@dataclass(repr=False)
 class YouTubeConnection:
     broadcaster_id: str
     channel_id: str
@@ -105,6 +105,8 @@ class YouTubeConnection:
     refresh_token: str
     expires_at: str
     connected_at: str = ""
+    subject_key: str = ""
+    client_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -118,6 +120,8 @@ class YouTubeChatState:
     reauth_required: bool = False
     discovery_available: bool = False
     independent: bool = False
+    generation: str = ""
+    identity_verified: bool = False
 
 
 def normalize_chat_view(view: str | None) -> str:
@@ -208,6 +212,7 @@ class LiveChatService:
         self.youtube_message_ids: dict[str, set[str]] = defaultdict(set)
         self.youtube_message_id_order: dict[str, deque[str]] = defaultdict(deque)
         self.youtube_replay_chat_ids: dict[str, str] = {}
+        self._youtube_generations: dict[str, str] = {}
         self.youtube_refresh_locks: dict[str, asyncio.Lock] = {}
         self.tasks: dict[str, asyncio.Task] = {}
         self.seventv_tasks: dict[str, asyncio.Task] = {}
@@ -230,7 +235,7 @@ class LiveChatService:
                 self.message_id_order[broadcaster_id].append(message['id'])
         async with self.db.acquire() as connection:
             connection_rows = await connection.fetchall(
-                "SELECT broadcaster_id, youtube_channel_id, youtube_channel_title, access_token, refresh_token, expires_at, connected_at FROM youtube_chat_connections"
+                "SELECT broadcaster_id, youtube_channel_id, youtube_channel_title, access_token, refresh_token, expires_at, connected_at, google_subject_key, google_client_id FROM youtube_chat_connections"
             )
             widget_rows = await connection.fetchall("SELECT broadcaster_id, token FROM chat_widget_tokens")
             preference_rows = await connection.fetchall("SELECT broadcaster_id, preferences_json FROM channel_chat_preferences")
@@ -243,7 +248,8 @@ class LiveChatService:
                 channel_title=str(row["youtube_channel_title"]),
                 access_token=str(row["access_token"]),
                 refresh_token=str(row["refresh_token"]),
-                expires_at=str(row["expires_at"]), connected_at=str(row["connected_at"])
+                expires_at=str(row["expires_at"]), connected_at=str(row["connected_at"]),
+                subject_key=row["google_subject_key"] or "", client_id=row["google_client_id"] or ""
             )
             for row in connection_rows
         }
@@ -1674,6 +1680,16 @@ class LiveChatService:
             if self._youtube_wakes.get(owner) is wake:
                 self._youtube_wakes.pop(owner)
 
+    def youtube_generation(self, owner: str) -> str:
+        # Process-local by design. A restart invalidates outstanding forms and callbacks.
+        if owner not in self._youtube_generations:
+            self._youtube_generations[owner] = secrets.token_urlsafe(24)
+        return self._youtube_generations[owner]
+
+    def _check_youtube_generation(self, owner: str, expected: str | None) -> None:
+        if expected is not None and expected != self.youtube_generation(owner):
+            raise ValueError("The YouTube connection changed. Reload Settings and try again.")
+
     def get_youtube_state(self, broadcaster_id: str) -> YouTubeChatState:
         broadcaster_id = str(broadcaster_id)
         connection = self.connections.get(broadcaster_id)
@@ -1696,6 +1712,8 @@ class LiveChatService:
             reauth_required=connection is not None and broadcaster_id in self.youtube_reauth_required,
             discovery_available=self.discovery_budget is not None and not self._youtube_budget_failed,
             independent=broadcaster_id in self._youtube_independent,
+            generation=self.youtube_generation(broadcaster_id) if settings.YOUTUBE_OPENID_ENABLED else "",
+            identity_verified=bool(settings.YOUTUBE_OPENID_ENABLED and connection and connection.subject_key and connection.client_id == settings.YOUTUBE_CLIENT_ID),
         )
 
     def get_youtube_delivery_state(self, broadcaster_id: str) -> dict:
@@ -1769,15 +1787,31 @@ class LiveChatService:
             self._youtube_checked_at[broadcaster_id] = time.monotonic()
             return False
 
-    async def connect_youtube(self, broadcaster_id: str, channel: YouTubeChannel, token: YouTubeTokenResponse) -> YouTubeChatState:
+    async def connect_youtube(self, broadcaster_id: str, channel: YouTubeChannel, token: YouTubeTokenResponse, *, expected_generation: str | None = None) -> YouTubeChatState:
         broadcaster_id = str(broadcaster_id)
         lock = self.youtube_refresh_locks.setdefault(broadcaster_id, asyncio.Lock())
         async with lock:
+            self._check_youtube_generation(broadcaster_id, expected_generation)
+            current = self.connections.get(broadcaster_id)
+            if not settings.YOUTUBE_OPENID_ENABLED and current and current.subject_key:
+                raise ValueError("Disconnect before replacing a verified Google account.")
+            if settings.YOUTUBE_OPENID_ENABLED:
+                if not token.subject_key or token.client_id != settings.YOUTUBE_CLIENT_ID:
+                    raise ValueError("Unverified Google identity.")
+                if current and (current.channel_id != channel.channel_id or
+                                (current.subject_key and (current.subject_key != token.subject_key or
+                                                          current.client_id != token.client_id))):
+                    raise ValueError("Disconnect before switching accounts.")
             return await _finish_youtube_change(self._connect_youtube_locked(broadcaster_id, channel, token))
 
     async def _connect_youtube_locked(self, broadcaster_id: str, channel: YouTubeChannel, token: YouTubeTokenResponse) -> YouTubeChatState:
         broadcaster_id = str(broadcaster_id)
-        connection = YouTubeConnection(broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at, datetime.now(UTC).isoformat(timespec="microseconds"))
+        connection = YouTubeConnection(
+            broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token,
+            token.expires_at, datetime.now(UTC).isoformat(timespec="microseconds"),
+            token.subject_key if settings.YOUTUBE_OPENID_ENABLED else "",
+            token.client_id if settings.YOUTUBE_OPENID_ENABLED else "",
+        )
         await self._revoke_youtube_discovery(broadcaster_id)
 
         async with self.db.acquire() as database_connection:
@@ -1785,11 +1819,13 @@ class LiveChatService:
                 """
                 INSERT INTO youtube_chat_connections (
                     broadcaster_id, youtube_channel_id, youtube_channel_title,
-                    access_token, refresh_token, expires_at, connected_at, updated_at
+                    access_token, refresh_token, expires_at, connected_at, google_subject_key, google_client_id, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(broadcaster_id) DO UPDATE SET
                     connected_at = excluded.connected_at,
+                    google_subject_key = excluded.google_subject_key,
+                    google_client_id = excluded.google_client_id,
                     youtube_channel_id = excluded.youtube_channel_id,
                     youtube_channel_title = excluded.youtube_channel_title,
                     access_token = excluded.access_token,
@@ -1797,7 +1833,8 @@ class LiveChatService:
                     expires_at = excluded.expires_at,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at, connection.connected_at)
+                (broadcaster_id, channel.channel_id, channel.title, token.access_token, token.refresh_token, token.expires_at, connection.connected_at,
+                 connection.subject_key or None, connection.client_id or None)
             )
 
         task = self.tasks.get(broadcaster_id)
@@ -1808,6 +1845,8 @@ class LiveChatService:
                 self.tasks.pop(broadcaster_id)
         self.active_youtube_chat_ids.pop(broadcaster_id, None)
         self.youtube_page_tokens.pop(broadcaster_id, None)
+        if settings.YOUTUBE_OPENID_ENABLED:
+            self._youtube_generations[broadcaster_id] = secrets.token_urlsafe(24)
         self.connections[broadcaster_id] = connection
         self.youtube_reauth_required.discard(broadcaster_id)
         self.youtube_statuses[broadcaster_id] = (
@@ -1821,10 +1860,11 @@ class LiveChatService:
         LOGGER.info("[Live Chat] Connected YouTube channel %s to broadcaster %s.", channel.channel_id, broadcaster_id)
         return self.get_youtube_state(broadcaster_id)
 
-    async def disconnect_youtube(self, broadcaster_id: str) -> None:
+    async def disconnect_youtube(self, broadcaster_id: str, *, expected_generation: str | None = None) -> None:
         broadcaster_id = str(broadcaster_id)
         lock = self.youtube_refresh_locks.setdefault(broadcaster_id, asyncio.Lock())
         async with lock:
+            self._check_youtube_generation(broadcaster_id, expected_generation)
             await _finish_youtube_change(self._disconnect_youtube_locked(broadcaster_id))
 
     async def _disconnect_youtube_locked(self, broadcaster_id: str) -> None:
@@ -1838,6 +1878,8 @@ class LiveChatService:
             # Ledger failures must never keep credentials linked. A fresh link also clears consent.
             self._forget_youtube_discovery(broadcaster_id)
             LOGGER.error("[Live Chat] Could not clear the disconnected YouTube discovery preference.")
+        if settings.YOUTUBE_OPENID_ENABLED:
+            self._youtube_generations[broadcaster_id] = secrets.token_urlsafe(24)
         self.connections.pop(broadcaster_id, None)
         task = self.tasks.pop(broadcaster_id, None)
         if task:

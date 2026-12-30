@@ -18,6 +18,10 @@ profile = asyncio.run(stats.get_global_profile('alice'))
 profile['channels'].append(dict(profile['channels'][0], login='second', display_name='Second'))
 profile['identity']['profile_image_url'] = None
 pages = {'/me': env.get_template('public/chatter_profile.html').render(profile=profile, account_mode=True)}
+pages['/me?owner'] = env.get_template('public/chatter_profile.html').render(
+    profile=profile, account_mode=True, streamer_dashboard_url='/channel')
+pages['/me/analytics'] = env.get_template('channel/analytics.html').render(
+    days=7, activity=dict(messages=0), observed=None)
 for channel in ['testchannel', 'second']:
     data = asyncio.run(stats.get_channel_profile('alice','testchannel'))
     data['channel'].update(login=channel, display_name=channel.title())
@@ -26,18 +30,21 @@ for channel in ['testchannel', 'second']:
     pages['/chatters/alice/channels/'+channel] = env.get_template('public/chatter_channel_profile.html').render(
         profile=data, owner_mode=True, gamble_signed_in=True, gamble_available=True,
         gamble_chance=0.5, community_login=channel, csrf_token='fixture')
+pages['/chatters/alice'] = env.get_template('public/chatter_profile.html').render(profile=profile,account_mode=False)
+pages['/chatters/alice/channels/public'] = env.get_template('public/chatter_channel_profile.html').render(
+    profile=data, owner_mode=False, gamble_signed_in=False, gamble_available=False, community_login='second')
 print(json.dumps(pages))
 `], {encoding:'utf8'}));
 }
 
-for (const width of [1440, 320]) {
+for (const width of [1440, 768, 720, 390, 320]) {
     test('Viewer overlay, inline stats and activity at ' + width, {
         skip: !chromium || !fs.existsSync(executablePath || ''),
     }, async t => {
         const pages = profiles();
         const browser = await chromium.launch({executablePath});
         t.after(() => browser.close());
-        const page = await browser.newPage({viewport:{width,height:800}, hasTouch:width<600, reducedMotion:'reduce'});
+        const page = await browser.newPage({viewport:{width,height:800}, hasTouch:width<=900, reducedMotion:'reduce'});
         page.setDefaultTimeout(5000);
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
@@ -51,6 +58,34 @@ for (const width of [1440, 320]) {
             return route.fulfill({contentType:'text/html',body:pages[path]});
         });
         await page.goto('https://viewer.test/me');
+        const header = page.locator('.site-header-actions');
+        assert.equal(await header.locator('.viewer-controls a[href="/patch-notes"] + .viewer-auth #rail-toggle + a[href="/me"] + form').count(), 1);
+        assert.equal(await header.locator('form[action="/chatters"] input[name="q"]').count(), 1);
+        assert.equal(await header.locator('form[action="/me/logout"]').count(), 1);
+        assert.equal(await header.locator('#rail-toggle').count(), 1);
+        assert.equal(await page.locator('.viewer-layout .viewer-controls, .viewer-controls details').count(),0);
+        const search = await header.locator('.chatter-search').boundingBox();
+        const boundary = await page.locator('.site-header').boundingBox();
+        assert.ok(search.y > boundary.y + boundary.height);
+        assert.ok(search.y + search.height <= (await page.locator('.viewer-layout').boundingBox()).y);
+        if (width >= 591) {
+            const input = await header.locator('.chatter-search input').boundingBox();
+            const submit = await header.locator('.chatter-search button').boundingBox();
+            const signOut = await header.locator('form[action="/me/logout"] button').boundingBox();
+            const divider = await header.locator('.viewer-auth').evaluate(el =>
+                el.getBoundingClientRect().left + parseFloat(getComputedStyle(el, '::before').marginLeft));
+            assert.ok(Math.abs(input.x - divider) < 1);
+            assert.ok(Math.abs(submit.x + submit.width - signOut.x - signOut.width) < 1);
+            const patch = await header.locator('a[href="/patch-notes"]').boundingBox();
+            const toggleBox = await header.locator('#rail-toggle').boundingBox();
+            assert.ok(Math.abs(patch.y - toggleBox.y) < 3);
+        }
+        for(const control of await page.locator('.viewer-controls input:visible,.viewer-controls button:visible').all()){
+            const box=await control.boundingBox();
+            assert.ok(box.height>=44 && box.x>=0 && box.x+box.width<=width);
+        }
+        assert.ok(await page.getByRole('searchbox',{name:'Find a chatter'}).isVisible());
+        assert.ok(await page.getByRole('button',{name:'Sign out'}).isVisible());
         const totals = await page.innerText('.viewer-totals');
         const geometry = () => page.locator('main').boundingBox();
         const before = await geometry();
@@ -62,12 +97,12 @@ for (const width of [1440, 320]) {
         assert.ok(await toggle.evaluate(el => el === document.activeElement));
         const rail = page.locator('#viewer-rail');
         assert.equal(await rail.locator('#rail-close').count(), 0);
-        if (width < 600) {
+        if (width <= 900) {
             await toggle.tap();
-            const tools = await page.locator('.viewer-controls summary').first().boundingBox();
-            await page.touchscreen.tap(tools.x + 10, tools.y + 10);
+            const logout = await page.getByRole('button',{name:'Sign out'}).boundingBox();
+            await page.touchscreen.tap(logout.x + 10, logout.y + 10);
             assert.equal(await rail.isVisible(), false);
-            assert.equal(await page.locator('.viewer-controls details[open]').count(), 0);
+            assert.deepEqual(errors, []);
             await toggle.tap();
         } else {
             await page.emulateMedia({reducedMotion:'no-preference'});
@@ -103,6 +138,52 @@ for (const width of [1440, 320]) {
         await page.selectOption('#viewer-community', '');
         await page.locator('.viewer-breakdown').waitFor();
         assert.equal(await page.locator('[data-bet-all]').count(), 0);
+        pages['/chatters/alice/channels/second']=pages['/chatters/alice/channels/public'];
+        await page.goto('https://viewer.test/chatters/alice/channels/second');
+        const login=page.locator('.viewer-controls').getByRole('link',{name:'Sign in with Twitch'});
+        await login.waitFor();
+        assert.equal(await header.locator('#rail-toggle').count(), 1);
+        assert.equal(await page.locator('.viewer-controls').count(), 1);
+        const next=async()=>new URL(await login.evaluate(a=>a.href)).searchParams.get('next');
+        assert.equal(await next(),'/chatters/alice/channels/second');
+        await page.selectOption('#viewer-community','');
+        assert.equal(await next(),'/chatters/alice');
+        assert.equal(await page.locator('form[action="/me/logout"]').count(),0);
         assert.deepEqual(errors, []);
+    });
+}
+
+for (const width of [1440, 320]) {
+    test('Owner reaches private analytics from Communities at ' + width, {
+        skip: !chromium || !fs.existsSync(executablePath || ''),
+    }, async t => {
+        const pages = profiles();
+        const browser = await chromium.launch({executablePath});
+        t.after(() => browser.close());
+        const page = await browser.newPage({viewport: {width, height: 740}, hasTouch: width < 600});
+        page.setDefaultTimeout(5000);
+        await page.route('**/*', route => {
+            const {pathname, search} = new URL(route.request().url());
+            if (pathname.startsWith('/static/')) return route.fulfill({path: 'web' + pathname});
+            const body = pages[pathname + search];
+            return body ? route.fulfill({contentType: 'text/html', body}) : route.abort();
+        });
+        await page.goto('https://viewer.test/me');
+        assert.equal(await page.locator('a[href="/me/analytics"]').count(), 0);
+        await page.goto('https://viewer.test/me?owner');
+        assert.ok(await page.getByRole('searchbox', {name: 'Find a chatter'}).isVisible());
+        assert.ok(await page.getByRole('button', {name: 'Sign out'}).isVisible());
+        const open = page.getByRole('button', {name: 'Communities'});
+        if (width < 600) await open.tap();
+        else await open.press('Enter');
+        const rail = page.locator('#viewer-rail');
+        assert.ok(await rail.getByRole('link', {name: /Streamer Dashboard/}).isVisible());
+        const link = rail.getByRole('link', {name: /Analytics/});
+        if (width < 600) await link.tap();
+        else await link.press('Enter');
+        await page.waitForURL('https://viewer.test/me/analytics');
+        assert.ok(await page.getByText('No chat activity recorded', {exact:false}).isVisible());
+        assert.equal(await page.locator('a[href^="/me/analytics/community"]').count(), 0);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     });
 }
