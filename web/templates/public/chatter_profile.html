@@ -15,7 +15,7 @@
 </head>
 <body class="chatter-profile-page profile-page{% if account_mode %} account-page{% endif %}">
     {% from "shared/public_header.html" import public_header with context %}
-    {% call public_header("Chatter profiles") %}
+    {% call public_header("Chatter profiles", show_patch_notes=false) %}
         {% include 'viewer/profile_controls.html' %}
     {% endcall %}
 
