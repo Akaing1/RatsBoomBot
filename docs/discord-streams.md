@@ -11,6 +11,13 @@ lookup and a video lookup. With those prerequisites and the media gate enabled,
 one worker checks up to 100 inbox entries per tick and waits a minute between ticks.
 This branch leaves the callback unregistered and the worker off.
 
+The operator-controlled media gate is off. When enabled with a webhook key,
+independent YouTube discovery requests status in the existing quota-approved
+broadcast lookup, even if no destination has opted in. There is no extra poll.
+Delivery requires a destination opted into `youtube_live`, the same linked
+account and an attached chat for a single public live broadcast. Streams
+without an attached chat do not trigger announcements.
+
 Mocked tests verify that a destination must match both the guild and channel,
 redirects and mentions are disabled, and duplicate stream starts are suppressed.
 The test suite checks the empty default with a synthetic start and verifies the ledger
