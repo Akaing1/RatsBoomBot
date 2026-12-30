@@ -19,6 +19,10 @@ def mock_viewer_session_store(monkeypatch):
     async def revoke(db, token):
         pass
 
+    async def valid(db, user_id, token):
+        return token == "test-server-session"
+
+    monkeypatch.setattr("web.viewer.routers.valid_viewer_session", valid)
     monkeypatch.setattr("web.viewer.routers.get_db", lambda: object())
     monkeypatch.setattr("web.viewer.routers.create_viewer_session", create)
     monkeypatch.setattr("web.viewer.routers.revoke_viewer_session", revoke)

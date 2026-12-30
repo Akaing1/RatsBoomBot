@@ -34,7 +34,7 @@ async def env(tmp_path, monkeypatch):
             get_profile_features=Mock(return_value={}), get_channel_features=Mock(return_value={__import__("bot.profiles", fromlist=["FeatureName"]).FeatureName.POINTS: SimpleNamespace(effective_enabled=True, override_enabled=True, blocked_by_profile=False, blocked_by_globals=False)}),
             get_global_groups=Mock(return_value={}), get_global_commands=Mock(return_value={}),
             set_enabled=AsyncMock(return_value=SimpleNamespace(effective_enabled=True)))
-        services = SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': broadcaster}, refresh_live_statuses=AsyncMock()),
+        services = SimpleNamespace(broadcasters=SimpleNamespace(get_broadcasters=lambda: {'1': broadcaster}, get_broadcaster=lambda uid: broadcaster if str(uid) == '1' else None, refresh_live_statuses=AsyncMock()),
             live_chat=live, broadcaster_settings=SimpleNamespace(get_settings=AsyncMock(return_value=SimpleNamespace(follow_raid=True))),
             points=SimpleNamespace(get_gambling_loss_total=AsyncMock(return_value=0)), features=features,
             viewer_queue=SimpleNamespace(list_blacklist=lambda channel: [], is_queue_open=lambda channel: False, list_queue=lambda channel: [], size=lambda channel: 0),
@@ -571,6 +571,7 @@ async def test_streamer_navigation_requires_finished_active_owner(env, monkeypat
     async with db.acquire() as conn:
         await conn.execute("UPDATE streamer_setup SET status='finished' WHERE broadcaster_id='2'")
     page = await client.get('/me')
+    assert 'href="/me/analytics"' in page.text
     assert 'Streamer Dashboard' in page.text and '/connect"' in page.text
     assert 'channel_user_id' not in session
     session['channel_user_id'] = '99'
@@ -590,3 +591,21 @@ async def test_streamer_navigation_requires_finished_active_owner(env, monkeypat
     assert 'Streamer Dashboard' not in (await client.get('/me')).text
     session.clear()
     assert (await client.get('/me')).headers['location'] == '/me/connect'
+
+
+@pytest.mark.asyncio
+async def test_super_command_counters_require_current_channel_grant_and_csrf(env, monkeypatch):
+    from web.channel.routers import workspace
+    client, session, db, bot = env
+    monkeypatch.setattr(workspace, 'get_db', lambda: db)
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'super')
+    url = '/me/mod/1/api/for-you/commands/counters'
+    form = dict(csrf_token='secret', name='wins', value='5', broadcaster_id='99')
+    assert (await client.post(url, data={**form, 'csrf_token': 'bad'})).status_code == 403
+    assert (await client.post(url, data=form)).status_code == 200
+    assert (await client.get(url)).json()['counters'] == {'wins': 5}
+    assert (await client.get(url.replace('/1/', '/3/'))).status_code in (403, 404)
+    assert session['channel_user_id'] == '99'
+    await set_grant(db, '1', '2', 'Streamer', 'Alice', 'edit')
+    assert (await client.get(url)).status_code == 403
+    assert (await client.post(url, data=form)).status_code == 403

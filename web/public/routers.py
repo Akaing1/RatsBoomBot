@@ -6,16 +6,17 @@ from bot.profiles import FeatureName, get_active_profile
 from rpg_minigame import CRAFTING_RECIPES, OVERCLOCKED_WEAPON_TYPES, SELLABLE_WEAPON_TYPES, RaidBossService
 from config.settings import settings
 from storage.patch_notes_repository import get_note, list_notes
-from storage.viewer_sessions import valid_viewer_session
 from web.admin.auth import get_csrf_token
 from web.channel.auth import CHANNEL_USER_ID_KEY
 from web.shared.common import templates
 from web.shared.live_chat import stream_chat_events
 from web.shared.markdown import render_markdown
 from web.state import get_bot, get_db
-from web.viewer.auth import VIEWER_SERVER_TOKEN_KEY, viewer_user_id
+from web.viewer.auth import GAMBLE_RESULT_KEY, viewer_user_id
 from web.viewer.moderation import mod_bar_channels
-from web.viewer.routers import GAMBLE_RESULT_KEY, SHOP_RESULTS, SHOP_WEAPONS, streamer_dashboard_url
+from web.viewer.routers import (
+    SHOP_RESULTS, SHOP_WEAPONS, profile_pets, profile_viewer_id, streamer_dashboard_url,
+)
 
 router = APIRouter()
 
@@ -151,14 +152,9 @@ async def public_chatter_profile(request: Request, chatter_name: str):
     if profile is None:
         return templates.TemplateResponse(request=request, name="public/chatter_not_found.html", context={"query": chatter_name}, status_code=404)
 
-    pets = getattr(runtime_bot.services, "pets", None)
-    profile["pet"] = await pets.get_equipped_pet(profile["identity"]["user_id"]) if pets is not None else None
-    collection = getattr(pets, "get_collection", None)
-    profile["pets"] = await collection(profile["identity"]["user_id"]) if callable(collection) else []
-    rates = getattr(pets, "get_summon_rates", None)
-    profile["pet_rates"] = await rates() if callable(rates) else []
-    signed_in_user_id = viewer_user_id(request)
+    signed_in_user_id = await profile_viewer_id(request)
     is_owner = signed_in_user_id == str(profile["identity"]["user_id"])
+    profile = await profile_pets(runtime_bot.services, profile, owner=is_owner)
     return templates.TemplateResponse(
         request=request,
         name="public/chatter_profile.html",
@@ -187,7 +183,7 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
     if profile is None:
         return templates.TemplateResponse(request=request, name="public/chatter_not_found.html", context={"query": chatter_name, "channel_name": channel_name}, status_code=404)
 
-    signed_in_user_id = viewer_user_id(request)
+    signed_in_user_id = await profile_viewer_id(request)
     is_owner = signed_in_user_id == str(profile["identity"]["user_id"])
     broadcaster_id = str(profile["channel"]["id"])
     channel_profile = get_active_profile(broadcaster_id)
@@ -198,13 +194,16 @@ async def public_chatter_channel_profile(request: Request, chatter_name: str, ch
     )
     shop_available = bool(gamble_available
                           and features.is_enabled(broadcaster_id, FeatureName.RAID_BOSSES))
-    actions_signed_in = bool(
-        gamble_available and (runtime_db := get_db()) is not None
-        and await valid_viewer_session(runtime_db, signed_in_user_id, request.session.get(VIEWER_SERVER_TOKEN_KEY))
-    )
-    shop_signed_in = shop_available and actions_signed_in
+    actions_signed_in = gamble_available
+    shop_signed_in = shop_available
     gamble_result = request.session.get(GAMBLE_RESULT_KEY) if actions_signed_in and request.query_params.get("tab") in {"activity", "gamble"} else None
-    if gamble_result is not None and gamble_result.get("channel_id") == broadcaster_id:
+    if gamble_result is not None and (
+        not isinstance(gamble_result, dict) or gamble_result.get("viewer_id") != signed_in_user_id
+    ):
+        # Discard results from another viewer or older cookies without an owner.
+        request.session.pop(GAMBLE_RESULT_KEY, None)
+        gamble_result = None
+    elif gamble_result is not None and gamble_result.get("channel_id") == broadcaster_id:
         request.session.pop(GAMBLE_RESULT_KEY, None)
     else:
         gamble_result = None

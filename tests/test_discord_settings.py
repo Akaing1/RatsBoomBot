@@ -61,7 +61,7 @@ async def app(tmp_path, monkeypatch):
             await ledger(conn)
             await migrate(conn)
         channels = {"31": True, "32": True}
-        services = SimpleNamespace(db=db, broadcasters=SimpleNamespace(get_broadcasters=lambda: channels))
+        services = SimpleNamespace(db=db, broadcasters=SimpleNamespace(get_broadcasters=lambda: channels, get_broadcaster=channels.get))
         bot = SimpleNamespace(services=services)
         monkeypatch.setattr(discord, "get_bot", lambda: bot)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="https://example.org") as client:

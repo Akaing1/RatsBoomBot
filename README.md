@@ -12,6 +12,15 @@ This branch preserves the [Discord delivery safeguards](docs/discord-streams.md)
 
 Migrations 102–106 retain their original numbers and schema on both branches. Carry later v19 fixes forward selectively, preserving the Discord modules and their tests. Do not import the v19 removal commit or replay these migrations. Reconcile future migration numbers against the current registry before review. Activation, retention and public release require separate approval.
 
+The 20.0.0 staging candidate adds migration 107 for inert Google identity binding
+(`YOUTUBE_OPENID_ENABLED=false`) and private owner-scoped analytics indexes in
+migrations 108–109 over existing data. Google permissions are unchanged; no
+grants are revoked, and no new collection, directory, Favorites, viewer counts,
+viewing duration, public data, or sharing path is enabled. The owner-only view
+is available from the `/me` drawer at `/me/analytics`. Activation beyond this
+candidate requires owner approval, OAuth and privacy/security review,
+migration-order verification, and the normal CI/UAT gates.
+
 [Website](https://ratsboombot.com) · [My account](https://ratsboombot.com/me) · [Patch notes](https://ratsboombot.com/patch-notes) · [Local development](docs/development.md)
 
 ## Highlights
@@ -117,6 +126,10 @@ The repository includes a disabled `template_profile`. Dashboard overrides are s
 ### Loyalty Points
 
 Each channel can name its currency and choose its command. The shared system supports passive chat rewards, balance checks, leaderboards, moderator grants, broadcaster resets, gambling, and viewer duels.
+
+Passive loyalty worker transitions are serialized across stream start, offline,
+and shutdown transitions, so a stale worker cannot continue paying after a
+newer lifecycle event. Existing payout and permission rules are unchanged.
 
 Points can remain disabled without disabling unrelated redeem tracking. Meinya silently awards 500 petals for a new subscription and 200 petals for a cheer of at least 100 Bits. These rewards use existing subscription and chat-message events and do not require additional OAuth scopes.
 
@@ -305,6 +318,8 @@ Correction covers raid, socials, help, stats, choice, 8ball, dailies, lucky, sma
 
 In **For You → Custom Commands**, choose **Add command**, name it, and build a response on the block canvas. Commands start disabled with a zero-second cooldown. Use **Run test** to preview a flow before enabling it. Blocks can send messages, branch on arguments or roles, pick a random reply, roll a named random number, and update a channel counter. For example, increment `deaths` and send `Deaths: {counter.deaths}`. Open **Counters** in the editor to see which commands use each saved value, edit it, or reset it between streams. See the [editor guide](docs/custom_commands.md).
 
+Custom-command replay protection is process-local: a Twitch message ID is remembered for up to ten minutes (with a bounded 10,000-entry cache) and is shared by the chat and command routes in that process. It is not a distributed deduplication guarantee across workers or a restart; persistent command state and normal cooldown/permission checks remain authoritative.
+
 ### Patch Notes
 
 `/patch-notes` shows the latest published release and a card archive. Articles provide version/date details and section navigation. Patch notes are linked from the homepage and shared account/community headers.
@@ -442,6 +457,8 @@ The UAT instance runs independently beside production and can deploy validated c
 - UAT: `/opt/ratsboombot-uat`, port `4346`, `ratsboombot-uat.service`, test Twitch accounts and separate databases
 
 UAT uses `https://uat.ratsboombot.com`, an independent Twitch application, and the test bot/broadcaster accounts configured in its own `.env`. Never copy the production `.env` or SQLite databases into UAT.
+
+For UAT-only rollback testing of draft migrations 107–109, use the compatibility path so an older application can open a database carrying newer additive IDs; this must never be enabled for production or used to weaken production migration validation.
 
 Pull requests targeting `uat` or `release/**`, and pushes to those branches, run Python compilation and pytest. When `UAT_DEPLOY_ENABLED` is `true`, eligible pushes and same-repository, non-draft PRs targeting `release/**` deploy UAT after validation. The workflow also supports manual dispatch. UAT deployments do not publish GitHub releases or restart the production service.
 

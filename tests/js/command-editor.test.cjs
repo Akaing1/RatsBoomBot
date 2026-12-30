@@ -223,3 +223,64 @@ test('an older refresh cannot undo a save and blank Set blocks require an explic
         assert.deepEqual(definitions.map(d => d.blocks.at(-1).value), [0]);
     } finally { await browser.close(); }
 });
+
+test('preview follows test inputs and missing bounds or cooldown cannot silently become zero',
+    {skip: !chromium || !fs.existsSync(executablePath || '')}, async () => {
+    const browser = await chromium.launch({executablePath, headless:true});
+    try {
+        const page = await browser.newPage();
+        page.setDefaultTimeout(4000);
+        const posts=[];
+        let release;
+        const pending=new Promise(resolve=>{release=resolve;});
+        await page.route('http://editor.test/**', async route=>{
+            const req=route.request();
+            if(!req.url().includes('/api/'))return route.fulfill({contentType:'text/html',body:'<html></html>'});
+            if(req.method()==='GET')return route.fulfill({json:{items:[{revision:1,command:{
+                name:'roll',permission:'moderator',enabled:false,cooldown:30,
+                blocks:[{type:'random_number',name:'roll',min:1,max:100},{type:'reply',message:'{arg.mention}'}]
+            }}]}});
+            const data=Object.fromEntries(new URLSearchParams(req.postData()));
+            posts.push(JSON.parse(data.definition));
+            if(posts.length===2)await pending;
+            return route.fulfill({json:data.action==='save'?{revision:2}:{trace:['Send message'],messages:['  ']}});
+        });
+        await page.goto('http://editor.test/channel/for-you');
+        await page.setContent(`<main><div data-workspace-page data-csrf="test">
+            <button data-workspace-tab="commands">Custom Commands</button>
+            ${fs.readFileSync('web/templates/channel/command_editor.html', 'utf8')}</div></main>`);
+        for(const path of ['web/static/js/command-canvas-model.js','web/static/js/command-editor.js'])
+            await page.addScriptTag({path});
+        await page.locator('[data-workspace-tab]').click();
+        await page.getByText('Edit',{exact:true}).click();
+        const run=page.getByText('Run test',{exact:true}), result=page.locator('[data-test-result]');
+        const role=page.getByLabel('Test viewer role');
+        await role.selectOption('moderator');
+        await run.click();
+        await page.getByText(/Skipped an empty reply/).waitFor();
+        await role.selectOption('everyone');
+        assert.equal(await result.textContent(),'');
+        const requested=page.waitForRequest(r=>r.method()==='POST');
+        await run.click();
+        await requested;
+        await page.getByLabel('Test arguments').fill('different');
+        await page.getByLabel('Test username').fill('Another');
+        release();
+        await page.waitForFunction(()=>!document.querySelector('[data-run-test]').disabled);
+        assert.equal(await result.textContent(),'');
+        assert.equal(await page.locator('[data-command-dirty]').textContent(),'');
+        const save=page.getByText('Save',{exact:true});
+        for(const label of ['Channel cooldown (seconds)','Minimum','Maximum']){
+            const field=page.getByLabel(label);
+            await field.fill('');
+            await run.click();
+            await save.click();
+            assert.match(await page.locator('[data-command-status]').textContent(),/whole number/);
+            await field.fill('0');
+        }
+        await save.click();
+        await page.locator('[data-command-status]').getByText('Command saved.').waitFor();
+        assert.equal(posts.length,3);
+        assert.deepEqual([posts[2].cooldown,posts[2].blocks[0].min,posts[2].blocks[0].max],[0,0,0]);
+    } finally {await browser.close();}
+});

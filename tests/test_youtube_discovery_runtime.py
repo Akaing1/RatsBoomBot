@@ -11,6 +11,7 @@ from bot.services.channels import live_chat, youtube_live_chat_pb2
 from bot.services.channels.live_chat import LiveChatService, YouTubeBudgetPause, YouTubeReconnectRequired
 from bot.services.channels.youtube_discovery import DAILY
 from storage.migrations.core.v040_youtube_chat import migrate
+from storage.migrations.core.v107_youtube_identity import migrate as migrate_identity
 from web.shared.youtube_oauth import YouTubeChannel, YouTubeTokenResponse
 
 
@@ -32,6 +33,7 @@ async def service(monkeypatch, tmp_path):
     async with asqlite.create_pool(str(tmp_path / "service.db")) as db:
         async with db.acquire() as conn:
             await migrate(conn)
+            await migrate_identity(conn)
         service = LiveChatService(db)
         await service.connect_youtube("owner", YouTubeChannel("yt", "Test"), TOKEN)
         service._refresh_seventv_global_loop = AsyncMock()

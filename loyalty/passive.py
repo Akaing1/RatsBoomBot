@@ -23,6 +23,7 @@ class PassivePointsService:
         self.points = points
         self.chat_identity = chat_identity
         self.features = features
+        self._lifecycle_lock = asyncio.Lock()
         self.tasks: dict[str, asyncio.Task] = {}
         self.permission_retry_at: dict[str, float] = {}
 
@@ -46,7 +47,13 @@ class PassivePointsService:
 
     async def start_for_stream(self, broadcaster_id: str, stream_id: str) -> None:
         broadcaster_id = str(broadcaster_id)
-        await self.stop_for_stream(broadcaster_id)
+        # Recap I/O yields before publication. Serialize starts with offline and
+        # shutdown so no worker can be overwritten or published after a stop.
+        async with self._lifecycle_lock:
+            await self._stop_worker(broadcaster_id)
+            await self._start_worker(broadcaster_id, stream_id)
+
+    async def _start_worker(self, broadcaster_id: str, stream_id: str) -> None:
         self.permission_retry_at.pop(broadcaster_id, None)
         try:
             async with self.db.acquire() as connection:
@@ -68,7 +75,11 @@ class PassivePointsService:
         )
 
     async def stop_for_stream(self, broadcaster_id: str) -> None:
-        task = self.tasks.pop(str(broadcaster_id), None)
+        async with self._lifecycle_lock:
+            await self._stop_worker(str(broadcaster_id))
+
+    async def _stop_worker(self, broadcaster_id: str) -> None:
+        task = self.tasks.pop(broadcaster_id, None)
 
         if task is None:
             return
@@ -77,14 +88,15 @@ class PassivePointsService:
         await asyncio.gather(task, return_exceptions=True)
 
     async def stop(self) -> None:
-        tasks = tuple(self.tasks.values())
-        self.tasks.clear()
+        async with self._lifecycle_lock:
+            tasks = tuple(self.tasks.values())
+            self.tasks.clear()
 
-        for task in tasks:
-            task.cancel()
+            for task in tasks:
+                task.cancel()
 
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run(self, broadcaster_id: str, stream_id: str) -> None:
         while True:

@@ -31,6 +31,8 @@ assert "config.settings" not in sys.modules
 @pytest.fixture
 def startup(monkeypatch):
     monkeypatch.setattr(gate, "ROOT", Path.cwd())
+    monkeypatch.setattr(gate, "analytics_smoke", lambda: None)
+    monkeypatch.setattr(gate, "signed_out_viewer_smoke", lambda: None)
     monkeypatch.setattr(gate, "database_ready", lambda: 101)
     monkeypatch.setattr(gate.time, "sleep", lambda _: None)
     monkeypatch.setattr(gate.time, "time", lambda: 130)
@@ -54,6 +56,7 @@ def test_summary_only(startup, capsys):
     output = capsys.readouterr().out
     assert '"discord_stream_routes": 0' in output
     assert '"websub": true' in output
+    assert '"openid_disabled": true' in output
     assert '"startup": 1' in output and '"errors": 0' in output and "Application" not in output
 
 
@@ -80,7 +83,7 @@ def test_wrong_health(startup, monkeypatch):
         startup()
 
 
-@pytest.mark.parametrize("case", ["ok", "legacy", "missing", "wrong", "extra", "absent_table"])
+@pytest.mark.parametrize("case", ["ok", "legacy", "missing", "wrong", "extra", "absent_table", "unexpected_binding"])
 def test_database_readiness(tmp_path, monkeypatch, case):
     from storage.migrations import MIGRATIONS
 
@@ -93,6 +96,11 @@ def test_database_readiness(tmp_path, monkeypatch, case):
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT)")
     db.executemany("INSERT INTO schema_migrations VALUES (?, ?)", [(m.version, m.name) for m in MIGRATIONS])
+    db.execute("CREATE TABLE youtube_chat_connections(google_subject_key, google_client_id)")
+    if case == "unexpected_binding":
+        db.execute("INSERT INTO youtube_chat_connections VALUES (NULL, 'fixture')")
+    for index in ("recap_channel_chat", "owner_streams", "owner_categories", "owner_commands"):
+        db.execute(f"CREATE INDEX {index} ON youtube_chat_connections(google_client_id)")
     db.execute("CREATE TABLE discord_stream_posts(broadcaster_id, stream_id, guild_id, channel_id, message_id)")
     if case != "absent_table":
         db.execute("CREATE TABLE custom_command_revisions(broadcaster_id TEXT, last_revision INTEGER)")
@@ -113,3 +121,43 @@ def test_database_readiness(tmp_path, monkeypatch, case):
         with pytest.raises((ValueError, sqlite3.OperationalError)):
             gate.database_ready()
     assert path.read_bytes() == before
+
+@pytest.mark.parametrize("bad", [None, "/me/analytics", "/channel/analytics", "/me/analytics/community"])
+def test_private_analytics_status(monkeypatch, bad):
+    from unittest.mock import Mock
+    conn = Mock()
+    conn.getresponse.side_effect = lambda: Mock(status=conn.status)
+    def check(method, path):
+        assert method == "GET"
+        conn.status = 200 if bad == path else 404 if path.endswith("/community") else 401
+    conn.request.side_effect = check
+    monkeypatch.setattr(gate.http.client, "HTTPConnection", lambda *a, **kw: conn)
+    if bad:
+        with pytest.raises(ValueError, match="analytics access"):
+            gate.analytics_smoke()
+    else:
+        gate.analytics_smoke()
+        assert conn.close.call_count == 3
+
+
+@pytest.mark.parametrize("status,location,cache", [
+    (303, "/me/connect", "no-store"),
+    (200, "/me/connect", "no-store"),
+    (303, "/", "no-store"),
+    (303, "/me/connect", "public"),
+])
+def test_signed_out_viewer_gate(monkeypatch, status, location, cache):
+    from unittest.mock import Mock
+
+    conn = Mock()
+    response = conn.getresponse.return_value
+    response.status = status
+    response.getheader.side_effect = {"Location": location, "Cache-Control": cache}.get
+    monkeypatch.setattr(gate.http.client, "HTTPConnection", lambda *a, **kw: conn)
+    if (status, location, cache) == (303, "/me/connect", "no-store"):
+        gate.signed_out_viewer_smoke()
+    else:
+        with pytest.raises(ValueError, match="viewer sign-in"):
+            gate.signed_out_viewer_smoke()
+    conn.request.assert_called_once_with("GET", "/me")
+    conn.close.assert_called_once()

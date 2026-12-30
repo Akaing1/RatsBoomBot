@@ -194,7 +194,7 @@ async def test_owner_explicit_opt_in_only(site, monkeypatch):
     api.include_router(interactions.router)
     identity = {"channel_user_id": "11", "csrf_token": "test"}
     bot = SimpleNamespace(services=SimpleNamespace(
-        db=site.db, broadcasters=SimpleNamespace(get_broadcasters=lambda: site.channels)))
+        db=site.db, broadcasters=SimpleNamespace(get_broadcasters=lambda: site.channels, get_broadcaster=site.channels.get)))
     monkeypatch.setattr(discord, "get_bot", lambda: bot)
 
     @api.middleware("http")

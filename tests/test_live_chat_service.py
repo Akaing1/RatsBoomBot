@@ -1110,7 +1110,7 @@ async def test_queue_state_reports_whether_join_commands_are_enabled(monkeypatch
     services = SimpleNamespace(
         viewer_queue=SimpleNamespace(is_queue_open=lambda _: True, list_queue=lambda _: [], list_queue_members=lambda _: []),
         features=SimpleNamespace(is_global_group_enabled=Mock(return_value=enabled)),
-        broadcasters=SimpleNamespace(get_broadcasters=lambda: {'channel-1': SimpleNamespace(id='channel-1')})
+        broadcasters=SimpleNamespace(get_broadcaster={'channel-1': SimpleNamespace(id='channel-1')}.get)
     )
     monkeypatch.setattr(dashboard_router, 'get_bot', lambda: SimpleNamespace(services=services))
     request = Request({'type': 'http', 'session': {CHANNEL_USER_ID_KEY: 'channel-1'}})
@@ -1364,7 +1364,7 @@ async def test_dashboard_emote_catalog_is_scoped_to_authenticated_channel(monkey
     broadcaster = SimpleNamespace(id="channel-1")
     live_chat = SimpleNamespace(get_emote_catalog=AsyncMock(return_value={"emotes": [], "complete_twitch_catalog": True}))
     services = SimpleNamespace(
-        broadcasters=SimpleNamespace(get_broadcasters=lambda: {"channel-1": broadcaster}),
+        broadcasters=SimpleNamespace(get_broadcaster={"channel-1": broadcaster}.get),
         live_chat=live_chat
     )
     monkeypatch.setattr(dashboard_router, "get_bot", lambda: SimpleNamespace(services=services))
@@ -1407,7 +1407,7 @@ async def test_dashboard_chat_users_are_scoped_to_authenticated_channel(monkeypa
         "username": "actual_login", "display_name": "Display Name"
     }] if broadcaster_id == "channel-1" else [])
     services = SimpleNamespace(
-        broadcasters=SimpleNamespace(get_broadcasters=lambda: {"channel-1": broadcaster}),
+        broadcasters=SimpleNamespace(get_broadcaster={"channel-1": broadcaster}.get),
         chatters=chatters, features=SimpleNamespace()
     )
     monkeypatch.setattr(dashboard_router, "get_bot", lambda: SimpleNamespace(services=services))
@@ -2573,10 +2573,9 @@ async def test_boss_hunt_dashboard_schedules_with_channel_config(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_boss_hunt_dashboard_ends_and_announces_active_encounter(monkeypatch):
-    event = SimpleNamespace(boss_name="Training Dummy", boss_tier="tutorial", max_hp=1000, current_hp=600, stream_limit=2)
     boss_service = SimpleNamespace(
-        get_active_event=AsyncMock(return_value=event),
-        resolve=AsyncMock(return_value=200),
+        get_active_event=AsyncMock(return_value=SimpleNamespace(id=42)),
+        end_encounter=AsyncMock(return_value="Training Dummy fled."),
     )
     chat_identity = SimpleNamespace(send_message=AsyncMock())
     services = SimpleNamespace(
@@ -2597,7 +2596,7 @@ async def test_boss_hunt_dashboard_ends_and_announces_active_encounter(monkeypat
     response = await dashboard_router.channel_boss_hunt_action(request, "end", "csrf")
     assert response.status_code == 303
     assert response.headers["location"].endswith("result=ended")
-    boss_service.resolve.assert_awaited_once_with("channel-1", defeated=False)
+    boss_service.end_encounter.assert_awaited_once_with("channel-1", 42)
     chat_identity.send_message.assert_awaited_once()
 
 @pytest.mark.asyncio

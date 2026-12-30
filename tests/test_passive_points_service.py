@@ -168,3 +168,63 @@ async def test_watch_xp_levels_only_equipped_pet_once_globally(monkeypatch, tmp_
             assert (await connection.fetchone("SELECT pet_xp FROM recap_daily WHERE broadcaster_id=''"))[0] == 115
             assert (await connection.fetchone("SELECT SUM(amount) FROM recap_counts WHERE kind='pet_minutes'"))[0] == 26
             assert (await connection.fetchone("SELECT COUNT(*) FROM recap_categories WHERE category='Music'"))[0] == 12
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [False, True])
+async def test_overlapping_passive_starts_cannot_outlive_stop(monkeypatch, tmp_path, shutdown):
+    entered, release, tick = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    workers = set()
+
+    async def pause_recap(connection):
+        entered.set()
+        await release.wait()
+        return False
+
+    async def run(channel, stream):
+        workers.add(asyncio.current_task())
+        await tick.wait()
+        await service.award_interval(channel, stream)
+
+    monkeypatch.setattr(passive_module.recap_events, "enabled", pause_recap)
+    async with asqlite.create_pool(str(tmp_path / "workers.db")) as database:
+        service = PassivePointsService(None, database, None, None, None)
+        service._run = run
+        service.award_interval = AsyncMock()
+        first = asyncio.create_task(service.start_for_stream("channel", "live"))
+        await asyncio.wait_for(entered.wait(), 2)
+        duplicate = asyncio.create_task(service.start_for_stream("channel", "live"))
+        stop = asyncio.create_task(service.stop() if shutdown else service.stop_for_stream("channel"))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(first, duplicate, stop)
+        tick.set()
+        await asyncio.sleep(0)
+        assert not service.tasks
+        assert all(worker.done() for worker in workers)
+        service.award_interval.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_passive_start_allows_restart(monkeypatch, tmp_path):
+    entered = asyncio.Event()
+
+    async def pause_recap(connection):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(passive_module.recap_events, "enabled", pause_recap)
+    async with asqlite.create_pool(str(tmp_path / "restart.db")) as database:
+        service = PassivePointsService(None, database, None, None, None)
+        start = asyncio.create_task(service.start_for_stream("channel", "old"))
+        await asyncio.wait_for(entered.wait(), 2)
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await start
+        assert not service.tasks
+        monkeypatch.setattr(passive_module.recap_events, "enabled", AsyncMock(return_value=False))
+        await asyncio.wait_for(service.start_for_stream("channel", "new"), 2)
+        worker = service.tasks["channel"]
+        assert not worker.done()
+        await service.stop()
+        assert worker.cancelled()
