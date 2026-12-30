@@ -284,3 +284,156 @@ async def test_retry_only_definite_rejections(upload, status):
     async with u.app.db.acquire() as db:
         row = await db.fetchone("SELECT message_id FROM discord_stream_posts")
         assert row[0] == ("92" if status == 400 else None)
+
+
+async def test_worker_disabled_and_missing_dependencies(upload, monkeypatch):
+    worker = upload.trigger
+    worker.retry_pending = AsyncMock()
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "DISCORD_MEDIA_ENABLED", False)
+        await worker.start()
+        assert worker._worker is None
+    for name in ("discord", "budget", "lookup", "videos_list", "services"):
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, name, None)
+            await worker.start()
+            assert worker._worker is None
+    worker.retry_pending.assert_not_awaited()
+
+
+async def test_worker_restarts_after_quota_and_survives_tick_failure(upload, monkeypatch):
+    u = upload
+    u.transport.side_effect = UploadQuotaExceeded()
+    await u.post()
+    u.transport.side_effect = None
+    u.transport.reset_mock()
+    clock = NOW
+    ticks = asyncio.Queue()
+    advance = asyncio.Event()
+
+    async def sleep(seconds):
+        ticks.put_nowait(seconds)
+        await advance.wait()
+        advance.clear()
+
+    worker = UploadTrigger(u.app.bot.services, DiscordStreams(), u.budget, u.links.get,
+                           u.transport, now=lambda: clock, sleep=sleep)
+    original = worker.retry_pending
+    worker.retry_pending = AsyncMock(side_effect=RuntimeError())
+    try:
+        await asyncio.gather(worker.start(), worker.start())
+        assert await asyncio.wait_for(ticks.get(), 2) == 60
+        worker.retry_pending.assert_awaited_once()
+        worker.retry_pending = original
+        clock += timedelta(days=1)
+        advance.set()
+        assert await asyncio.wait_for(ticks.get(), 2) == 60
+        u.transport.assert_awaited_once()
+        u.app.session.post.assert_called_once()
+        monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", False)
+        advance.set()
+        await asyncio.wait_for(worker._worker, 2)
+        assert ticks.empty()
+    finally:
+        await worker.stop()
+
+
+async def test_worker_cancelled_lookup_resumes_after_lease(upload):
+    u = upload
+    u.transport.return_value = {"items": []}
+    await u.post()
+    started = asyncio.Event()
+
+    async def blocked(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    u.trigger.now = lambda: NOW + timedelta(minutes=2)
+    u.transport.side_effect = blocked
+    try:
+        await u.trigger.start()
+        await asyncio.wait_for(started.wait(), 2)
+    finally:
+        await u.trigger.stop()
+    u.app.session.post.assert_not_called()
+    assert not u.trigger.lock.locked()
+    u.transport.side_effect = None
+    u.transport.return_value = {"items": [video(VIDEO)]}
+    assert await u.trigger.retry_pending() == 0
+    u.trigger.now = lambda: NOW + timedelta(minutes=5)
+    assert await u.trigger.retry_pending() == 1
+    u.app.session.post.assert_called_once()
+
+
+async def test_lookup_failure_cannot_starve_next_page(upload):
+    u = upload
+    u.transport.return_value = {"items": []}
+    await u.post()
+    async with u.app.db.acquire() as db:
+        await db.executemany("""
+            INSERT INTO youtube_upload_inbox (broadcaster_id,channel_id,binding,video_id,retry_until)
+            VALUES ('bad', ?, 'old', ?, ?)
+        """, [(CHANNEL, str(i), int(NOW.timestamp()) + 3600) for i in range(100)])
+
+    def lookup(owner):
+        if owner == "bad":
+            raise RuntimeError()
+        return u.links.get(owner)
+
+    u.trigger.lookup = lookup
+    u.trigger.now = lambda: NOW + timedelta(minutes=2)
+    u.transport.return_value = {"items": [video(VIDEO)]}
+    assert await u.trigger.retry_pending() == 0
+    assert await u.trigger.retry_pending() == 1
+    u.app.session.post.assert_called_once()
+
+
+async def test_service_lifecycle_injects_only_shared_budget_and_stops_before_chat(upload):
+    from bot.services.container import ServiceContainer
+    from unittest.mock import MagicMock
+
+    u = upload
+    service = ServiceContainer.__new__(ServiceContainer)
+    service.db = u.app.db
+    service.broadcasters = u.app.bot.services.broadcasters
+    service.discord = DiscordStreams("[]")
+    service._upload_lookup = None
+    service._videos_list = None
+    service.upload_trigger = None
+    service._start_command_cleanup = MagicMock()
+    service._stop_command_cleanup = AsyncMock()
+    for name in ("timers", "ads", "shoutouts", "league", "live_chat", "raid_bosses",
+                 "automatic_shoutouts", "passive_points", "stream_logs"):
+        setattr(service, name, SimpleNamespace(start=AsyncMock(), stop=AsyncMock()))
+    service.raid_bosses.start_holiday_clock = MagicMock()
+    service.live_chat.discovery_budget = u.budget
+    await service.start()
+    assert service.upload_trigger is None
+    service._upload_lookup, service._videos_list = u.links.get, u.transport
+    service.live_chat._youtube_budget_failed = False
+    service.live_chat.discovery_budget = None
+    await service.start()
+    assert service.upload_trigger is None
+    service.live_chat.discovery_budget = u.budget
+    service.live_chat._youtube_budget_failed = True
+    await service.start()
+    assert service.upload_trigger is None
+    service.live_chat._youtube_budget_failed = False
+    await service.start()
+    worker = service.upload_trigger
+    try:
+        assert worker.budget is u.budget and worker.discord is service.discord
+        task = worker._worker
+        assert task and not task.done()
+        await service.start()
+        assert service.upload_trigger is worker and worker._worker is task
+
+        async def stopped():
+            assert task.done() and service.upload_trigger is None
+        service.live_chat.stop.side_effect = stopped
+    finally:
+        await service.stop()
+    await worker.start()  # A queued start cannot revive the detached worker.
+    assert task.done() and worker._worker is None
+    u.transport.assert_not_awaited()
+    u.app.session.post.assert_not_called()
