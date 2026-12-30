@@ -8,7 +8,7 @@ The [working version](config/version.py) is **20.0.0** on `release/20.0.0` (stag
 
 ### Discord integration preview
 
-This branch preserves the [Discord delivery safeguards](docs/discord-streams.md), announcement settings, media inbox, viewer linking and private read-only points and profile commands. Activation remains disabled. No webhook destinations, subscriptions, grants or registrations are required. Version 20 has no shared UAT deployment.
+This branch preserves the [Discord delivery safeguards](docs/discord-streams.md), announcement settings, media inbox, viewer linking and private read-only points and profile commands. Each destination requires explicit opt-in. Delivery and account linking remain disabled. Version 20 has no shared UAT deployment.
 
 Migrations 102–106 retain their original numbers and schema on both branches. Carry later v19 fixes forward selectively, preserving the Discord modules and their tests. Do not import the v19 removal commit or replay these migrations. Reconcile future migration numbers against the current registry before review. Activation, retention and public release require separate approval.
 

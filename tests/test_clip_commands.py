@@ -296,3 +296,36 @@ async def test_clip_diagnostics_report_fatal_http_error(caplog):
         await ClipService(bot).wait_for_clip("channel", "clip-1", 60)
     assert "status=401 retryable=False" in caplog.text
     assert "outcome=http_error attempts=1 empty=0 errors=1" in caplog.text
+
+
+@pytest.mark.parametrize("creator, owner, slug, suffix, enabled, accepted", [
+    ("31", "31", "clip-1", "", True, True),
+    ("89", "31", "clip-1", "", True, True),
+    ("90", "31", "clip-1", "", True, False),
+    ("31", "32", "clip-1", "", True, False),
+    ("31", "31", "clip-2", "", True, False),
+    ("31", "31", "clip-1", "/edit", True, False),
+    ("31", "31", "clip-1", "", False, False),
+])
+async def test_command_clip_provenance(monkeypatch, creator, owner, slug, suffix, enabled, accepted):
+    from bot.services.stream.discord import DiscordStreams
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "BOT_ID", "89")
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", enabled)
+    bot, ctx = FakeCommandBot(), FakeContext()
+    ctx.broadcaster.id = "31"
+    activate_profile("31", ChannelProfile(channel_name="channel", globals=GlobalCommandDefaults(enabled=True, clips=True)))
+    sender = bot.services.discord = DiscordStreams()
+    sender._media = AsyncMock()
+    clip = SimpleNamespace(id=slug, url="https://clips.twitch.tv/" + slug + suffix, title="channel clipped by alice",
+                           broadcaster=SimpleNamespace(id=owner), creator=SimpleNamespace(id=creator))
+    bot.clip_service.wait_for_clip = AsyncMock(return_value=clip)
+    command = ClipCommands(bot)
+    await command.clip.callback(command, ctx)
+    assert ctx.messages == ["@alice caught that! " + clip.url]
+    if accepted:
+        sender._media.assert_awaited_once_with(bot.services, "31", "clip", [("clip-1", "channel", "Stream highlight")],
+                                              "https://clips.twitch.tv/")
+    else:
+        sender._media.assert_not_awaited()

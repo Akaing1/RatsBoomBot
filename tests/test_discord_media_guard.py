@@ -31,6 +31,9 @@ async def test_verified_creator_and_independent_clip_consent(app, monkeypatch):
         await db.execute("UPDATE discord_destinations SET events=?, revision=revision+1", (json.dumps(events),))
     await sender.published_clip(services, "31", clip)
     app.session.post.assert_not_called()
+    await sender.published_clip(services, "31", dict(clip, creator_id="31"))
+    await sender.published_clip(services, "31", dict(clip, creator_id="31"), command_id=clip["id"])
+    app.session.post.assert_not_called()
     viewer = dict(clip, creator_id="90")
     await asyncio.gather(*(DiscordStreams().published_clip(services, "31", viewer) for _ in range(10)))
     assert app.session.post.call_count == 1
@@ -98,3 +101,15 @@ async def test_media_disabled_on_entry_and_during_lookup(app, monkeypatch):
     app.session.post.assert_not_called()
     async with app.db.acquire() as db:
         assert not await db.fetchone("SELECT 1 FROM discord_stream_posts")
+
+
+async def test_confirmed_command_clip_does_not_repeat_requester(app, monkeypatch):
+    monkeypatch.setattr(settings, "DISCORD_MEDIA_ENABLED", True)
+    _, clip = await enable_clips(app)
+    clip.update(creator_id="31", title="Channel clipped by alice")
+    for _ in range(2):
+        await DiscordStreams().published_clip(app.bot.services, "31", clip, command_id=clip["id"])
+    app.session.post.assert_called_once()
+    payload = app.session.post.call_args.kwargs["json"]
+    assert "alice" not in payload["content"] and "Stream highlight" in payload["content"]
+    assert clip["url"] in payload["content"] and payload["flags"] == 4

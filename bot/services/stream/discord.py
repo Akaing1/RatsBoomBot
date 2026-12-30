@@ -136,21 +136,32 @@ class DiscordStreams:
         await self._media(services, link.broadcaster_id, "upload", uploads,
                           "https://www.youtube.com/watch?v=", link, deadline, is_current, routes)
 
-    async def published_clip(self, services, owner, clip):
+    async def published_clip(self, services, owner, clip, *, command_id=None):
         """Accept a completed Get Clips result, never a create request or edit link."""
         from config.settings import settings
         creator = clip.get("creator_id")
         bot = settings.BOT_ID
         if not all(isinstance(value, str) and ID.fullmatch(value) for value in (creator, bot)):
             return
-        kind = "clip" if creator == bot else "viewer_clip"
         slug = clip.get("id")
+        # !clip uses the broadcaster token. Only the matching Create Clip receipt
+        # distinguishes that result from an independently created owner clip.
+        if command_id is not None:
+            if command_id != slug or creator not in (owner, bot):
+                return
+            kind = "clip"
+        elif creator == owner:
+            return
+        else:
+            kind = "clip" if creator == bot else "viewer_clip"
         if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", slug):
             return
         base = "https://clips.twitch.tv/"
         if clip.get("broadcaster_id") == owner and clip.get("url") == base + slug:
+            # A command-generated Twitch title can contain the requester's login.
+            title = "Stream highlight" if kind == "clip" else clip.get("title")
             await self._media(services, owner, kind,
-                              [(slug, clip.get("broadcaster_name") or "Streamer", clip.get("title"))], base)
+                              [(slug, clip.get("broadcaster_name") or "Streamer", title)], base)
 
     async def _media(self, services, owner, kind, items, base, link=None, deadline=None, is_current=None, routes=None):
         from config.settings import settings
@@ -232,6 +243,8 @@ class DiscordStreams:
                 return
 
         payload = {"content": route.content or f"{login} is live! https://www.twitch.tv/{login}", "allowed_mentions": {"parse": []}}
+        if key[1].startswith("clip:"):
+            payload["flags"] = 4  # SUPPRESS_EMBEDS prevents a Twitch title preview.
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
             for attempt in range(3):
                 if not await self._ready():

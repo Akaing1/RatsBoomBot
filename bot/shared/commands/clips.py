@@ -5,6 +5,7 @@ from twitchio.ext import commands
 from bot.profiles import GlobalCommandGroup, get_active_profile, render_profile_message
 from bot.services.engagement import ClipInProgressError, ClipOnCooldownError
 from bot.shared.commands.helpers import get_context_broadcaster_id, is_global_group_enabled
+from config.settings import settings
 
 LOGGER = logging.getLogger("RatBoomBot")
 
@@ -69,6 +70,16 @@ class ClipCommands(commands.Component):
 
         message = render_profile_message(config.messages.success, username=username, clip_url=clip.url, duration=duration)
         await ctx.send(message)
+        sender = getattr(services, "discord", None)
+        if settings.DISCORD_MEDIA_ENABLED and sender is not None and created_clip.id:
+            try:
+                await sender.published_clip(services, broadcaster_id, {
+                    "id": clip.id, "url": clip.url, "title": clip.title,
+                    "creator_id": clip.creator.id, "broadcaster_id": clip.broadcaster.id,
+                    "broadcaster_name": profile.channel_name,
+                }, command_id=created_clip.id)
+            except Exception:
+                LOGGER.warning("[Clips] Discord announcement unavailable.")
         LOGGER.info("[Clips] User %s created a %d-second clip %s for broadcaster %s.", username, duration, created_clip.id, broadcaster_id)
 
     @staticmethod
