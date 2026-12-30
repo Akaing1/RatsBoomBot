@@ -22,6 +22,7 @@ from bot.services.channels.dashboard_activity import DashboardActivityHistory
 from bot.services.channels.stream_together import StreamTogetherService
 from bot.services.channels import youtube_live_chat_pb2
 from bot.services.channels.youtube_discovery import DiscoveryBudget, Permit
+from bot.services.stream.youtube_announcement import LiveBinding, verified_live
 from config.settings import settings
 from web.shared.youtube_oauth import YOUTUBE_API_URL, YOUTUBE_TOKEN_URL, YouTubeChannel, YouTubeTokenResponse, fetch_youtube_channel
 
@@ -192,6 +193,7 @@ class LiveChatService:
         self._youtube_manual: dict[str, Permit] = {}
         self._youtube_wakes: dict[str, asyncio.Event] = {}
         self.active_youtube_chat_ids: dict[str, str] = {}
+        self._youtube_announcements: dict[str, asyncio.Task] = {}
         self.widget_tokens: dict[str, str] = {}
         self.token_broadcasters: dict[str, str] = {}
         self.messages: dict[str, deque[UnifiedChatMessage]] = defaultdict(lambda: deque(maxlen=250))
@@ -298,6 +300,7 @@ class LiveChatService:
         await self.activity_history.flush()
         tasks = tuple(self.tasks.values()) + tuple(self.seventv_tasks.values()) + tuple(self.twitch_badge_tasks.values())
 
+        tasks += tuple(self._youtube_announcements.values())
         if self.seventv_global_task is not None:
             tasks += (self.seventv_global_task,)
 
@@ -1589,6 +1592,7 @@ class LiveChatService:
                 await self.stop_youtube_for_twitch_stream(owner)
 
     def _forget_youtube_discovery(self, owner):
+        self._cancel_youtube_announcement(owner)
         self._youtube_independent.discard(owner)
         self._youtube_manual.pop(owner, None)
         wake = self._youtube_wakes.pop(owner, None)
@@ -2017,6 +2021,7 @@ class LiveChatService:
                     retry_delay = min(300, retry_delay * 2)
                 finally:
                     if not resume_stream:
+                        self._cancel_youtube_announcement(broadcaster_id)
                         self.active_youtube_chat_ids.pop(broadcaster_id, None)
                 await self._wait_youtube(broadcaster_id, delay, discovering=known_chat_id is None)
         finally:
@@ -2030,6 +2035,47 @@ class LiveChatService:
         next_reset = (pacific_now + timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0)
         return max(60.0, (next_reset.astimezone(UTC) - pacific_now.astimezone(UTC)).total_seconds())
 
+    def _cancel_youtube_announcement(self, owner):
+        task = self._youtube_announcements.get(owner)
+        if task is not None:
+            task.cancel()
+
+    def _live_announcement_sender(self, owner):
+        if (self.started and settings.DISCORD_MEDIA_ENABLED and settings.DISCORD_WEBHOOK_KEY
+                and self.discovery_budget is not None and not self._youtube_budget_failed
+                and owner in self._youtube_independent and owner not in self.youtube_reauth_required):
+            return getattr(getattr(self.bot, "services", None), "discord", None)
+        return None
+
+    def _queue_youtube_announcement(self, sender, link, generation, chat_id, item):
+        owner = link.broadcaster_id
+        previous = self._youtube_announcements.get(owner)
+        if previous is not None and not previous.done():
+            return
+
+        def current():
+            connection = self.connections.get(owner)
+            return (self._live_announcement_sender(owner) is sender
+                    and self.active_youtube_chat_ids.get(owner) == chat_id
+                    and self.youtube_generation(owner) == generation
+                    and connection is not None and connection.channel_id == link.channel_id
+                    and connection.connected_at == link.connected_at)
+
+        async def announce():
+            try:
+                async with asyncio.timeout(30):
+                    await verified_live(sender, self.bot.services, link, item, is_current=current)
+            except Exception:
+                LOGGER.warning("[Live Chat] Discord live announcement unavailable.")
+
+        def finished(task):
+            if self._youtube_announcements.get(owner) is task:
+                self._youtube_announcements.pop(owner)
+
+        task = asyncio.create_task(announce(), name="youtube-live-announcement")
+        self._youtube_announcements[owner] = task
+        task.add_done_callback(finished)
+
     async def _find_active_live_chat(self, broadcaster_id: str) -> str | None:
         self._check_youtube_link(broadcaster_id)
         permit = self._youtube_manual.pop(broadcaster_id, None)
@@ -2039,6 +2085,16 @@ class LiveChatService:
         failed = True
         try:
             params = dict(permit.params) if permit else {"part": "id,snippet", "broadcastStatus": "active", "broadcastType": "all"}
+            sender = self._live_announcement_sender(broadcaster_id)
+            link = None
+            if (sender is not None and permit and not permit.legacy
+                    and permit.owner == self._youtube_owner(broadcaster_id)
+                    and params.get("broadcastStatus") == "active"):
+                connection = self.connections.get(broadcaster_id)
+                if connection and connection.connected_at:
+                    link = LiveBinding(broadcaster_id, connection.channel_id, connection.connected_at)
+                    generation = self.youtube_generation(broadcaster_id)
+                    params["part"] = "id,snippet,status"
             response = await self._youtube_get(
                 broadcaster_id, "/liveBroadcasts", {**params, "maxResults": 10},
                 **({"permit": permit} if permit else {}),
@@ -2058,6 +2114,11 @@ class LiveChatService:
                         raise
         if permit and due is None:
             raise YouTubeBudgetPause("The YouTube discovery settings changed.")
+        # Only the watcher that attaches this exact chat can authorize delivery.
+        items = response.get("items", [])
+        if (link and live_chat_id and isinstance(items, list) and len(items) == 1
+                and not response.get("nextPageToken") and self._live_announcement_sender(broadcaster_id) is sender):
+            self._queue_youtube_announcement(sender, link, generation, live_chat_id, items[0])
         if not live_chat_id and broadcaster_id in self._youtube_independent:
             await self._youtube_upcoming(broadcaster_id)
         return live_chat_id
