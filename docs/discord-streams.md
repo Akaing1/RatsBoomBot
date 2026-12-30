@@ -3,11 +3,17 @@
 The existing Twitch EventSub connection supplies stream starts. The new handler
 returns immediately with an empty route list. It adds no subscriptions, OAuth
 scopes or Discord gateway connection. Environment variables cannot enable it.
-This candidate has no streamer controls or active announcement destinations.
+The staged settings require explicit opt-in for each destination and event.
+No Discord grants, subscriptions or destinations are provisioned by default.
+
+Upload retries require a healthy shared YouTube budget, an injected subscription
+lookup and a video lookup. With those prerequisites and the media gate enabled,
+one worker checks up to 100 inbox entries per tick and waits a minute between ticks.
+This branch leaves the callback unregistered and the worker off.
 
 Mocked tests verify that a destination must match both the guild and channel,
 redirects and mentions are disabled, and duplicate stream starts are suppressed.
-UAT checks the empty default with a synthetic start and verifies the ledger
+The test suite checks the empty default with a synthetic start and verifies the ledger
 schema without reading viewer records.
 
 Migration 102 keys each delivery by broadcaster, stream, guild and channel.
@@ -16,6 +22,12 @@ can lose a notification because replay could otherwise duplicate a successful
 send. The transport retries transient lookups, connection failures before
 sending and rate limits up to three total attempts. Waits over 30 seconds skip
 the event. Other processes and clients do not share the limiter.
+
+Only a confirmed Twitch clip matching the command receipt and broadcaster
+can trigger the command announcement path. The bot uses a neutral title and
+suppresses Discord previews. Opening the public Twitch link can still reveal
+the original title, including the requester’s name. Viewer clips have their
+own opt-in. Both categories share duplicate protection.
 
 References: [webhook API](https://docs.discord.com/developers/resources/webhook)
 and [rate limits](https://docs.discord.com/developers/topics/rate-limits).
