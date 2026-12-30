@@ -154,7 +154,7 @@ for (const width of [1440, 768, 720, 390, 320]) {
 }
 
 for (const width of [1440, 320]) {
-    test('Owner reaches private analytics from Communities at ' + width, {
+    test('Owner retains dashboard without unfinished analytics in Communities at ' + width, {
         skip: !chromium || !fs.existsSync(executablePath || ''),
     }, async t => {
         const pages = profiles();
@@ -178,10 +178,8 @@ for (const width of [1440, 320]) {
         else await open.press('Enter');
         const rail = page.locator('#viewer-rail');
         assert.ok(await rail.getByRole('link', {name: /Streamer Dashboard/}).isVisible());
-        const link = rail.getByRole('link', {name: /Analytics/});
-        if (width < 600) await link.tap();
-        else await link.press('Enter');
-        await page.waitForURL('https://viewer.test/me/analytics');
+        assert.equal(await page.locator('a[href*="/analytics"]').count(), 0);
+        await page.goto('https://viewer.test/me/analytics');
         assert.ok(await page.getByText('No chat activity recorded', {exact:false}).isVisible());
         assert.equal(await page.locator('a[href^="/me/analytics/community"]').count(), 0);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

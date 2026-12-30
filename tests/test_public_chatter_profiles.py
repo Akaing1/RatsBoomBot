@@ -263,7 +263,7 @@ def test_sign_in_from_public_profile_keeps_account_available(monkeypatch) -> Non
                 assert "<h2>Mod Bar</h2>" in returned.text
             else:
                 assert "Streamer Dashboard" in signed_in.text
-                assert "/me/analytics" in signed_in.text
+                assert "/me/analytics" not in signed_in.text
                 assert "<h2>Mod Bar</h2>" in signed_in.text
                 assert "Sign out" in signed_in.text
                 assert "chatter-account-intro" not in signed_in.text
