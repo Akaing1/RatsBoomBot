@@ -70,6 +70,24 @@ test('call cards use balanced rows, expand with bottom mini previews, and preser
                     return rows.map(row => row.count);
                 });
                 assert.deepEqual(rows, expected[count], `${count} participants use the requested rows`);
+                if (count === 2) {
+                    const active = () => page.locator('.stream-call-player .raid-preview-player');
+                    assert.equal(await active().count(), 2, 'Two sufficiently large split-view cards play simultaneously');
+                    const starts = await page.evaluate(() => created.length);
+                    await page.evaluate(() => cards.update(model.slice(0, 2).map(guest => ({...guest}))));
+                    assert.equal(await page.evaluate(() => created.length), starts, 'Refreshing the split view preserves both players');
+                    await page.evaluate(() => cards.update(model.slice(0, 2).map((guest, i) => ({...guest, test_mode: i === 1}))));
+                    assert.equal(await active().count(), 1, 'A simulated participant never starts a real player');
+                    await page.evaluate(() => cards.update(model.slice(0, 2)));
+                    assert.equal(await active().count(), 2);
+                    await page.getByRole('button', {name: 'Person 2 options', exact: true}).click();
+                    await page.getByRole('menuitem', {name: 'Hide video', exact: true}).click();
+                    assert.equal(await active().count(), 1, 'Hiding one participant does not stop the other player');
+                    assert.equal(await active().first().textContent(), 'Playing person1');
+                    await page.getByRole('button', {name: 'Person 2 options', exact: true}).click();
+                    await page.getByRole('menuitem', {name: 'Show video', exact: true}).click();
+                    assert.equal(await active().count(), 2);
+                }
             }
             await page.screenshot({path: '.data/stream-call-grid-six.png'});
             const second = page.locator('.stream-call-card[data-user-id="2"]');
@@ -115,13 +133,14 @@ test('call cards use balanced rows, expand with bottom mini previews, and preser
             assert.deepEqual(refreshDuringExpansion, {
                 animating: true, thumbnail: 'https://images.test/stream.svg?refresh=1', label: 'Return to split view'
             }, 'Refreshing a thumbnail keeps the current expansion and updates the image');
-            await page.waitForFunction(() => created.length === 1);
+            await second.locator('.raid-preview-player').waitFor();
+            const stopsBeforeHide = await page.evaluate(() => destroyed.length);
             await page.getByRole('button', {name: 'Person 2 options', exact: true}).click();
             await page.getByRole('menuitem', {name: 'Hide video', exact: true}).click();
-            assert.deepEqual(await page.evaluate(() => destroyed), ['person2'], 'Hiding an expanded video stops its player');
+            assert.deepEqual(await page.evaluate(start => destroyed.slice(start), stopsBeforeHide), ['person2'], 'Hiding an expanded video stops its player');
             await page.getByRole('button', {name: 'Person 2 options', exact: true}).click();
             await page.getByRole('menuitem', {name: 'Show video', exact: true}).click();
-            await page.waitForFunction(() => created.length === 2);
+            await second.locator('.raid-preview-player').waitFor();
             const stacked = await page.locator('.stream-call-grid').evaluate(grid => {
                 const selected = grid.querySelector('.is-selected').getBoundingClientRect();
                 const rest = [...grid.querySelectorAll('.stream-call-card:not(.is-selected)')].map(card => card.getBoundingClientRect());

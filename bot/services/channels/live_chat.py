@@ -399,7 +399,8 @@ class LiveChatService:
         data = getattr(payload, kind, None)
         if data is None and kind.startswith("shared_chat_"):
             data = getattr(payload, kind.replace("shared_chat_", "shared_", 1), None)
-        details = notification_details(kind, getattr(payload, "system_message", ""), data)
+        details = notification_details(kind, getattr(payload, "system_message", ""), data,
+                                       shared=is_shared_message(payload))
         if details is None:
             return None
         return self.publish_twitch(payload, notice=details)

@@ -74,6 +74,55 @@ def test_dashboard_and_preview_share_notification_display(kind, data, label):
     assert rendered["message"] == "hello"
 
 
+@pytest.mark.parametrize("kind", ["sub", "resub", "sub_gift", "community_sub_gift",
+                                  "gift_paid_upgrade", "prime_paid_upgrade", "pay_it_forward"])
+@pytest.mark.parametrize("prefix,source", [("shared_chat_", None), ("shared_chat_", "3"), ("", "3")])
+def test_other_channel_subscription_notices_are_not_published(kind, prefix, source):
+    service = LiveChatService(None)
+    service.publish = Mock(wraps=service.publish)
+    service._save_community_activity = Mock()
+    notice_type = prefix + kind
+    payload = notice_payload(notice_type)
+    if source is not None:
+        payload.source_broadcaster = SimpleNamespace(id=source)
+    assert service.publish_twitch_notification(payload) is None
+    service.publish.assert_not_called()
+    service._save_community_activity.assert_not_called()
+    assert service.history("1") == []
+    event = {"notice_type": notice_type, "broadcaster_user_id": "1",
+             "source_broadcaster_user_id": source, "message": {"text": "hello"}, notice_type: {}}
+    assert chat_event("channel.chat.notification", event) is None
+
+
+@pytest.mark.parametrize("kind", ["sub", "resub", "sub_gift", "community_sub_gift",
+                                  "gift_paid_upgrade", "prime_paid_upgrade"])
+def test_own_channel_subscription_notices_still_display_with_source_metadata(kind):
+    service = LiveChatService(None)
+    payload = notice_payload(kind)
+    payload.source_broadcaster = payload.broadcaster
+    message = service.publish_twitch_notification(payload)
+    assert message.notice_type == kind
+    assert not message.is_shared
+    assert len(service.history("1")) == 1
+    event = {"notice_type": kind, "broadcaster_user_id": "1", "source_broadcaster_user_id": "1",
+             "message": {"text": "hello"}, kind: {}}
+    assert chat_event("channel.chat.notification", event)["message"]["notice_type"] == kind
+
+
+def test_shared_announcements_still_display_with_source_metadata():
+    service = LiveChatService(None)
+    payload = notice_payload("shared_chat_announcement")
+    payload.source_broadcaster = SimpleNamespace(id="3")
+    message = service.publish_twitch_notification(payload)
+    assert message.notice_type == "announcement"
+    assert message.is_shared
+    event = {"notice_type": "shared_chat_announcement", "broadcaster_user_id": "1",
+             "source_broadcaster_user_id": "3", "message": {"text": "hello"}}
+    rendered = chat_event("channel.chat.notification", event)["message"]
+    assert rendered["notice_type"] == "announcement"
+    assert rendered["is_shared"]
+
+
 def test_watch_streak_needs_no_new_sdk_fields_and_unhandled_notices_are_ignored():
     service = LiveChatService(None)
     payload = notice_payload("watch_streak")
