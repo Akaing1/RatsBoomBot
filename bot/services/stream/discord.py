@@ -136,7 +136,7 @@ class DiscordStreams:
         await self._media(services, link.broadcaster_id, "upload", uploads,
                           "https://www.youtube.com/watch?v=", link, deadline, is_current, routes)
 
-    async def published_clip(self, services, owner, clip, *, command_id=None):
+    async def published_clip(self, services, owner, clip, *, command_id=None, routes=None, is_current=None):
         """Accept a completed Get Clips result, never a create request or edit link."""
         from config.settings import settings
         creator = clip.get("creator_id")
@@ -160,8 +160,13 @@ class DiscordStreams:
         if clip.get("broadcaster_id") == owner and clip.get("url") == base + slug:
             # A command-generated Twitch title can contain the requester's login.
             title = "Stream highlight" if kind == "clip" else clip.get("title")
+            guards = {}
+            if routes is not None:
+                if kind != "viewer_clip":
+                    return
+                guards = {"routes": routes, "is_current": is_current}
             await self._media(services, owner, kind,
-                              [(slug, clip.get("broadcaster_name") or "Streamer", title)], base)
+                              [(slug, clip.get("broadcaster_name") or "Streamer", title)], base, **guards)
 
     async def _media(self, services, owner, kind, items, base, link=None, deadline=None, is_current=None, routes=None):
         from config.settings import settings
@@ -189,8 +194,12 @@ class DiscordStreams:
             rows = await connection.fetchall(
                 "SELECT * FROM discord_destinations WHERE broadcaster_id=? AND revoking=0", (owner,))
         for row in rows:
-            if routes is not None and (row["id"], row["revision"], row["guild_id"], row["channel_id"]) not in routes:
-                continue
+            if routes is not None:
+                identity = (row["id"], row["revision"], row["guild_id"], row["channel_id"])
+                if kind == "viewer_clip":
+                    identity += (row["webhook_id"],)
+                if identity not in routes:
+                    continue
             try:
                 event = json.loads(row["events"]).get(kind, {})
                 if event.get("enabled") is not True:
