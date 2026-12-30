@@ -12,10 +12,36 @@
     font:600 14px/1.35 system-ui,sans-serif;
 }
 .viewer-controls form {margin:0}
-.viewer-layout .viewer-controls .chatter-search {order:0;flex:1 1 300px;max-width:410px;min-width:0}
+.site-header .viewer-controls .chatter-search {order:0;flex:1 1 290px;max-width:410px;min-width:0}
 .viewer-controls .chatter-search input {min-width:0;flex:1;min-height:44px;font-size:16px}
 .viewer-controls .button:hover {background:#302b41}
-.viewer-layout .viewer-controls {margin-bottom:8px}
+.site-header .viewer-controls {margin:0; min-width:0; justify-content:flex-end}
+.chatter-profile-page .site-header {flex-wrap:wrap}
+.chatter-profile-page .site-header-actions {flex-wrap:wrap}
+.site-header .viewer-controls .chatter-search input {width:0}
+@media (min-width:700px) {
+    .site-header .viewer-controls {flex-wrap:nowrap}
+    .site-header .viewer-controls .chatter-search {flex:0 0 auto;width:auto}
+    .site-header .viewer-controls .chatter-search input {width:clamp(150px, 18vw, 260px)}
+}
+.chatter-profile-page .site-header .button {min-height:44px}
+@media (min-width:700px) and (max-width:1000px) {
+    .chatter-profile-page .site-header {gap:10px; padding-left:14px}
+    .chatter-profile-page .site-header-brand {gap:6px}
+    .chatter-profile-page .site-header-brand strong {font-size:14px}
+    .chatter-profile-page .site-header-actions, .site-header .viewer-controls {gap:6px}
+    .chatter-profile-page .site-header .button, .site-header .viewer-controls #rail-toggle {font-size:13px; padding:8px}
+    .chatter-profile-page .site-header-actions {display:contents}
+    .chatter-profile-page .site-header-actions > a:first-child {margin-left:auto}
+    .site-header .viewer-controls {flex:1 1 0; max-width:405px}
+    .site-header .viewer-controls .chatter-search {flex:1 1 0; max-width:225px}
+    .site-header .viewer-controls .chatter-search input {width:0; padding-inline:8px}
+    .site-header .viewer-controls > :not(.chatter-search) {flex:none}
+    .site-header .chatter-channel-back {order:3;flex-basis:100%}
+}
+@media (max-width:699px) {
+    .site-header .viewer-controls {flex:1 0 100%}
+}
 .viewer-help {line-height:1.5;margin:0 0 16px;color:#ced4df;font-size:14px}
 .viewer-layout :focus-visible {outline:3px solid #94ceff;outline-offset:3px}
 .viewer-layout .chatter-profile-hero {
@@ -70,10 +96,12 @@
     .viewer-picker select {flex:1;min-width:130px}
     .viewer-layout .chatter-tabs button {font-size:13px}
 }
+@media(max-width:630px){
+    .site-header .viewer-controls .chatter-search {flex-basis:100%;max-width:none}
+}
 @media(max-width:480px){
     .viewer-controls {gap:5px}
     .viewer-controls .button, .viewer-controls #rail-toggle {padding:8px;font-size:13px}
-    .viewer-layout .viewer-controls .chatter-search {flex-basis:100%;max-width:none}
     .viewer-layout .chatter-profile-hero {padding:12px;gap:10px}
     .viewer-layout .chatter-profile-avatar {width:52px;height:52px;font-size:25px}
     .viewer-layout .chatter-profile-hero .chatter-pet {display:grid;grid-template-columns:auto 1fr;column-gap:10px;text-align:left;justify-items:start}

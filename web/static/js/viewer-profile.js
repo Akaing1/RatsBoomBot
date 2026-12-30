@@ -110,11 +110,13 @@
     parse(globalPath, AbortSignal.timeout(10000)).then(page => {
         const layout = page.querySelector('.viewer-layout');
         if (!layout || !layout.querySelector('#viewer-content') || !initial.isConnected) return;
-        const login = document.querySelector('.chatter-channel-auth');
-        if (login) layout.querySelector('.viewer-controls > a')?.replaceWith(login);
-        const back = document.querySelector('.chatter-channel-back');
-        if (back) layout.querySelector('.viewer-controls').append(back);
-        document.querySelector('.site-header form[action="/me/logout"]')?.remove();
+        const controls = page.querySelector('.site-header .viewer-controls');
+        const actions = document.querySelector('.site-header-actions');
+        if (!controls || !actions) return;
+        const login = actions.querySelector('.chatter-channel-auth');
+        if (login) controls.querySelector('a[href^="/me/connect?"]')?.replaceWith(login);
+        actions.querySelector('form[action="/me/logout"]')?.remove();
+        actions.querySelector('a[href="/patch-notes"]').after(controls);
         initial.replaceWith(layout);
         bind();
         document.dispatchEvent(new Event('viewer-shell'));

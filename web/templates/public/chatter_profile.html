@@ -16,10 +16,11 @@
 <body class="chatter-profile-page profile-page{% if account_mode %} account-page{% endif %}">
     {% from "shared/public_header.html" import public_header with context %}
     {% call public_header("Chatter profiles") %}
-{% endcall %}
+        {% include 'viewer/profile_controls.html' %}
+    {% endcall %}
 
 <div class="mod-account-layout account-layout viewer-layout">
-    {% include 'viewer/profile_controls.html' %}
+    <p class="viewer-help">Use <strong>!me</strong> for your profile or <strong>!stats</strong> for this community. Add @username to look up another chatter.</p>
     <main class="chatter-profile-content" data-viewer="{{ profile.identity.login }}" data-owner="{{ 1 if account_mode else 0 }}">
         <header class="chatter-profile-hero">
             {% if profile.identity.profile_image_url %}<img class="chatter-profile-avatar" src="{{ profile.identity.profile_image_url }}" alt="{{ profile.identity.display_name }} Twitch profile picture">{% else %}<div class="chatter-profile-avatar">{{ profile.identity.display_name[0] | upper }}</div>{% endif %}
