@@ -104,6 +104,17 @@ async def test_owner_chat_ranges_and_isolation(tmp_path, monkeypatch):
             await client.get("/test-login?channel=a")
             month = await client.get(path + "?days=30")
             assert "<dd>29</dd>" in month.text and month.text.count("data-day=") == 30
+            original = analytics.observations
+
+            async def revoke_during_query(*args):
+                report = await original(*args)
+                await revoke_viewer_session(db, month_token)
+                return report
+
+            with monkeypatch.context() as scope:
+                scope.setattr(analytics, "observations", revoke_during_query)
+                denied = await client.get("/me/analytics")
+                assert denied.status_code == 403 and "Music" not in denied.text
             await client.get("/test-login?channel=b")
             assert '/me/analytics' not in (await client.get("/chatters/alice")).text
             assert "No chat activity recorded" in (await client.get(path)).text
@@ -123,6 +134,7 @@ async def test_index_upgrade_rollback_and_bounded_plan(tmp_path, monkeypatch):
             scope.setattr(migration_runner, "MIGRATIONS", MIGRATIONS[:107])
             await run_migrations(db)
             async with db.acquire() as conn:
+                await conn.execute("BEGIN")  # Seed the disposable fixture in one transaction.
                 await conn.executemany("""
                     INSERT INTO recap_daily(user_id,day,broadcaster_id,messages)
                     VALUES (?,date('2026-12-28',?),?,?)

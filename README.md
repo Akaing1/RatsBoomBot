@@ -14,10 +14,17 @@ Migrations 102–106 retain their original numbers and schema on both branches. 
 
 The 20.0.0 staging candidate adds migration 107 for inert Google identity binding
 (`YOUTUBE_OPENID_ENABLED=false`) and private owner-scoped analytics indexes in
-migrations 108–109 over existing data. Google permissions are unchanged; no
-grants are revoked, and no new collection, directory, Favorites, viewer counts,
-viewing duration, public data, or sharing path is enabled. The owner-only view
-remains protected at `/me/analytics`, with its navigation hidden in both v19 and v20. Restore the link after review of the Analytics Hub views, local reporting windows and concise notes. Discover and Favorites still require opt-in, privacy and retention approval. Activation beyond this
+migrations 108–109 over existing data. Google permissions are unchanged and no grants are revoked.
+
+The standalone Analytics Hub is available to verified channel owners by direct
+URL at `/me/analytics`. The profile link remains hidden. The 7- and 30-day
+views use existing reporting days, with boundaries displayed in local time.
+They show messages, unique and returning chatters, streams first observed,
+redeem claims and category samples. Command totals are annual. The hub adds
+no tracking or sharing. Duration, audience history, Discover and Favorites
+remain unavailable.
+
+Activation beyond this
 candidate requires owner approval, OAuth and privacy/security review,
 migration-order verification, and the normal CI/UAT gates.
 
