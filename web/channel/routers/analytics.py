@@ -78,6 +78,12 @@ async def observations(db, owner, today, days):
                 commands=commands["total"], year=today.year)
 
 
+async def _require_owner(request, services, owner):
+    if (viewer_user_id(request) != owner or getattr(request.state, "channel_access", None) is not None
+            or not await streamer_dashboard_url(request, services, owner)):
+        raise HTTPException(403, "Only the channel owner can view analytics.")
+
+
 @router.get("/me/analytics")
 @router.get("/channel/analytics")
 async def analytics(request: Request, days: int = 7):
@@ -87,9 +93,7 @@ async def analytics(request: Request, days: int = 7):
     bot, db = get_bot(), get_db()
     if not bot or not bot.services or db is None:
         raise HTTPException(503, "Analytics unavailable.")
-    if (getattr(request.state, "channel_access", None) is not None
-            or not await streamer_dashboard_url(request, bot.services, owner)):
-        raise HTTPException(403, "Only the channel owner can view analytics.")
+    await _require_owner(request, bot.services, owner)
     if days not in (7, 30):
         raise HTTPException(422, "Select 7 or 30 days.")
     today = datetime.now(UTC).date()
@@ -99,6 +103,8 @@ async def analytics(request: Request, days: int = 7):
         for i, row in enumerate(activity["series"]):
             activity["series"][i] = dict(row, streams=observed["streams"].get(row["day"], ""),
                                          claims=observed["claims"].get(row["day"], ""))
+    # A session or broadcaster may have been revoked while the report was running.
+    await _require_owner(request, bot.services, owner)
     return templates.TemplateResponse(
         request=request, name="channel/analytics.html",
         context={"activity": activity, "days": days, "observed": observed},

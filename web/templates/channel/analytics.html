@@ -3,68 +3,110 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Private analytics · RatsBoomBot</title>
+<title>Analytics Hub · RatsBoomBot</title>
 <link rel="stylesheet" href="/static/css/analytics.css?v={{ deployment_stamp() }}">
 <script src="/static/js/analytics.js?v={{ deployment_stamp() }}" defer></script>
 </head>
 <body>
-<main class="chat-insights">
-    <header><a href="/me">‹ My account</a><small>Private · Channel owner</small></header>
-    <h1>Channel analytics</h1>
-    <nav aria-label="Date range">
-        {% for value in (7, 30) %}
-        <a href="?days={{ value }}"{% if value == days %} aria-current="true"{% endif %}>Last {{ value }} days</a>
+<aside>
+    <a class="brand" href="/me"><img src="/assets/NinjaDoro.ico" width="34" height="34" alt="">RatsBoomBot</a>
+    <nav aria-label="Analytics views">
+        <small>Analytics Hub</small>
+        {% for key, title, icon in [('overview','Overview','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'), ('streams','Twitch Stats','M3 3v18h18 M6 15l5-6 4 3 6-7'), ('chat','Community Analytics','M3 4h18v13H9l-6 4z M8 9h8 M8 13h5')] %}
+        <a href="?days={{ days }}&amp;view={{ key }}" data-view="{{ key }}">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ icon }}"/></svg>{{ title }}
+        </a>
         {% endfor %}
     </nav>
+</aside>
+<main class="chat-insights">
+    <header><a href="/me">‹ My account</a><small>Private · Channel owner</small></header>
+    <div class="top">
+        <div><h1>Overview</h1>
+        {% if activity and activity.series %}<small class="report-range" data-start="{{ activity.series[0].day }}" data-end="{{ activity.series[-1].day }}"></small>{% endif %}</div>
+        <nav aria-label="Date range">
+            {% for value in (7, 30) %}
+            <a href="?days={{ value }}" data-days="{{ value }}"{% if value == days %} aria-current="true"{% endif %}>{{ value }} days</a>
+            {% endfor %}
+        </nav>
+    </div>
     {% if activity is none %}
     <p>Chat analytics aren’t available yet. Try again later.</p>
     {% else %}
-    {% if not activity.messages %}<p>No chat activity recorded in this range. Try a different date range.</p>{% endif %}
-    <dl>
-        {% for label, number in [('Messages', activity.messages), ('Unique chatters', activity.unique), ('Returning chatters', activity.returning)] %}
-        <div><dt>{{ label }}</dt><dd>{{ "{:,}".format(number) if activity.messages else "—" }}</dd></div>
+    {% if not activity.messages %}<p class="chat-total">No chat activity recorded in this range. Try a different date range.</p>{% endif %}
+    <dl class="panel"{% if not observed %} data-chat-only{% endif %}>
+        {% for label, number, note in [('Messages', activity.messages, 'Recorded in chat'), ('Unique chatters', activity.unique, 'Spoke at least once'), ('Returning chatters', activity.returning, 'Spoke on 2+ reporting days')] %}
+        <div class="chat-total"><dt>{{ label }}</dt><dd>{{ "{:,}".format(number) if activity.messages else "—" }}</dd><small>{{ note }}</small></div>
         {% endfor %}
         {% if observed %}
-        <div><dt>Streams first seen</dt><dd>{{ observed.streams.values()|sum or "—" }}</dd></div>
-        <div><dt>Redeem claims</dt><dd>{{ observed.claims.values()|sum or "—" }}</dd></div>
+        <div class="stream-total"><dt>Streams</dt><dd>{{ observed.streams.values()|sum or "—" }}</dd><small>First seen in range</small></div>
+        <div class="chat-total"><dt>Redeem claims</dt><dd>{{ observed.claims.values()|sum or "—" }}</dd><small>Recorded rewards</small></div>
         {% endif %}
     </dl>
-    <p>Returning chatters spoke on at least two UTC days. Chatters exclude silent viewers. Imports and counter corrections can add messages.</p>
+    <div class="grid">
     {% if activity.messages or (observed and (observed.streams or observed.claims)) %}
-    <section class="chat-panel">
+    <section class="panel chat-panel">
         <h2>Daily activity</h2>
         <div role="group" aria-label="Chart metric">
             {% for metric, label in [('messages','Messages'), ('chatters','Chatters'), ('streams','Streams first seen'), ('claims','Redeem claims')] %}
             {% if activity.series|selectattr(metric)|list %}<button type="button" data-metric="{{ metric }}">{{ label }}</button>{% endif %}
             {% endfor %}
         </div>
-        <p>Days follow UTC. Today is incomplete. Gaps mean no records.</p>
-        <output aria-live="polite"></output>
-        <div class="chat-bars" role="group" aria-label="Daily results">
-            {% for row in activity.series %}
-            <button type="button" data-day="{{ row.day }}" data-messages="{{ row.messages }}" data-chatters="{{ row.chatters }}" data-streams="{{ row.streams }}" data-claims="{{ row.claims }}">
-                <span></span><time datetime="{{ row.day }}">{{ row.day[-2:] }}</time>
-            </button>
-            {% endfor %}
+        <div class="plot">
+            <div class="chart-tip" aria-hidden="true" hidden></div>
+            <div class="chat-bars" role="group" aria-label="Daily results">
+                {% for row in activity.series %}
+                <button type="button" data-day="{{ row.day }}" data-messages="{{ row.messages }}" data-chatters="{{ row.chatters }}" data-streams="{{ row.streams }}" data-claims="{{ row.claims }}">
+                    <span></span><time datetime="{{ row.day }}">{{ row.day[-2:] }}</time>
+                </button>
+                {% endfor %}
+            </div>
         </div>
-        <small>Tap a day or use the arrow keys to inspect it.</small>
+        <div class="inspection">
+            <select aria-label="Inspect reporting day"></select>
+            <output aria-live="polite"></output>
+        </div>
+        <small>Tap a day or use the arrow keys. Gaps mean no records.</small>
+        <small class="report-window">Select a day to see its reporting period.</small>
     </section>
-    {% endif %}
+    {% else %}<section class="panel"><h2>Daily activity</h2><p>No daily records for this period.</p></section>{% endif %}
     {% if observed %}
-    <div class="observations">
-        <section><h2>Stream activity</h2>
-        {% if observed.latest %}<p>Last observed start <time data-local datetime="{{ observed.latest }}">in this period</time></p>{% endif %}
-        <p>We count each stream when first detected. Complete durations aren’t recorded.</p>
-        <p>Claims count recorded rewards, not every redemption request.</p></section>
-        <section><h2>Sampled categories</h2>
-        {% for row in observed.categories %}<p>{{ row.category }} · {{ row.samples }} sample{{ 's' if row.samples != 1 }}</p>
-        {% else %}<p>No category samples recorded.</p>{% endfor %}
-        <small>Up to five categories from loyalty checks. Samples don’t measure airtime.</small></section>
-        <section><h2>Commands · {{ observed.year }} UTC</h2>
-        <strong>{{ "{:,}".format(observed.commands) if observed.commands else "No commands recorded" }}</strong>
-        <p>Only annual totals are available. The date filter doesn’t apply here.</p></section>
-    </div>
+    <section class="panel categories">
+        <h2>Sampled categories</h2>
+        {% if observed.categories %}
+        <div class="ring" aria-hidden="true"><b>{{ observed.categories|sum(attribute='samples') }}</b> samples</div>
+        {% for row in observed.categories %}<div class="category" data-count="{{ row.samples }}"><i></i>{{ row.category }} <b>{{ row.samples }}</b></div>{% endfor %}
+        <small>Top five by loyalty checks. Counts don’t measure airtime.</small>
+        {% else %}<p>No category samples recorded.</p>{% endif %}
+    </section>
     {% else %}<p>Stream and reward reports aren’t available yet.</p>{% endif %}
+    </div>
+    {% if observed %}
+    <div class="details">
+        <section class="panel streams"><h2>Stream activity</h2>
+        {% if observed.latest %}<p>Last detected <time data-local datetime="{{ observed.latest }}">in this period</time></p>{% else %}<p>No streams first observed in this range.</p>{% endif %}
+        <small>Complete stream durations and audience history are unavailable.</small></section>
+        <section class="panel community"><h2>Commands · {{ observed.year }}</h2>
+        <strong>{{ "{:,}".format(observed.commands) if observed.commands else "No commands recorded" }}</strong>
+        <small>Annual total. The day filter doesn’t apply.</small></section>
+    </div>
+    {% endif %}
+    {% if activity.messages or (observed and (observed.streams or observed.claims)) %}
+    <details class="panel breakdown">
+        <summary>Daily breakdown</summary>
+        <table>
+            <thead><tr><th>Day starts</th><th>Messages</th><th>Chatters</th><th>Streams</th><th>Claims</th></tr></thead>
+            <tbody>{% for row in activity.series|reverse %}
+            <tr>
+                <th scope="row"><time data-local datetime="{{ row.day }}T00:00:00Z">{{ row.day }}</time></th>
+                {% for key in ['messages','chatters','streams','claims'] %}<td>{{ "{:,}".format(row[key]) if row[key] else "—" }}</td>{% endfor %}
+            </tr>
+            {% endfor %}</tbody>
+        </table>
+        <small>Days cover 24 hours. The latest is incomplete. A dash means no record.</small>
+    </details>
+    {% endif %}
+    <p class="note chat-total">Chatters exclude silent viewers. Imports and corrections can affect totals.</p>
     {% endif %}
 </main>
 </body>

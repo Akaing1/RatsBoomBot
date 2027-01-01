@@ -1,70 +1,130 @@
-.chat-insights {
-    --accent: #65f0c3;
-    margin: 0 auto;
-    width: min(100%, 1060px);
-    color: #f2f5ff;
-    padding: clamp(10px, 2vw, 30px);
-    background: #0c101a;
-    border-radius: 20px;
-}
-.chat-insights h1 { font-size: clamp(26px, 3vw, 42px); letter-spacing: -.04em; }
-.chat-insights :is(small, p, dt) { color: #b0bcd3; line-height: 1.5; }
-.chat-insights :is(nav, [role=group]) { display: flex; gap: 6px; flex-wrap: wrap; }
-.chat-insights :is(a, button) {
-    font: inherit;
-    color: inherit;
-    background: #202b40;
-    border: 1px solid #40506b;
-    border-radius: 9px;
-    padding: 9px 12px;
-    min-height: 44px;
-    cursor: pointer;
-    text-decoration: none;
-}
-.chat-insights :is([aria-current], [aria-pressed=true]) { border-color: var(--accent); color: var(--accent); }
-.chat-insights :focus-visible { outline: 3px solid #ffe08f; outline-offset: 1px; }
-.chat-insights dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; }
-.chat-insights dl div, .chat-panel {
-    border-radius: 16px;
-    padding: clamp(12px, 2vw, 24px);
-    border: 1px solid #343f56;
-    background: linear-gradient(145deg, #202c42, #131b2a);
-    box-shadow: 0 10px 28px #0004;
-}
-.chat-insights dd { margin: 0; font-size: 30px; font-weight: 750; color: var(--accent); }
-.chat-panel[data-series=chatters] { --accent: #c1b1ff; }
-.chat-panel output { display: block; color: var(--accent); font-variant-numeric: tabular-nums; min-height: 3em; }
-.chat-insights .chat-panel .chat-bars { flex-wrap: nowrap; overflow-x: auto; padding: 5px; }
-.chat-insights .chat-bars button {
-    display: flex;
-    flex: 1 0 32px;
-    flex-direction: column;
-    justify-content: end;
-    align-items: center;
-    padding: 3px;
-    height: 210px;
-    background: #10182a;
-    font-size: 13px;
-}
-.chat-bars button span {
-    width: 80%;
-    height: calc(var(--height) * .86);
-    border-radius: 5px;
-    background: linear-gradient(var(--accent), #42649a);
-    opacity: .74;
-}
-.chat-bars [aria-pressed=true] span { opacity: 1; }
-@media (prefers-reduced-motion: no-preference) {
-    .chat-bars span { transition: height .18s ease, opacity .12s; }
-}
 * {box-sizing:border-box}
-body {background:#0c101a;color:#f2f5ff;font:16px/1.5 system-ui,sans-serif;margin:0}
-.chat-insights header {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.chat-insights a {display:inline-flex;align-items:center;text-decoration:none}
-.chat-insights h2 {font-size:1.12rem;margin:0 0 12px}
-.chat-insights .observations {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px;margin-top:18px}
-.observations section {padding:20px;background:#162138;border:1px solid #364563;border-radius:16px;overflow-wrap:anywhere}
-.observations strong {font-size:1.5rem;color:#65f0c3}
-.chat-insights .chat-bars button {flex-basis:42px}
-.chat-panel[data-series=streams] {--accent:#ffcc83}
+body {
+    --accent:#65f0c3; --muted:#b0bcd3; --line:#343f56;
+    background:radial-gradient(ellipse at 80% 0,#192740,transparent 65%),#0c101a;
+    color:#f2f5ff; font:15px/1.5 system-ui,sans-serif; margin:0; min-height:100vh;
+}
+a, button {font:inherit; color:inherit; text-decoration:none; cursor:pointer}
+a, [data-metric] {display:inline-flex; align-items:center; gap:10px; min-height:44px}
+button {border:0; background:transparent}
+:focus-visible {outline:3px solid #ffe08f; outline-offset:1px}
+aside {position:fixed; inset:0 auto 0 0; width:238px; padding:26px 18px; background:#101624; border-right:1px solid var(--line); overflow:auto}
+.brand {font-size:19px; font-weight:750; letter-spacing:-.6px}
+aside nav {display:grid; gap:7px; margin-top:32px}
+aside small {text-transform:uppercase; letter-spacing:1.6px; font-size:11px; margin:0 12px 6px}
+aside svg {width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.75}
+nav a, [data-metric] {border:1px solid transparent; border-radius:9px; padding:7px 11px; font-size:14px; color:#dce5f8}
+nav a:hover, [data-metric]:hover {background:#283951}
+nav [aria-current], [data-metric][aria-pressed=true] {background:#19393a; color:var(--accent); border-color:#307267}
+main {max-width:1500px; margin-left:238px; padding:0 clamp(18px,3vw,54px) 30px}
+header, .top, .top nav, .category {display:flex; align-items:center; justify-content:space-between; gap:10px}
+header {border-bottom:1px solid var(--line); padding:15px 0}
+header a {font-weight:650}
+header a:hover, strong, time[data-local] {color:var(--accent)}
+small, dt, .note, p {color:var(--muted)}
+small {display:block; font-size:13px}
+h1,h2,p,dl,dd {margin:0}
+h1 {font-size:clamp(30px,3vw,42px); letter-spacing:-.05em}
+h2 {font-size:18px; margin-bottom:12px}
+.top {margin:22px 0; flex-wrap:wrap}
+.top nav {gap:4px; padding:3px; border-radius:12px; border:1px solid var(--line); background:#111a2a}
+.panel {
+    padding:22px; border:1px solid #35435e; border-radius:18px; min-width:0;
+    background:linear-gradient(135deg,#202d45,#161f31); box-shadow:0 16px 38px #0003,inset 0 1px #ffffff08;
+}
+dl.panel {display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); padding-inline:8px; row-gap:16px}
+dl div {padding:0 16px; border-left:1px solid #394761; overflow-wrap:anywhere}
+dl div:first-child {border:0}
+dt {font-size:14px}
+dd, strong {font-size:clamp(24px,2.2vw,34px); font-weight:720; letter-spacing:-.03em}
+dl div:first-child dd {color:var(--accent)}
+.grid,.details {display:grid; grid-template-columns:minmax(0,2.3fr) minmax(240px,1fr); gap:18px; margin-top:18px}
+.grid > :only-child {grid-column:1/-1}
+.details {grid-template-columns:1fr 1fr}
+.details small,.categories small,.note {margin-top:10px}
+.note {font-size:13px}
+.chat-panel[data-series=chatters] {--accent:#b9aaff}
+.chat-panel[data-series=streams] {--accent:#ffbc80}
 .chat-panel[data-series=claims] {--accent:#87cdff}
+.chat-panel [aria-label="Chart metric"] {display:flex; flex-wrap:wrap; gap:4px}
+[data-metric] {padding:6px 9px; gap:6px; font-size:13px}
+[data-metric]::before,.category i {content:''; display:block; width:9px; height:9px; border-radius:50%; background:var(--color,#65f0c3); flex:none}
+[data-metric=chatters] {--color:#b9aaff}
+[data-metric=streams] {--color:#ffbc80}
+[data-metric=claims] {--color:#87cdff}
+.plot {margin:18px 0 10px; position:relative; padding-left:38px}
+.plot::before {content:attr(data-peak); position:absolute; top:0; left:0; color:var(--muted); font-size:12px}
+.chat-bars {overflow-x:auto; display:flex; scrollbar-width:thin; padding-top:8px}
+.chat-bars button {
+    position:relative; flex:1 0 24px; height:200px; padding:0; font-size:11px; color:var(--muted);
+    background:repeating-linear-gradient(#37445c 0 1px,transparent 1px 25%) top / 100% 88% no-repeat;
+}
+.chat-bars button:is(:hover,:focus-visible,[aria-pressed=true]) {background-color:#ffffff10; color:white; outline-offset:-3px}
+.chat-bars time {position:absolute; bottom:0; inset-inline:0}
+.chat-bars span {position:absolute; bottom:12%; width:48%; left:26%; height:calc(var(--height)*.88); background:linear-gradient(var(--accent),#477093); border-radius:4px 4px 0 0}
+[data-series=messages] .chat-bars span {background:linear-gradient(#65f0c352,#65f0c306); width:100%; left:0}
+[data-series=messages] span[data-point]::before {
+    content:''; position:absolute; top:-3px; left:calc(50% - 3px); width:6px; height:6px;
+    background:var(--accent); border-radius:50%;
+}
+.chat-bars svg {position:absolute; left:50%; bottom:12%; width:100%; height:88%; overflow:visible; pointer-events:none; z-index:1}
+.chat-bars line {stroke:var(--accent); stroke-width:2; vector-effect:non-scaling-stroke}
+output {display:block; font-variant-numeric:tabular-nums; font-size:14px; background:#101a2b; padding:12px; border-radius:10px; margin-bottom:10px}
+.ring {width:152px; aspect-ratio:1; border-radius:50%; display:grid; place-content:center; margin:14px auto; text-align:center; position:relative; isolation:isolate; font-size:13px}
+.ring::before {content:''; position:absolute; inset:14px; border-radius:50%; background:#192438; z-index:-1}
+.ring b {font-size:28px}
+.category {padding:5px 0; font-size:14px; overflow-wrap:anywhere}
+.category b {margin-left:auto}
+@media(max-width:1100px) {
+    aside {position:static; width:auto; padding:10px 18px; border-bottom:1px solid var(--line)}
+    aside nav {display:flex; margin:6px 0 0; flex-wrap:wrap}
+    aside small {display:none}
+    main {margin:0}
+    .panel {padding:16px}
+    .grid,.details {gap:12px}
+    dl div {padding:0 10px}
+    dl.panel {grid-template-columns:repeat(auto-fit,minmax(115px,1fr))}
+}
+@media(max-width:740px) {
+    main {padding:0 12px 20px}
+    aside {padding:8px 12px}
+    aside nav {flex-wrap:nowrap; gap:4px}
+    aside nav a {padding:5px; font-size:12px; text-align:center; justify-content:center; flex:1}
+    aside svg {display:none}
+    header {padding:3px 0}
+    header small {font-size:11px}
+    .top {margin:12px 0}
+    .grid,.details {grid-template-columns:1fr}
+    dl.panel {grid-template-columns:repeat(2,1fr); padding:14px 4px}
+    dl div:nth-child(odd) {border:0}
+    .chat-bars button {flex-basis:32px}
+    .plot {padding-left:30px}
+    .panel {padding:13px}
+}
+[hidden], body[data-view=streams] .chat-total, body[data-view=chat] .stream-total {display:none}
+body[data-view=streams] dl div {border-left:0}
+body[data-view=chat] .chat-panel, .details section:has(+ [hidden]), .details [hidden] + section {grid-column:1/-1}
+@media(prefers-reduced-motion:no-preference) {
+    .chat-bars span {transition:height .15s ease}
+    .chat-bars button, nav a, [data-metric] {transition:background-color .15s ease}
+}
+body[data-view=streams] [data-chat-only] {display:none}
+.chart-tip {
+    position:absolute; top:0; z-index:2; pointer-events:none;
+    width:min(235px,100%); padding:10px 12px; background:#0c1220;
+    border:1px solid #516583; box-shadow:0 8px 20px #0005; border-radius:10px;
+    color:white; font-size:13px;
+}
+.inspection {display:flex; align-items:center; gap:10px; margin:10px 0}
+.inspection output {margin:0; flex:1}
+.inspection select {
+    font:inherit; font-size:13px; min-height:44px; max-width:100%; padding:6px;
+    border-radius:9px; color:#e5ebf8; border:1px solid #4c5e7d; background:#192538;
+}
+.breakdown {margin-top:18px; overflow:auto}
+summary {cursor:pointer; font-weight:650; font-size:17px; padding:10px 0}
+table {width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums}
+th,td {padding:12px; text-align:right; border-top:1px solid var(--line); white-space:nowrap}
+th:first-child {text-align:left}
+thead {font-size:13px; color:var(--muted)}
+@media(max-width:900px) {.inspection {align-items:stretch; flex-direction:column}}
