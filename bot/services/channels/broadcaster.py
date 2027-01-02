@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from storage.stream_samples import StreamSamples
 from storage.stream_categories import record_stream_category, setup_stream_categories
 
 LOGGER = logging.getLogger("RatBoomBot")
@@ -40,6 +41,7 @@ class BroadcasterService:
     def __init__(self, bot, broadcaster_ids: list[str], *, db=None):
         self.bot = bot
         self.db = db
+        self.samples = StreamSamples()
         self._stream_categories: dict[str, StreamCategoryObservation] = {}
         self.broadcasters: dict[str, Broadcaster] = {}
 
@@ -86,6 +88,7 @@ class BroadcasterService:
     def remove_broadcaster(self, broadcaster_id: str) -> bool:
         broadcaster_id = str(broadcaster_id)
         broadcaster = self.broadcasters.pop(broadcaster_id, None)
+        self.samples.interrupt(broadcaster_id)
         self._stream_categories.pop(broadcaster_id, None)
 
         if broadcaster is None:
@@ -226,6 +229,7 @@ class BroadcasterService:
                 broadcaster.is_live = False
                 broadcaster.viewer_count = 0
                 broadcaster.stream_started_at = None
+                self.samples.interrupt(broadcaster_id)
                 # A failed lookup is not proof of a continuous offline period.
                 broadcaster.offline_since = None
                 continue
@@ -234,6 +238,7 @@ class BroadcasterService:
             broadcaster.viewer_count = int(getattr(stream, "viewer_count", 0) or 0) if stream is not None else 0
             broadcaster.stream_started_at = getattr(stream, "started_at", None) if stream is not None else None
             if self.db is not None and self.broadcasters.get(broadcaster_id) is broadcaster:
+                await self.samples.observe(self.db, broadcaster_id, stream, int(time.time()))
                 await self._observe_stream_category(broadcaster_id, stream)
 
             if broadcaster.is_live:
@@ -289,6 +294,7 @@ class BroadcasterService:
         if is_live:
             broadcaster.offline_since = None
         else:
+            self.samples.interrupt(str(broadcaster_id))
             if broadcaster.offline_since is None:
                 broadcaster.offline_since = datetime.now(UTC)
             broadcaster.viewer_count = 0

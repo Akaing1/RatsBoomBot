@@ -26,6 +26,14 @@ remain unavailable.
 Migration 110 prepares empty, disabled directory tables. In isolated tests, verified
 streamer owners can list only their Twitch name and link. Bookmarks stay private.
 Withdrawing a listing invalidates saved links and removes incoming bookmarks.
+Migration 111 prepares empty stream-day aggregates. Sampling is hard-disabled.
+A separate explicit owner opt-in allowlist is empty. Neither directory consent
+nor signing in authorizes sampling. Review consent and retention before enabling.
+Existing Twitch refreshes can supply at most one reading per stream per reporting
+minute. Peak and arithmetic mean describe samples only. Coverage joins adjacent
+observations up to 120 seconds apart within one reporting day and process.
+It excludes missed starts, ends, restarts and longer gaps. No history is inferred.
+Capture stops at 366 stream-day rows per channel without automatic deletion.
 
 Activation beyond this
 candidate requires owner approval, OAuth and privacy/security review,

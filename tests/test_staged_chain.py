@@ -9,7 +9,7 @@ from storage.migrations import MIGRATIONS, Migration
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [108, 109, 110])
+@pytest.mark.parametrize("version", [108, 109, 110, 111])
 async def test_staged_upgrade_interrupted_after_ddl(tmp_path, monkeypatch, version):
     step = MIGRATIONS[version - 1]
 
@@ -38,4 +38,5 @@ async def test_staged_upgrade_interrupted_after_ddl(tmp_path, monkeypatch, versi
             assert (await conn.fetchone("SELECT completed FROM youtube_upload_inbox"))[0] == 1
             for table in ("analytics_visibility", "analytics_favorites"):
                 assert bool(await conn.fetchone("SELECT 1 FROM sqlite_master WHERE name=?", (table,))) == (version >= 110)
+            assert bool(await conn.fetchone("SELECT 1 FROM sqlite_master WHERE name='stream_samples'")) == (version >= 111)
             assert (await conn.fetchone("PRAGMA integrity_check"))[0] == "ok"

@@ -89,7 +89,14 @@
     <div class="details">
         <section class="panel streams"><h2>Stream activity</h2>
         {% if observed.latest %}<p>Last detected <time data-local datetime="{{ observed.latest }}">in this period</time></p>{% else %}<p>No streams first observed in this range.</p>{% endif %}
-        <small>Complete stream durations and audience history are unavailable.</small></section>
+        {% if samples and samples.count %}
+        <p>Sampled peak <strong>{{ samples.peak }}</strong> · Mean <strong>{{ samples.mean }}</strong> viewers</p>
+        <p>{{ samples.count }} snapshot{{ "s" if samples.count != 1 }} across {{ samples.streams }} stream{{ "s" if samples.streams != 1 }}</p>
+        {% if samples.seconds %}<p>Partial coverage {{ samples.seconds // 60 }}m {{ samples.seconds % 60 }}s</p>{% endif %}
+        <small>One reading per sampled minute. Coverage counts gaps up to two minutes within a reporting day. Full duration is unknown.</small>
+        {% elif samples %}<p>No audience samples recorded in this range.</p>
+        {% else %}<small>Complete stream durations and audience history are unavailable.</small>{% endif %}
+        {% if samples and samples.capped %}<small>Sampling paused at the storage limit.</small>{% endif %}</section>
         <section class="panel community"><h2>Commands · {{ observed.year }}</h2>
         <strong>{{ "{:,}".format(observed.commands) if observed.commands else "No commands recorded" }}</strong>
         <small>Annual total. The day filter doesn’t apply.</small></section>

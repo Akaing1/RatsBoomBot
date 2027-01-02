@@ -92,6 +92,18 @@ async def test_owner_chat_ranges_and_isolation(tmp_path, monkeypatch):
             assert '<strong>17</strong>' in page.text
             assert 'data-streams="1" data-claims="1"' in page.text
             assert (await client.get("/me/analytics")).status_code == 200
+            with monkeypatch.context() as capture:
+                samples = analytics.stream_samples
+                capture.setattr(samples, "ENABLED", True)
+                capture.setattr(samples, "OPTED_IN", frozenset({"a", "other"}))
+                async with db.acquire() as conn:
+                    for channel, peak in [("a", 42), ("other", 9988)]:
+                        await conn.execute("INSERT INTO stream_samples VALUES (?,date('now'),'stream',unixepoch(),1,?,?,0)", (channel, peak, peak))
+                report = await client.get("/me/analytics?broadcaster_id=other")
+                assert "Sampled peak <strong>42" in report.text and "9988" not in report.text
+                assert "Full duration is unknown" in report.text
+                capture.setattr(samples, "OPTED_IN", frozenset())
+                assert "Sampled peak" not in (await client.get("/me/analytics")).text
             owner_page = await client.get("/chatters/alice")
             assert 'href="/me/analytics"' not in owner_page.text and 'Streamer Dashboard' in owner_page.text
             active.pop("a")
