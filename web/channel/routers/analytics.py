@@ -3,12 +3,14 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request
 
+from web.channel.routers import community
 from web.viewer.auth import viewer_user_id
 from web.viewer.routers import streamer_dashboard_url
 from web.shared.common import templates
 from web.state import get_bot, get_db
 
 router = APIRouter()
+router.include_router(community.router)
 
 CHAT_SQL = """
 WITH chat AS (
@@ -107,6 +109,6 @@ async def analytics(request: Request, days: int = 7):
     await _require_owner(request, bot.services, owner)
     return templates.TemplateResponse(
         request=request, name="channel/analytics.html",
-        context={"activity": activity, "days": days, "observed": observed},
+        context={"directory_enabled": community.ENABLED, "activity": activity, "days": days, "observed": observed},
         headers={"Cache-Control": "private, no-store"}, status_code=503 if activity is None else 200,
     )
