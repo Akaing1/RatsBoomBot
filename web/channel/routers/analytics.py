@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, HTTPException, Request
 
 from web.channel.routers import community
+from storage import stream_samples
 from web.viewer.auth import viewer_user_id
 from web.viewer.routers import streamer_dashboard_url
 from web.shared.common import templates
@@ -105,10 +106,11 @@ async def analytics(request: Request, days: int = 7):
         for i, row in enumerate(activity["series"]):
             activity["series"][i] = dict(row, streams=observed["streams"].get(row["day"], ""),
                                          claims=observed["claims"].get(row["day"], ""))
+    samples = await stream_samples.report(db, owner, today, days) if observed else None
     # A session or broadcaster may have been revoked while the report was running.
     await _require_owner(request, bot.services, owner)
     return templates.TemplateResponse(
         request=request, name="channel/analytics.html",
-        context={"directory_enabled": community.ENABLED, "activity": activity, "days": days, "observed": observed},
+        context={"directory_enabled": community.ENABLED, "activity": activity, "days": days, "observed": observed, "samples": samples},
         headers={"Cache-Control": "private, no-store"}, status_code=503 if activity is None else 200,
     )
