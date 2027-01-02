@@ -17,6 +17,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ icon }}"/></svg>{{ title }}
         </a>
         {% endfor %}
+        {% if directory_enabled %}
+        <a href="/me/analytics/community">Discover</a>
+        <a href="/me/analytics/community?favorites=true">Favorites</a>
+        {% endif %}
     </nav>
 </aside>
 <main class="chat-insights">

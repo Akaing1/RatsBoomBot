@@ -1,0 +1,82 @@
+{% set path = '/me/analytics/community' %}
+{% set tab = 'true' if favorites else 'false' %}
+{% macro fields(action) %}
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="binding" value="{{ binding }}">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <input type="hidden" name="favorites" value="{{ tab }}">
+    <input type="hidden" name="q" value="{{ q }}">
+    <input type="hidden" name="action" value="{{ action }}">
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ 'Favorites' if favorites else 'Discover' }} · RatsBoomBot</title>
+<link rel="stylesheet" href="/static/css/analytics.css?v={{ deployment_stamp() }}">
+<link rel="stylesheet" href="/static/css/community.css?v={{ deployment_stamp() }}">
+</head>
+<body>
+<main class="chat-insights community">
+    <header><a href="/me/analytics">‹ Analytics Hub</a><small>Signed-in streamers</small></header>
+    <h1>Streamer community</h1>
+    {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+    <div class="directory">
+        <section aria-label="Browse streamers">
+            <nav aria-label="Community">
+                <a href="{{ path }}"{% if not favorites %} aria-current="page"{% endif %}>Discover</a>
+                <a href="{{ path }}?favorites=true"{% if favorites %} aria-current="page"{% endif %}>Favorites</a>
+            </nav>
+            <p>Only streamers who opt in appear here. Favorites are private and don’t follow anyone on Twitch.</p>
+            <form role="search" method="get" action="{{ path }}">
+                <input type="hidden" name="favorites" value="{{ tab }}">
+                <label for="community-login">Find a streamer by Twitch login</label>
+                <input id="community-login" type="search" maxlength="32" name="q" value="{{ q }}" autocapitalize="none" spellcheck="false">
+                <button type="submit">Search</button>
+                {% if q %}<a href="{{ path }}?favorites={{ tab }}">Clear</a>{% endif %}
+            </form>
+            <ul>
+            {% for entry in entries %}
+                <li>
+                    <a href="https://www.twitch.tv/{{ entry.login }}" rel="noreferrer noopener" target="_blank">
+                        <strong>{{ entry.display }}</strong> @{{ entry.login }}
+                    </a>
+                    <form method="post" action="{{ path }}">
+                        {{ fields('remove' if entry.saved else 'save') }}
+                        <input type="hidden" name="listing" value="{{ entry.listing }}">
+                        <button type="submit" aria-label="{{ 'Remove' if entry.saved else 'Save' }} @{{ entry.login }} {{ 'from' if entry.saved else 'to' }} favorites">{{ 'Remove' if entry.saved else 'Save' }}</button>
+                    </form>
+                </li>
+            {% else %}
+                <li>{% if next_url %}No matches on this page. Continue to search more listings.
+                    {% elif q %}No matches. Clear the search or try another login.
+                    {% elif favorites %}No favorites yet. Choose Save in Discover to add a streamer.
+                    {% else %}No other streamers are listed yet.{% endif %}</li>
+            {% endfor %}
+            </ul>
+            {% if next_url %}<a href="{{ next_url }}">Next page →</a>{% endif %}
+        </section>
+        <section class="chat-panel">
+            <h2>Your listing · {{ 'Listed' if listed else 'Hidden' }}</h2>
+            {% if listed %}
+            <p>Other signed-in streamers see your Twitch name and channel link only.</p>
+            <p>Removing your listing clears it from everyone’s favorites.</p>
+            <form method="post" action="{{ path }}">
+                {{ fields('revoke') }}
+                <button type="submit">Remove my listing</button>
+            </form>
+            {% else %}
+            <p>You can browse without listing your channel. If you opt in, other eligible streamers can save your listing.</p>
+            <form method="post" action="{{ path }}">
+                {{ fields('publish') }}
+                <label><input type="checkbox" name="consent" value="yes" required><span>Show my Twitch name and link for <strong>@{{ own_login }}</strong> to signed-in streamers</span></label>
+                <button type="submit">List my channel</button>
+            </form>
+            {% endif %}
+        </section>
+    </div>
+</main>
+<script src="/static/js/community-return.js" defer></script>
+</body>
+</html>

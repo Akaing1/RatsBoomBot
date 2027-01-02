@@ -9,7 +9,7 @@ from storage.migrations import MIGRATIONS, Migration
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [108, 109])
+@pytest.mark.parametrize("version", [108, 109, 110])
 async def test_staged_upgrade_interrupted_after_ddl(tmp_path, monkeypatch, version):
     step = MIGRATIONS[version - 1]
 
@@ -30,12 +30,12 @@ async def test_staged_upgrade_interrupted_after_ddl(tmp_path, monkeypatch, versi
             await migration_runner.run_migrations(db)
         async with db.acquire() as conn:
             assert await migration_runner.get_applied_versions(conn) == set(range(1, version))
-        monkeypatch.setattr(migration_runner, "MIGRATIONS", MIGRATIONS[:109])
+        monkeypatch.setattr(migration_runner, "MIGRATIONS", MIGRATIONS[:max(109,version)])
         await migration_runner.run_migrations(db)
         await migration_runner.run_migrations(db)
         async with db.acquire() as conn:
-            assert await migration_runner.get_applied_versions(conn) == set(range(1, 110))
+            assert await migration_runner.get_applied_versions(conn) == set(range(1, max(109,version)+1))
             assert (await conn.fetchone("SELECT completed FROM youtube_upload_inbox"))[0] == 1
             for table in ("analytics_visibility", "analytics_favorites"):
-                assert not await conn.fetchone("SELECT 1 FROM sqlite_master WHERE name=?", (table,))
+                assert bool(await conn.fetchone("SELECT 1 FROM sqlite_master WHERE name=?", (table,))) == (version >= 110)
             assert (await conn.fetchone("PRAGMA integrity_check"))[0] == "ok"

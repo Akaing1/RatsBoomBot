@@ -23,6 +23,9 @@ They show messages, unique and returning chatters, streams first observed,
 redeem claims and category samples. Command totals are annual. The hub adds
 no tracking or sharing. Duration, audience history, Discover and Favorites
 remain unavailable.
+Migration 110 prepares empty, disabled directory tables. In isolated tests, verified
+streamer owners can list only their Twitch name and link. Bookmarks stay private.
+Withdrawing a listing invalidates saved links and removes incoming bookmarks.
 
 Activation beyond this
 candidate requires owner approval, OAuth and privacy/security review,

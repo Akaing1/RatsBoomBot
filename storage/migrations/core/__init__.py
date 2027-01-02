@@ -17,6 +17,7 @@ from .v106_discord_interaction_receipts import migrate as migrate_106
 from .v107_youtube_identity import migrate as migrate_107
 from .v108_recap_channel_chat import migrate as migrate_108
 from .v109_owner_activity import migrate as migrate_109
+from .v110_analytics_directory import migrate as migrate_110
 from storage.migrations.model import Migration
 
 from .v001_initial_schema import migrate as migrate_001
@@ -135,4 +136,5 @@ MIGRATIONS = (
     Migration(107, "youtube_identity", migrate_107),
     Migration(108, "recap_channel_chat", migrate_108),
     Migration(109, "owner_activity", migrate_109),
+    Migration(110, "analytics_directory", migrate_110),
 )
