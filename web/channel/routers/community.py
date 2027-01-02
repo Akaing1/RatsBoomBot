@@ -56,15 +56,22 @@ async def access(request):
     return owner, bot.services, db
 
 
-async def check(conn, request, services, owner):
+async def check(conn, request, services, owner, entries=(), favorites=False):
     token = request.session[VIEWER_SERVER_TOKEN_KEY]
     row = await conn.fetchone("""
-        SELECT coalesce(v.revision,'new') AS revision, v.listed, a.directory_epoch
+        SELECT coalesce(v.revision,'new') AS revision, v.listed, a.directory_epoch,
+            (SELECT json_group_array(l.revision) FROM json_each(?) AS picked
+             CROSS JOIN analytics_visibility l ON l.revision=picked.value AND l.listed=1
+             CROSS JOIN tokens lt ON lt.user_id=l.owner
+             CROSS JOIN streamer_setup ls ON ls.broadcaster_id=l.owner AND ls.status='finished'
+             WHERE (?=0 OR EXISTS (SELECT 1 FROM analytics_favorites f
+                    WHERE f.viewer=a.user_id AND f.target=l.owner AND f.revision=l.revision))
+            ) AS current_listings
         FROM viewer_sessions a JOIN tokens t ON t.user_id=a.user_id
         JOIN streamer_setup s ON s.broadcaster_id=a.user_id AND s.status='finished'
         LEFT JOIN analytics_visibility v ON v.owner=a.user_id
         WHERE a.token_hash=? AND a.user_id=? AND a.expires_at>unixepoch()
-    """, (viewer_session_hash(token), owner))
+    """, (json.dumps([e["listing"] for e in entries]), favorites, viewer_session_hash(token), owner))
     if not row or not login_for(roster(services), owner):
         raise HTTPException(403)
     binding = hmac.digest(token.encode(), f"analytics-directory:{row['directory_epoch']}".encode(), "sha256").hex()
@@ -121,7 +128,9 @@ async def directory(request: Request, q: str = "", favorites: bool = False, afte
     q = q.strip().lstrip("@").casefold()
     async with db.acquire() as conn:
         entries, next_url = await listings(conn, services, owner, favorites, q, after)
-        row, binding = await check(conn, request, services, owner)
+        row, binding = await check(conn, request, services, owner, entries, favorites)
+        current = set(json.loads(row["current_listings"]))
+        entries = [e for e in entries if e["listing"] in current]
         channels = roster(services)
         if not login_for(channels, owner):
             raise HTTPException(403)

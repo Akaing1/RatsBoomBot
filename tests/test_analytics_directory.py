@@ -260,3 +260,23 @@ async def test_large_directory_bounded_windows_and_revocation(site, monkeypatch)
         assert [r["login"] for r in saved] == ["name19999"]
         await conn.execute("UPDATE analytics_visibility SET listed=0 WHERE owner=?", (keys[-1],))
         assert await page(favorites=True) == ([], None)
+
+
+async def test_unlist_between_search_and_final_session_check(site, monkeypatch):
+    client, visit, _, _, _ = site
+    monkeypatch.setattr(hub, "ENABLED", True)
+    publish = dict(fields(await visit("2")), action="publish", consent="yes")
+    assert (await client.post(URL, data=publish)).status_code == 303
+    assert "@stream2" in (await visit("1")).text
+    original = hub.listings
+
+    async def withdraw(conn, *args):
+        results = await original(conn, *args)
+        await conn.execute("UPDATE analytics_visibility SET listed=0 WHERE owner='2'")
+        await conn.commit()
+        return results
+
+    monkeypatch.setattr(hub, "listings", withdraw)
+    page = await client.get(URL)
+    assert page.status_code == 200
+    assert "@stream2" not in page.text
